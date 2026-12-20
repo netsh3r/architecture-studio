@@ -1,0 +1,412 @@
+@media (min-width: 1001px) {
+  .app {
+    --rail: var(--sidebar, 332px);
+  }
+}
+.split {
+  position: fixed;
+  top: 51px;
+  bottom: 9px;
+  left: calc(var(--rail) - 7px);
+  width: 13px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 7;
+  display: grid;
+  place-items: center;
+}
+.split:before {
+  content: '';
+  height: 46px;
+  background: var(--control);
+  width: 3px;
+  border-radius: 4px;
+}
+.split:hover:before,
+.split:focus-visible:before {
+  background: var(--accent);
+}
+.liveNotice {
+  position: absolute;
+  top: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  background: var(--paper);
+  box-shadow: var(--shadow);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  width: max-content;
+  max-width: 92%;
+  overflow-wrap: anywhere;
+  color: var(--accent);
+}
+.lit .block {
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--paper));
+}
+.warning .block {
+  border-color: var(--red);
+}
+.packet {
+  fill: var(--accent);
+  stroke: var(--paper);
+  stroke-width: 2;
+  pointer-events: none;
+  animation: travel 1.55s linear forwards;
+  offset-anchor: 0 0;
+}
+@keyframes travel {
+  from {
+    offset-distance: 0%;
+  }
+  to {
+    offset-distance: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .packet {
+    display: none;
+  }
+}
+.runner {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(160px, 1fr) clamp(210px, 30dvh, 310px);
+  grid-template-columns: minmax(0, 1fr);
+  overflow: auto;
+}
+.runner .graph {
+  position: relative;
+  inset: auto;
+  min-width: 0;
+}
+.runner .zoom {
+  bottom: 9px;
+}
+.runform,
+.transport,
+.runform label,
+.codepath {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.runform {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+}
+.runform label {
+  flex-direction: row;
+  color: var(--muted);
+}
+.runform label input {
+  width: 78px;
+}
+.runform input {
+  min-width: 0;
+}
+.deck {
+  padding: 9px 18px 14px;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.transport {
+  gap: 4px;
+}
+.transport select {
+  padding: 6px;
+}
+.jumpcode {
+  font:
+    12px 'IBM Plex Mono',
+    monospace;
+  color: var(--accent);
+}
+.track {
+  display: flex;
+  gap: 4px;
+  overflow: auto;
+  flex-shrink: 0;
+}
+.track button {
+  flex: 1;
+  min-width: 24px;
+  padding: 0;
+  min-height: 26px;
+}
+.track button:before {
+  content: '';
+  height: 4px;
+  width: 100%;
+  border-radius: 4px;
+  background: var(--line);
+}
+.track .done:before {
+  background: var(--accent);
+}
+.hint {
+  margin: auto;
+  display: grid;
+  gap: 7px;
+  max-width: 480px;
+  text-align: center;
+}
+.hint strong {
+  font-size: 17px;
+}
+.timeline {
+  display: grid;
+  gap: 5px;
+  padding: 8px;
+}
+.timeline button {
+  justify-content: flex-start;
+  text-align: left;
+  gap: 12px;
+}
+.timeline em {
+  color: var(--muted);
+  font:
+    12px 'IBM Plex Mono',
+    monospace;
+  min-width: 18px;
+}
+.timeline small,
+.timeline p {
+  margin: 10px 0;
+}
+.timeline [aria-current] {
+  background: var(--hover);
+  color: var(--accent);
+}
+.timeline h2 {
+  margin-bottom: 10px;
+}
+.callmap {
+  height: 100%;
+  overflow: auto;
+  background: var(--paper);
+}
+.callmap .bar {
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+  z-index: 1;
+}
+.codepath {
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 20px;
+  border-block: 1px solid var(--line);
+}
+.callmap pre {
+  padding: 14px 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.currentLine {
+  background: var(--hover);
+  box-shadow: -3px 0 var(--accent);
+}
+@media (max-width: 1000px) {
+  .split {
+    display: none;
+  }
+  aside.visible {
+    width: min(360px, 92vw);
+  }
+  nav {
+    gap: 4px;
+  }
+  .runform button,
+  .transport button,
+  .transport select,
+  .runform input,
+  .runform select {
+    min-height: 44px;
+  }
+}
+@media (max-width: 760px) {
+  .brand strong,
+  .brand > svg,
+  nav svg.lucide {
+    display: none;
+  }
+  .app {
+    --rail: 44px;
+  }
+  .brand {
+    padding: 0;
+  }
+  nav {
+    gap: 0;
+    flex: 1;
+  }
+  nav button {
+    padding-inline: 3px;
+    min-width: 34px;
+    font-size: 13px;
+  }
+  header {
+    justify-content: space-between;
+  }
+  header > i {
+    display: none;
+  }
+  .runner {
+    grid-template-rows: auto minmax(225px, 1fr) 254px;
+  }
+  .runform {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px;
+  }
+  .runform i {
+    display: none;
+  }
+  .runform select,
+  .runform input,
+  .runform button.primary {
+    font-size: 13px;
+    padding: 6px;
+    max-width: 48%;
+    flex: 1;
+  }
+  .runform label {
+    font-size: 12px;
+    gap: 3px;
+  }
+  .runform label input {
+    width: 56px;
+    max-width: 62px;
+  }
+  .runform button.primary {
+    min-width: 110px;
+  }
+  .deck {
+    padding: 6px 10px 10px;
+  }
+  .transport {
+    flex-wrap: wrap;
+    gap: 2px;
+  }
+  .transport strong {
+    width: 100%;
+    font-size: 14px;
+  }
+  .transport .jumpcode {
+    padding: 4px;
+    order: 0;
+    max-width: 38%;
+    overflow-wrap: anywhere;
+    font-size: 11px;
+  }
+  .transport i {
+    display: none;
+  }
+  .transport select {
+    font-size: 12px;
+    margin-left: auto;
+  }
+  .track button {
+    min-width: 28px;
+    min-height: 28px;
+  }
+  .track {
+    gap: 3px;
+  }
+  .callmap .bar {
+    padding: 8px;
+  }
+  .callmap .bar select {
+    max-width: 63%;
+  }
+  .callmap .bar > svg {
+    display: none;
+  }
+  .codepath {
+    padding: 8px;
+    flex-wrap: wrap;
+  }
+  .callmap pre {
+    padding: 12px;
+    font-size: 12px;
+  }
+}
+@media (min-width: 1001px) and (max-width: 1240px) {
+  nav {
+    gap: 4px;
+  }
+  nav button {
+    padding-inline: 5px;
+  }
+  .status {
+    display: none;
+  }
+}
+@media (max-width: 1000px) {
+  aside.visible {
+    width: var(--sidebar, 332px);
+  }
+  aside.visible .split {
+    display: grid;
+    left: calc(var(--sidebar, 332px) - 8px);
+    width: 18px;
+  }
+}
+@media (max-width: 510px) {
+  .runform {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .runform select,
+  .runform input,
+  .runform button.primary {
+    max-width: 100%;
+    width: 100%;
+    font-size: 14px;
+  }
+  .runform label {
+    justify-content: space-between;
+    font-size: 14px;
+  }
+  .runform label input {
+    max-width: 75%;
+  }
+  .runner .block strong {
+    font-size: 20px;
+  }
+  .runner .block small {
+    font-size: 17px;
+  }
+  .runner .block {
+    gap: 7px;
+    padding: 9px;
+  }
+}
+.currentLine {
+  color: var(--accent);
+  font-weight: 500;
+}
+.tools button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--hover);
+}
+@media (max-width: 415px) {
+  .actions {
+    inset-inline: 6px;
+    gap: 4px;
+  }
+  .actions > .primary {
+    padding-inline: 7px;
+  }
+  .actions .tools button {
+    padding-inline: 4px;
+  }
+}

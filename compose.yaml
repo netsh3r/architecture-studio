@@ -1,0 +1,5 @@
+name: kontur-scenario
+services:
+  rabbitmq:
+    image: rabbitmq:4-alpine
+    ports: ["127.0.0.1:25672:5672"]

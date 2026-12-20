@@ -1,0 +1,269 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import { Download, ExternalLink, FileCode, FolderOpen } from 'lucide-react'
+import { projectId, request } from './store.jsx'
+import { componentFile, formats, generateFiles } from './templates.mjs'
+import { archive } from './Source.jsx'
+
+export function useWorkspace(model, live) {
+  const [generating, generate] = useState(!projectId)
+  const [file, select] = useState('')
+  const [choice, choose] = useState('')
+  const [filter, filterBy] = useState('')
+  const [query, search] = useState('')
+  const entries = live.files ?? []
+  const languages = [...Map.groupBy(entries, (entry) => entry.language)].sort(
+    (a, b) => b[1].length - a[1].length,
+  )
+  const detected = languages.map(([name]) => (name === 'TSX' ? 'TypeScript' : name))
+  const language = choice || detected.find((name) => Object.hasOwn(formats, name)) || 'JavaScript'
+  const output = useMemo(
+    () => (generating && model ? generateFiles(model, language) : null),
+    [generating, model, language],
+  )
+  const paths = output
+    ? Object.keys(output)
+    : entries.filter((entry) => !filter || entry.language === filter).map((entry) => entry.file)
+  const files = paths.filter((path) => path.toLowerCase().includes(query.toLowerCase()))
+  const generatedEntry = output?.['flow.mjs']
+    ? 'flow.mjs'
+    : paths.find((path) => path.startsWith('components/'))
+  const fallback = generating ? generatedEntry : entries.find((entry) => entry.symbols)?.file
+  const active = [file, fallback].find((path) => files.includes(path)) || files[0]
+
+  function showFile(path, generated) {
+    generate(generated)
+    select(path)
+    filterBy('')
+    search('')
+  }
+
+  return {
+    active,
+    files,
+    languages,
+    language,
+    choose,
+    filter,
+    filterBy,
+    query,
+    search,
+    generating,
+    output,
+    select,
+    showFile,
+    entries,
+    componentFile: (id) => componentFile(id, language),
+  }
+}
+
+export function ProjectFiles({ browser, close }) {
+  return (
+    <section className="projectFiles">
+      <h2>Файлы · {browser.files.length}</h2>
+      <input
+        type="search"
+        aria-label="Поиск файлов"
+        placeholder="Найти файл"
+        value={browser.query}
+        onChange={(event) => browser.search(event.target.value)}
+      />
+      {!browser.generating && (
+        <select
+          aria-label="Фильтр по языку"
+          value={browser.filter}
+          onChange={(event) => browser.filterBy(event.target.value)}
+        >
+          <option value="">Все языки · {browser.languages.length}</option>
+          {browser.languages.map(([name, group]) => (
+            <option value={name} key={name}>
+              {name} · {group.length}
+            </option>
+          ))}
+        </select>
+      )}
+      <div className="fileList">
+        {browser.files.map((path) => (
+          <button
+            key={path}
+            title={path}
+            className={path === browser.active ? 'line active' : 'line'}
+            onClick={() => {
+              browser.select(path)
+              close()
+            }}
+          >
+            <FileCode />
+            <span>{path}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+export function useSourceFile(file, version) {
+  const [result, setResult] = useState(null)
+  useEffect(() => {
+    if (!file) return
+    const controller = new AbortController()
+    request('/source', { file }, controller.signal)
+      .then(({ text }) => setResult({ file, text }))
+      .catch((error) => {
+        if (!controller.signal.aborted) setResult({ file, text: error.message })
+      })
+    return () => controller.abort()
+  }, [file, version])
+  return result && result.file === file ? result.text : 'Читаю файл…'
+}
+
+export function useMethodSource(fn, version) {
+  const text = useSourceFile(fn?.deferred ? fn.file : null, version)
+  if (!fn?.deferred) return fn?.source
+  if (fn.module || text === 'Читаю файл…') return text
+  if (fn.range && fn.line === fn.end) return text.slice(...fn.range)
+  return text
+    .split('\n')
+    .slice(fn.line - 1, fn.end)
+    .join('\n')
+}
+
+const syntax =
+  /("[^"\n]*"|'[^'\n]*'|\b(?:import|from|export|const|let|var|def|func|fn|async|await|function|return|class|static|public|private|readonly|case|if|else|for|new|in|type|val|fun|pub|struct|void|using)\b)/g
+
+function CodePreview({ text }) {
+  if (text.length > 100000) return text
+  return text.split('\n').map((line, index) => (
+    <div key={index}>
+      <b aria-hidden>{index + 1}</b>
+      <span>
+        {line.split(syntax).map((part, position) => {
+          if (position % 2 === 0) return part
+          const style = /^['"]/.test(part) ? 'literal' : 'keyword'
+          return (
+            <span key={position} className={style}>
+              {part}
+            </span>
+          )
+        })}
+      </span>
+    </div>
+  ))
+}
+
+function CreateComponent({ browser, report }) {
+  const [saving, setSaving] = useState(false)
+  const target = browser.active.replace('components/', 'kontur-generated/')
+
+  async function create() {
+    setSaving(true)
+    try {
+      const { active: file, language, output } = browser
+      const result = await request('/generate', { language, file, preview: output[file] })
+      report('Создан файл ' + result.file)
+      browser.showFile(result.file, false)
+    } catch (error) {
+      report(error.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <footer>
+      <small>Новый файл · {target} · без перезаписи</small>
+      <button disabled={saving} onClick={create}>
+        Создать файл
+      </button>
+    </footer>
+  )
+}
+
+export function ProjectPane({ browser, live, pickProject, report, copy }) {
+  const { active, output, generating, showFile } = browser
+  const source = useSourceFile(generating ? null : active, live.version)
+  const entry = browser.entries.find((item) => item.file === active)
+  const text = generating ? output[active] : source
+  const openEditor = () =>
+    request('/open', active ? { file: active } : { folder: true }).catch((error) =>
+      report(error.message),
+    )
+
+  return (
+    <section className="source projectPane">
+      <div className="bar">
+        <button aria-label="Открыть проект" onClick={pickProject}>
+          <FolderOpen />
+        </button>
+        {projectId && (
+          <>
+            <button aria-pressed={!generating} onClick={() => showFile('', false)}>
+              Исходники
+            </button>
+            <button aria-pressed={generating} onClick={() => showFile('', true)}>
+              Генерация
+            </button>
+          </>
+        )}
+        {generating && (
+          <select
+            aria-label="Язык каркаса"
+            value={browser.language}
+            onChange={(event) => browser.choose(event.target.value)}
+          >
+            {Object.keys(formats).map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+        )}
+        <i />
+        <button disabled={!active} onClick={() => copy(text)}>
+          Копировать
+        </button>
+        {generating ? (
+          <button className="primary" onClick={() => archive(output)}>
+            <Download /> ZIP
+          </button>
+        ) : (
+          <button className="primary" onClick={openEditor}>
+            <ExternalLink /> VS Code
+          </button>
+        )}
+      </div>
+      <div className="filePath">
+        <select
+          aria-label="Файл проекта"
+          value={active || ''}
+          onChange={(event) => browser.select(event.target.value)}
+        >
+          {browser.files.map((path) => (
+            <option key={path}>{path}</option>
+          ))}
+        </select>
+        {!generating && entry && (
+          <small>
+            {entry.language} · {entry.symbols ? 'функций ' + entry.symbols : 'файл'}
+          </small>
+        )}
+      </div>
+      <pre tabIndex={0} key={active}>
+        {active ? (
+          <CodePreview text={text} />
+        ) : (
+          'Нет файлов. Измените фильтр или перейдите к генерации.'
+        )}
+      </pre>
+      {projectId && generating && active?.startsWith('components/') ? (
+        <CreateComponent browser={browser} report={report} />
+      ) : (
+        <footer>
+          <small>
+            {generating
+              ? 'Каркас по текущей схеме. Архив не содержит исходников проекта.'
+              : live.errors[0] ||
+                'Только чтение. Изменения из VS Code появятся здесь после сохранения.'}
+          </small>
+        </footer>
+      )}
+    </section>
+  )
+}

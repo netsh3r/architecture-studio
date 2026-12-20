@@ -1,0 +1,389 @@
+import { mkdir, readFile, writeFile, stat, realpath } from 'node:fs/promises'
+import { readFileSync, renameSync, watch, writeFileSync } from 'node:fs'
+import { changedRange } from './writing.mjs'
+import { join, isAbsolute, basename, dirname } from 'node:path'
+import { homedir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { scan, digest } from './repository.mjs'
+import { followNotes } from './follow.mjs'
+import { overview, readFrames, record, testManifest } from './recordings.mjs'
+import { debugPlan } from './suites.mjs'
+import { watchTerminal } from './terminal.mjs'
+import { configureWatch, schedule, sourceChanged, tick, watchStatus } from './watch.mjs'
+import { pretty } from './scaffold.mjs'
+import { formats, generateFiles } from './templates.mjs'
+
+const defaultStore = fileURLToPath(new URL('./.studio-data/projects', import.meta.url))
+const db = process.env.STUDIO_PROJECTS || defaultStore
+const projects = new Map()
+const opening = new Map()
+const exec = promisify(execFile)
+
+export async function pickFolder() {
+  if (process.platform !== 'darwin') throw Error('Введите полный путь к папке')
+  try {
+    return {
+      folder: (
+        await exec('/usr/bin/osascript', [
+          '-e',
+          'POSIX path of (choose folder with prompt "Выберите папку проекта для Контура")',
+        ])
+      ).stdout.trim(),
+    }
+  } catch (e) {
+    if (e.stderr?.includes('-128')) return {}
+    throw Error('Не удалось открыть Finder. Введите путь вручную.')
+  }
+}
+function latestChange(previous, index) {
+  if (!previous) return
+  let latest
+  for (const { file, unit } of index.files) {
+    if (!unit) continue
+    const entry = index.entries.get(file)
+    const before = previous.entries.get(file)?.text
+    if (before === entry.text) continue
+    const time = Number.parseFloat(entry.stamp)
+    if (latest && latest.time > time) continue
+    latest = { file, unit, time, ...changedRange(before ?? '', entry.text) }
+  }
+  return latest
+}
+
+export async function refresh(p, force = false) {
+  const scanInterval = p.watch ? 2000 : 5000
+  if (!force && p.index && Date.now() - p.at < scanInterval) return p.index
+  p.pending ??= scan(p.root, p.index)
+    .then((index) => {
+      if (p.index !== index) {
+        index.edit = latestChange(p.index, index)
+        prepareModel(p.file, index)
+        if (p.watch && sourceChanged(p.index, index)) schedule(p)
+        p.runs = []
+        p.observed = new Map()
+        p.frame = null
+        p.peer?.write(JSON.stringify({ testing: testManifest(index) }) + '\n')
+      }
+      p.index = index
+      p.at = Date.now()
+      return index
+    })
+    .finally(() => {
+      p.pending = null
+    })
+  return p.pending
+}
+async function writeNew(path, text) {
+  try {
+    await writeFile(path, text, { flag: 'wx', mode: 0o600 })
+    return true
+  } catch (error) {
+    if (error.code === 'EEXIST') return false
+    throw error
+  }
+}
+
+function replaceSnapshot(file, text) {
+  const temporary = file + '.analysis-' + process.pid
+  writeFileSync(temporary, text, { mode: 0o600 })
+  renameSync(temporary, file)
+}
+
+function cachedText(path) {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+}
+
+function prepareModel(file, index) {
+  const next = pretty(index.model)
+  const directory = dirname(file)
+  const baseline = join(directory, 'last-analysis.json')
+  const previous = cachedText(baseline)
+  const saved = cachedText(file)
+  const imported = !previous && index.previousImport && saved === pretty(index.previousImport)
+  const manual = saved !== undefined && saved !== previous && saved !== next && !imported
+
+  if (imported && saved !== next) {
+    const backup = join(directory, 'before-profile.json')
+    if (cachedText(backup) === undefined) replaceSnapshot(backup, saved)
+  }
+  if (!manual && saved !== next) replaceSnapshot(file, next)
+  if (previous !== next) replaceSnapshot(baseline, next)
+  index.manual = manual
+}
+
+export async function openProject(folder) {
+  const path = String(folder || '')
+    .trim()
+    .replace(/^~\//, homedir() + '/')
+  if (!isAbsolute(path)) throw Error('Укажите полный путь к папке проекта')
+  const root = await realpath(path).catch(() => null)
+  if (!root || !(await stat(root)).isDirectory()) throw Error('Папка не найдена или недоступна')
+  if (
+    root === homedir() ||
+    dirname(root) === '/' ||
+    /^\/(System|Library|Applications|private\/var|Users)$/.test(root)
+  )
+    throw Error('Выберите отдельную папку проекта')
+  const id = digest(root)
+  const pending = opening.get(id)
+  if (pending) return pending
+
+  const task = loadProject(root, id)
+  opening.set(id, task)
+  try {
+    return await task
+  } finally {
+    opening.delete(id)
+  }
+}
+
+async function loadProject(root, id) {
+  const dir = join(db, id)
+  const p = projects.get(id) || { root, id, file: join(dir, 'architecture.json') }
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  const index = await refresh(p, true)
+  await writeNew(join(dir, 'root.json'), JSON.stringify(root))
+  projects.set(id, p)
+  return { id, root, name: basename(root), count: index.files.length }
+}
+export async function byId(id) {
+  if (!/^[a-f0-9]{20}$/.test(id)) throw Error('Неизвестный проект')
+  if (!projects.has(id)) {
+    const folder = JSON.parse(
+      await readFile(join(db, id, 'root.json'), 'utf8').catch(() => {
+        throw Error('Откройте папку заново')
+      }),
+    )
+    if (digest(folder) !== id || (await realpath(folder).catch(() => null)) !== folder)
+      throw Error('Папка перемещена. Выберите проект заново.')
+    await openProject(folder)
+  }
+  return projects.get(id)
+}
+export async function openEditor(p, { folder, file, id, line }) {
+  const fn = id && p.index.functions.find((f) => f.id === id),
+    name = fn?.file || file,
+    path = name && join(p.root, name)
+  if (!folder && (!p.index.entries.has(name) || (await realpath(path)) !== path))
+    throw Error('Обновите список файлов проекта')
+  const bin =
+      process.platform === 'darwin'
+        ? '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code'
+        : 'code',
+    at = Number.isSafeInteger(line) && line > 0 ? line : fn?.line || 1
+  await exec(bin, folder ? ['--new-window', p.root] : ['--goto', path + ':' + at])
+  return { ok: true }
+}
+function stopRecording(project) {
+  for (const run of project.runs ?? []) {
+    const independent = ['terminal', 'watch'].includes(run.origin)
+    if (run.status === 'running' && !independent) run.status = 'stopped'
+  }
+}
+
+export async function projectEditor(body, res, send) {
+  if (body.probe) {
+    const project = projects.get(body.probe)
+    const open = Boolean(project?.viewTimer)
+    return send({ available: open && !project.peer })
+  }
+  const p = projects.get(digest(String(body.root)))
+  if (!p || p.root !== body.root) throw Error('Сначала откройте эту папку в Контуре')
+  if (body.subscribe) {
+    if (body.automatic && (p.peer || !p.viewTimer)) {
+      return send({ available: false }, 409)
+    }
+    stopRecording(p)
+    p.peer?.end()
+    p.peer = res
+    p.automatic = body.automatic
+    p.channel = body.channel
+    p.frame = null
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' })
+    res.flushHeaders()
+    res.write(JSON.stringify({ testing: testManifest(p.index) }) + '\n')
+    res.on('close', () => {
+      if (p.peer === res) {
+        p.peer = null
+        stopRecording(p)
+        p.frame = null
+        p.focus = null
+      }
+    })
+    return
+  }
+  if (!p.peer || !body.channel || body.channel !== p.channel) throw Error('Соединение устарело')
+  if (body.prepareTests) {
+    const index = await refresh(p, true)
+    const manifest = testManifest(index)
+    manifest.endpoint = p.terminal?.server.address()
+    if (body.testFile) manifest.plan = debugPlan(index, body.testFile)
+    return send(manifest)
+  }
+  if (body.run) {
+    record(p, body.run)
+    return send({ ok: true })
+  }
+  const { file, line, frame } = body,
+    valid = p.index.entries.has(file) && Number.isSafeInteger(line) && line > 0
+  if (valid) p.focus = { file, line, at: Date.now() }
+  if (frame && valid) {
+    const id = frame.session
+    const step = record(p, {
+      id,
+      kind: 'debug',
+      version: p.index.version,
+      start: frame.title || 'Отладка VS Code',
+      frames: [{ ...frame, file, line }],
+    })
+    const run = p.runs.find((item) => item.id === id)
+    p.frame = {
+      ...frame,
+      file,
+      line,
+      before: run?.frames[step?.previous]?.values ?? {},
+      previous: step?.caller?.file,
+      at: Date.now(),
+      waiting: false,
+    }
+    p.notice = ''
+  } else if (body.notice || frame) {
+    p.frame = null
+    p.notice = frame ? 'Остановка вне файлов проекта' : body.notice
+  }
+  send({ ok: true })
+}
+async function createComponent(project, { language, file, preview }) {
+  if (!Object.hasOwn(formats, language) || !file?.startsWith('components/')) {
+    throw Error('Выберите файл компонента')
+  }
+  const model = JSON.parse(await readFile(project.file, 'utf8'))
+  const source = generateFiles(model, language)[file]
+  if (!source || preview !== source) throw Error('Схема изменилась. Проверьте код ещё раз.')
+
+  const directory = join(project.root, 'kontur-generated')
+  if ((await realpath(project.root)) !== project.root) throw Error('Папка проекта перемещена')
+  await mkdir(directory, { recursive: true })
+  if ((await realpath(directory)) !== directory) throw Error('Нужна обычная папка без ссылок')
+  await writeFile(join(directory, basename(file)), source, { flag: 'wx' }).catch((error) => {
+    if (error.code === 'EEXIST') throw Error('Файл уже есть. Его содержимое сохранено без изменений.')
+    throw error
+  })
+  await refresh(project, true)
+  schedule(project, 'Генерация кода')
+  return { file: 'kontur-generated/' + basename(file) }
+}
+
+function revealStep(project, { id, index }) {
+  if (!project.peer || project.frame) return { sent: false }
+  const run = project.runs.find((item) => item.id === id)
+  const step = Number.isSafeInteger(index) && run?.frames[index]
+  const text = project.index.entries.get(step?.file)?.text.split('\n')[step.line - 1]
+  if (text === undefined) return { sent: false }
+  const reveal = { file: step.file, line: step.line, text }
+  project.peer.write(JSON.stringify({ reveal }) + '\n')
+  return { sent: true }
+}
+
+function observeFiles(project) {
+  try {
+    const observer = watch(project.root, { recursive: true, persistent: false }, (_, file) => {
+      if (!file || /(^|\/)(\.|node_modules\/|target\/|build\/|dist\/)/.test(file)) return
+      clearTimeout(project.rescan)
+      project.rescan = setTimeout(() => {
+        project.at = 0
+      }, 90).unref()
+    })
+    observer.on('error', () => observer.close())
+    return observer
+  } catch {
+    // На дисках без уведомлений продолжает работать периодическое сканирование.
+  }
+}
+
+function keepProjectOpen(project) {
+  if (project.viewTimer) {
+    project.viewTimer.refresh()
+    return
+  }
+  const observer = observeFiles(project)
+  project.viewTimer = setTimeout(() => {
+    observer?.close()
+    clearTimeout(project.rescan)
+    delete project.viewTimer
+    configureWatch(project, { action: 'stop' })
+    if (project.automatic) project.peer?.end()
+  }, 90000).unref()
+}
+
+function terminalOnline(project) {
+  if (process.env.STUDIO_PROJECTS || Number(process.env.PORT || 4317) !== 4317) return false
+  try {
+    return watchTerminal(project, refresh)
+  } catch {
+    return false
+  }
+}
+
+function liveSymbol(fn) {
+  if (!fn.module && fn.source.length < 4096) return fn
+  return { ...fn, source: '', deferred: true }
+}
+
+export async function projectApi(p, url, body) {
+  if (url === '/reveal') return revealStep(p, body)
+  if (url === '/recording') return readFrames(p, body)
+  if (url === '/generate') return createComponent(p, body)
+  if (url === '/open') return openEditor(p, body)
+  if (url === '/step') {
+    if (!p.peer || !p.frame || p.frame.waiting || body.token !== p.frame.token)
+      throw Error('Дождитесь остановки в VS Code')
+    p.frame.waiting = true
+    p.peer.write(JSON.stringify({ step: p.frame.token }) + '\n')
+    return { ok: true }
+  }
+  if (url === '/source') {
+    const entry = p.index.entries.get(body.file)
+    if (!entry) throw Error('Файл недоступен')
+    const notes = body.explain ? await followNotes(p, body.file) : undefined
+    return { text: entry.text, notes }
+  }
+  const idx = await refresh(p, url === '/refresh')
+  if (url === '/refresh') return { model: idx.sourceModel }
+  if (url === '/watch') return configureWatch(p, body)
+  if (url.startsWith('/live?')) {
+    keepProjectOpen(p)
+    tick(p)
+  }
+  if (url.startsWith('/live?'))
+    return {
+      version: idx.version,
+      edit: idx.edit,
+      errors: idx.errors,
+      manual: idx.manual,
+      focus: p.focus,
+      editor: {
+        online: !!p.peer,
+        terminal: terminalOnline(p),
+        watch: watchStatus(p),
+        frame: p.frame,
+        notice: p.notice,
+        ...overview(p),
+      },
+      ...(url.slice(6) === idx.version
+        ? {}
+        : {
+            functions: idx.functions.map(liveSymbol),
+            files: idx.files,
+            sourceModel: idx.sourceModel,
+            suites: testManifest(idx).suites,
+          }),
+    }
+  throw Error('Нет такой команды проекта')
+}

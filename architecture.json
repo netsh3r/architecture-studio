@@ -1,0 +1,86 @@
+{
+  "title": "Сервис доставки",
+  "nodes": [
+    {
+      "id": "web",
+      "kind": "client",
+      "name": "Витрина",
+      "tech": "React",
+      "description": "Покупатель собирает корзину и оформляет заказ.",
+      "x": 24,
+      "y": 210
+    },
+    {
+      "id": "mobile",
+      "kind": "mobile",
+      "name": "Приложение",
+      "tech": "SwiftUI",
+      "description": "Клиент оформляет заказ с телефона и следит за доставкой.",
+      "x": 23,
+      "y": -5
+    },
+    {
+      "id": "orders",
+      "kind": "service",
+      "name": "Заказы",
+      "tech": "Node.js",
+      "description": "Принимает заказ, сохраняет его и публикует событие.",
+      "x": 361,
+      "y": 117
+    },
+    {
+      "id": "db",
+      "kind": "database",
+      "name": "Хранилище",
+      "tech": "PostgreSQL",
+      "description": "Хранит заказы, адреса и статусы доставки.",
+      "x": 698,
+      "y": 210
+    },
+    {
+      "id": "events",
+      "kind": "queue",
+      "name": "События",
+      "tech": "RabbitMQ",
+      "description": "Ставит новые заказы в очередь на отправку уведомлений.",
+      "x": 698,
+      "y": 24
+    },
+    {
+      "id": "notify",
+      "kind": "worker",
+      "name": "Уведомления",
+      "tech": "Worker",
+      "description": "Получает событие и отправляет сообщение клиенту.",
+      "x": 1035,
+      "y": 24
+    }
+  ],
+  "edges": [
+    {
+      "source": "web",
+      "target": "orders",
+      "label": "HTTPS"
+    },
+    {
+      "source": "mobile",
+      "target": "orders",
+      "label": "REST"
+    },
+    {
+      "source": "orders",
+      "target": "db",
+      "label": "SQL"
+    },
+    {
+      "source": "orders",
+      "target": "events",
+      "label": "AMQP"
+    },
+    {
+      "source": "events",
+      "target": "notify",
+      "label": "AMQP"
+    }
+  ]
+}

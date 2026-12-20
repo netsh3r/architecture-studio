@@ -1,0 +1,969 @@
+.workspace,
+.explorer {
+  height: 100%;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+.explorer {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+.modes,
+.levels,
+.scope,
+.command,
+.filePath,
+.scale {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 18px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.modes [aria-pressed='true'],
+.levels [aria-current] {
+  background: var(--hover);
+  color: var(--accent);
+}
+.levels em {
+  font-size: 12px;
+  width: 20px;
+  line-height: 20px;
+  text-align: center;
+  border-radius: 50%;
+  background: var(--bg);
+}
+.levels [aria-current] em {
+  background: var(--accent);
+  color: var(--paper);
+}
+.scope {
+  font-size: 14px;
+  min-height: 54px;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.scope select {
+  padding: 5px 8px;
+  max-width: 100%;
+}
+.scope svg {
+  color: var(--muted);
+}
+.modes select {
+  margin-left: auto;
+  max-width: 40%;
+  padding: 6px 10px;
+}
+.scopeLabel {
+  display: grid;
+  gap: 3px;
+  padding: 7px 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.scopeLabel + .section {
+  margin-top: 16px;
+}
+.drawing {
+  position: relative;
+  min-height: 0;
+  background:
+    radial-gradient(var(--dot) 0.8px, transparent 1px) 0 0/20px 20px,
+    var(--paper);
+}
+.viewport {
+  position: absolute;
+  inset: 0 0 54px;
+  overflow: auto;
+  display: flex;
+}
+.bounds {
+  position: relative;
+  margin: auto;
+  flex: none;
+  overflow: clip;
+}
+.plot {
+  position: absolute;
+  inset: 0;
+  transform-origin: top left;
+}
+.plot > svg,
+.entity,
+.boundary,
+.edgeCaption {
+  position: absolute;
+}
+.boundary {
+  border: 1.6px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+  border-radius: 16px;
+}
+.boundary span {
+  position: absolute;
+  top: -13px;
+  left: 15px;
+  background: var(--paper);
+  color: var(--accent);
+  font-weight: 600;
+  padding: 2px 8px;
+  max-width: 90%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.edgeCaption {
+  font-size: 14px;
+  line-height: 27px;
+  background: var(--paper);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 5px;
+}
+.entity {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  text-align: left;
+  gap: 5px;
+  padding: 13px 15px;
+  border-radius: 13px;
+  border: 1.5px solid var(--control);
+  background: var(--bg);
+  font-size: 14px;
+  font-weight: 400;
+  box-shadow: var(--shadow);
+}
+.entity.internal {
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--line));
+  background: var(--paper);
+}
+button.entity:hover:enabled {
+  border-color: var(--accent);
+  background: var(--hover);
+}
+.entity > span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--accent);
+}
+.entity strong {
+  color: var(--ink);
+  font-size: 18px;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.entity .badge {
+  height: 25px;
+  width: 25px;
+}
+.entity small {
+  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.entity > span:last-child {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.scale {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  flex-wrap: nowrap;
+  padding: 3px;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  border-radius: 11px;
+}
+.stepDetail {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  gap: 18px;
+  position: relative;
+}
+.stepDetail.dataOnly {
+  grid-template-columns: 1fr;
+}
+.flip {
+  display: none;
+}
+.stepDetail section {
+  overflow: auto;
+  min-width: 0;
+}
+.snippet {
+  border-right: 1px solid var(--line);
+  padding-right: 12px;
+}
+.snippet button {
+  padding: 0 4px;
+  min-height: 28px;
+  font-size: 13px;
+  color: var(--muted);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.snippet code {
+  display: flex;
+  padding: 3px;
+  white-space: pre-wrap;
+  gap: 12px;
+  font-size: 12px;
+  box-shadow: none;
+}
+.snippet em {
+  color: var(--muted);
+  width: 24px;
+  text-align: right;
+  flex: none;
+}
+.snippet span {
+  min-width: 0;
+}
+.values > div {
+  display: grid;
+  grid-template-columns: 0.75fr 1fr 1fr;
+  gap: 8px;
+  align-items: baseline;
+  padding: 5px 0;
+}
+.values > div + div {
+  border-top: 1px solid var(--line);
+}
+.values code {
+  font-size: 12px;
+}
+.values summary {
+  cursor: pointer;
+}
+.verdict {
+  color: var(--accent);
+  font-weight: 500;
+}
+.labPane {
+  overflow: auto;
+}
+.labPane > .command {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  min-height: 61px;
+}
+.testBody,
+.debugBody {
+  max-width: 780px;
+  padding: clamp(20px, 4vw, 56px) 30px;
+  margin: auto;
+}
+.debugBody {
+  max-width: 1080px;
+}
+.testBody .command {
+  padding: 18px 0;
+  border: none;
+}
+.testBody h2 {
+  margin: 8px 0 3px;
+  font-size: 24px;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.testBody p {
+  margin: 4px 0;
+}
+.testBody table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  margin-top: 24px;
+  table-layout: fixed;
+}
+.testBody th,
+.testBody td {
+  border-block: 1px solid var(--line);
+  font-weight: 400;
+  padding: 13px 8px 13px 0;
+  overflow-wrap: anywhere;
+}
+.testBody th:first-child {
+  width: 42%;
+}
+.testBody thead {
+  font-size: 12px;
+  color: var(--muted);
+}
+.testBody td {
+  font:
+    13px/1.5 'IBM Plex Mono',
+    monospace;
+}
+.filePath {
+  justify-content: space-between;
+  padding: 0 0 10px;
+}
+.filePath button,
+.testBody .command button {
+  color: var(--accent);
+}
+.debugBody > small {
+  display: block;
+  max-width: 650px;
+  line-height: 1.6;
+}
+.debugSplit {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 20px;
+}
+.commands {
+  padding: 15px 0;
+}
+.locals {
+  padding: 24px 18px;
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+}
+.commands button {
+  width: 100%;
+  justify-content: start;
+  min-height: 44px;
+  text-align: left;
+  gap: 12px;
+  border-radius: 0;
+  padding: 7px 9px;
+}
+.commands code {
+  min-width: 0;
+}
+.commands span {
+  font:
+    12px 'IBM Plex Mono',
+    monospace;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.commands span:before {
+  content: '';
+  border-radius: 50%;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--muted);
+}
+.commands [aria-pressed='true'] span:before {
+  border-color: var(--red);
+  background: var(--red);
+}
+.commands [aria-current] {
+  box-shadow: inset 3px 0 var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+}
+.locals h2 {
+  font-size: 14px;
+}
+.locals dl {
+  margin: 12px 0 0;
+}
+.locals dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding-block: 4px;
+  flex-wrap: wrap;
+}
+.locals dt {
+  color: var(--muted);
+  font:
+    13px/1.6 'IBM Plex Mono',
+    monospace;
+}
+.locals dd {
+  margin: 0;
+  min-width: 0;
+}
+.locals dd:has(dl) {
+  width: 100%;
+  padding-left: 12px;
+  border-left: 1px solid var(--control);
+}
+.locals dd dl {
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .levels,
+  .modes,
+  .scope,
+  .command {
+    gap: 3px;
+    padding: 6px 8px;
+  }
+  .levels,
+  .modes {
+    justify-content: space-between;
+  }
+  .levels button,
+  .modes button {
+    font-size: 13px;
+    padding: 4px;
+    gap: 4px;
+  }
+  .levels em {
+    display: none;
+  }
+  .modes select {
+    flex-basis: 100%;
+    max-width: 100%;
+    margin: 3px 0;
+  }
+  .scope {
+    font-size: 13px;
+    gap: 4px;
+  }
+  .testBody,
+  .debugBody {
+    padding: 20px 14px;
+  }
+  .testBody h2 {
+    font-size: 20px;
+  }
+  .testBody th,
+  .testBody td {
+    font-size: 12px;
+    padding: 10px 5px 10px 0;
+  }
+  .command button {
+    font-size: 13px;
+    padding-inline: 6px;
+  }
+  .filePath code {
+    font-size: 12px;
+  }
+  .debugSplit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .commands {
+    padding: 6px 0;
+  }
+  .commands button {
+    padding: 5px;
+    gap: 8px;
+  }
+  .commands code {
+    font-size: 12px;
+  }
+  .locals {
+    border-left: 0;
+    padding: 12px;
+  }
+  .stepDetail {
+    display: block;
+    position: relative;
+  }
+  .stepDetail section {
+    height: 100%;
+    border: 0;
+  }
+  .stepDetail:not(.sourceMode) .snippet,
+  .sourceMode .values {
+    display: none;
+  }
+  .flip {
+    display: flex;
+    position: absolute;
+    right: 0;
+    top: 0;
+    min-height: 28px;
+    font-size: 12px;
+    color: var(--accent);
+    background: var(--paper);
+    padding: 3px 5px;
+  }
+  .values > div {
+    grid-template-columns: 0.7fr 0.8fr 1.4fr;
+  }
+  .values small:last-child {
+    padding-right: 45px;
+  }
+  .runner {
+    grid-template-rows: auto minmax(202px, 1fr) 278px;
+  }
+  .modes button,
+  .levels button,
+  .command button {
+    min-height: 44px;
+  }
+  .command i {
+    display: none;
+  }
+}
+.structure {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 15px;
+  padding: 20px;
+  background: var(--bg);
+}
+.structure section {
+  flex: 1;
+  min-width: 0;
+  max-width: 560px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+.structure h2 {
+  color: var(--muted);
+  font-size: 13px;
+  padding: 4px 8px;
+}
+.structure button {
+  background: var(--paper);
+  justify-content: flex-start;
+  text-align: left;
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+.structure code {
+  font-size: 12px;
+  min-width: 0;
+}
+.structure .module {
+  flex: 1.55;
+  border: 1px solid var(--accent);
+  border-radius: 11px;
+  background: var(--paper);
+  gap: 0;
+  overflow: hidden;
+}
+.module h2 {
+  color: var(--accent);
+  padding: 10px 12px;
+}
+.module h2 small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.structure .module button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  padding: 8px 12px;
+  gap: 2px;
+}
+.module [aria-current] {
+  background: var(--hover);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.module small {
+  overflow-wrap: anywhere;
+}
+.entity strong {
+  font-size: 16px;
+}
+.entity > span:first-child {
+  gap: 6px;
+}
+.entity {
+  padding-inline: 12px;
+}
+.viewport {
+  bottom: 62px;
+}
+.compactGraph {
+  width: 100%;
+  padding: 14px;
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+.compactGraph h2 {
+  padding: 10px 0;
+}
+.compactGraph section {
+  padding: 13px 15px;
+  border-left: 2px solid var(--accent);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  display: grid;
+  gap: 3px;
+}
+.compactGraph button {
+  text-align: left;
+  justify-content: space-between;
+  font-size: 16px;
+  padding: 3px 0;
+}
+.compactGraph section div {
+  font-size: 13px;
+  color: var(--accent);
+  margin-top: 5px;
+}
+@media (max-width: 760px) {
+  .structure {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 14px;
+    gap: 8px;
+  }
+  .structure section {
+    max-width: none;
+  }
+  .structure > svg {
+    align-self: center;
+    transform: rotate(90deg);
+  }
+  .structure section:not(.module) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .structure h2 {
+    grid-column: 1/-1;
+  }
+  .viewport {
+    bottom: 66px;
+  }
+}
+@media (max-width: 510px) {
+  .runner .zoom {
+    left: 6px;
+    bottom: 6px;
+    flex-direction: column;
+    padding: 2px;
+    gap: 0;
+  }
+  .runner .zoom button:nth-child(2) {
+    display: none;
+  }
+  .runner .zoom button {
+    min-width: 40px;
+    min-height: 42px;
+    padding: 5px;
+  }
+  .runner .zoom {
+    background: var(--paper);
+  }
+}
+.watchTests {
+  flex-direction: row;
+  align-items: center;
+  font-size: 13px;
+  gap: 6px;
+  min-height: 38px;
+  cursor: pointer;
+  padding: 0 6px;
+}
+.watchTests input {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  accent-color: var(--accent);
+  margin: 0;
+}
+.modes .editorSwitch {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 400;
+  background: transparent;
+  color: var(--muted);
+}
+.modes .editorSwitch[aria-pressed='true'] {
+  color: var(--accent);
+}
+.stepTools {
+  min-height: 67px;
+}
+.stepNow {
+  min-width: 94px;
+}
+.caseName {
+  font:
+    13px 'IBM Plex Mono',
+    monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.runner .stepNow {
+  min-height: 38px;
+}
+.runner.stepping {
+  grid-template-rows: auto minmax(210px, 1fr) clamp(254px, 32dvh, 350px);
+}
+.runner .stepNow:disabled {
+  cursor: wait;
+}
+.runner .runform:has(.stepNow) select {
+  min-width: 0;
+}
+.stepRail {
+  display: grid;
+  gap: 3px;
+  padding: 8px;
+}
+.stepRail > small {
+  margin: 1px 0 12px;
+}
+.stepRail h2 {
+  font-size: 16px;
+}
+.stepRail button {
+  justify-content: flex-start;
+  text-align: left;
+  gap: 12px;
+  padding: 7px 10px;
+  min-height: 48px;
+}
+.stepRail button small {
+  display: block;
+  font-weight: 400;
+}
+.stepRail button:disabled {
+  opacity: 1;
+}
+.stepRail [aria-current] {
+  background: var(--hover);
+  color: var(--accent);
+}
+.stepRail button svg {
+  margin-left: auto;
+  color: var(--accent);
+}
+.breakDot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--muted);
+  border-radius: 50%;
+}
+.stepRail [aria-pressed='true'] .breakDot {
+  background: var(--red);
+  border-color: var(--red);
+}
+.stepRail :disabled .breakDot {
+  visibility: hidden;
+}
+.stepRail summary {
+  cursor: pointer;
+  color: var(--muted);
+  padding-block: 12px;
+  font-size: 13px;
+}
+.stepRail pre {
+  padding: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.stepTitle {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 0 11px;
+}
+.stepTitle strong {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.liveDeck > .danger {
+  margin-bottom: 5px;
+}
+.traceBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 18px;
+  min-height: 0;
+  flex: 1;
+}
+.traceBody section {
+  overflow: auto;
+  min-width: 0;
+}
+.statement {
+  border-right: 1px solid var(--line);
+  padding-right: 14px;
+}
+.statement button {
+  color: var(--muted);
+  font:
+    12px 'IBM Plex Mono',
+    monospace;
+  min-height: 34px;
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.statement code {
+  display: flex;
+  gap: 12px;
+  padding: 5px 8px;
+  white-space: pre-wrap;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.statement code.currentLine {
+  box-shadow: inset 3px 0 var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--paper));
+  font-weight: 500;
+}
+.statement code span {
+  min-width: 0;
+}
+.statement em {
+  min-width: 22px;
+  text-align: right;
+  color: var(--muted);
+}
+.traceBody .values > div:first-child {
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+  min-height: 34px;
+  padding-top: 8px;
+}
+.traceBody .verdict {
+  font-weight: 600;
+}
+.values.incoming > div {
+  grid-template-columns: 1fr 2fr;
+}
+.traceBody details summary {
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.traceBody .values code {
+  min-width: 0;
+}
+@media (max-width: 680px) {
+  .runner.stepping {
+    grid-template-rows: auto minmax(198px, 1fr) clamp(285px, 39dvh, 360px);
+  }
+  .stepping .liveDeck {
+    padding: 7px 10px;
+  }
+  .traceBody {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 4px;
+  }
+  .traceBody .statement {
+    padding: 0;
+    border: 0;
+    max-height: 110px;
+  }
+  .stepTitle {
+    display: grid;
+    gap: 1px;
+    padding: 1px 0 3px;
+  }
+  .stepTitle strong {
+    font-size: 14px;
+  }
+  .stepTitle small {
+    font-size: 12px;
+  }
+  .traceBody .values small:last-child {
+    padding: 0;
+  }
+  .statement code:not(.currentLine) {
+    display: none;
+  }
+  .statement code {
+    padding: 4px 6px;
+    font-size: 12px;
+    gap: 7px;
+  }
+  .statement button {
+    padding: 3px;
+    min-height: 34px;
+  }
+  .traceBody .values > div:first-child {
+    min-height: 28px;
+    padding-top: 3px;
+  }
+}
+@media (max-width: 510px) {
+  .modes .editorSwitch {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .modes .editorSwitch svg,
+  .modes button:first-child svg {
+    display: none;
+  }
+  .runform:has(.stepNow):not(.stepTools) {
+    grid-template-columns: minmax(0, 1fr) 118px 94px;
+  }
+  .runform:has(.stepNow) select:first-child {
+    grid-column: span 1;
+  }
+  .runform:has(.stepNow) select:nth-child(2) {
+    grid-column: span 2;
+  }
+  .runform:has(.stepNow) label input {
+    max-width: 70%;
+  }
+  .runner .runform button.stepNow {
+    min-width: 0;
+    min-height: 44px;
+  }
+  .runform.stepTools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 118px 94px;
+  }
+  .stepTools .caseName {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    grid-column: 1/-1;
+  }
+  .runform.stepTools button {
+    font-size: 13px;
+    padding: 5px 10px;
+    width: 100%;
+    min-width: 0;
+    padding: 5px;
+  }
+  .runform.stepTools .stepNow {
+    grid-column: 3;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stepping * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+.stepping .lit .block {
+  border-width: 2.5px;
+}
+.stepping .lit .badge {
+  color: var(--paper);
+  background: var(--accent);
+}
+.stepping .lit.warning .badge {
+  background: var(--red);
+}

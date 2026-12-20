@@ -1,0 +1,156 @@
+import { createServer } from 'node:http'
+import { readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'
+import { build } from 'esbuild'
+import { validate } from './model.mjs'
+import { schemaCatalog } from './schema.mjs'
+import { syntaxTokens } from './syntax.mjs'
+import { schedule } from './watch.mjs'
+import { pretty } from './scaffold.mjs'
+import { modelOptions, suggest } from './assistant.mjs'
+import { demoRequest } from './demo.mjs'
+import { codeIndex, markLine, openCode } from './index-code.mjs'
+import { subscribe, editorState, confirmLine, follow } from './editor-link.mjs'
+import { byId, openProject, pickFolder, projectApi, projectEditor } from './projects.mjs'
+const root = fileURLToPath(new URL('.', import.meta.url))
+const file = process.env.STUDIO_MODEL || root + 'architecture.json'
+const port = Number(process.env.PORT || 4317),
+  host = '127.0.0.1:' + port
+const bundle = await build({
+  entryPoints: [root + 'app.jsx'],
+  outdir: root + 'dist',
+  bundle: true,
+  write: false,
+  minify: true,
+  loader: { '.woff2': 'dataurl', '.woff': 'dataurl' },
+  define: { 'process.env.NODE_ENV': '"production"' },
+})
+const assets = new Map(
+  bundle.outputFiles.map((f) => [
+    '/' + f.path.split('/').pop(),
+    [f.path.endsWith('css') ? 'text/css' : 'text/javascript', f.contents],
+  ]),
+)
+assets.set('/favicon.ico', [
+  'image/svg+xml',
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#17677b"/><path d="M17 7 7 16h18l-10 9" stroke="white" stroke-width="3" fill="none"/></svg>',
+])
+assets.set('/health', ['text/plain', 'kontur-studio'])
+assets.set('/', [
+  'text/html',
+  '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Контур · Архитектура</title><link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script></head><body><div id="root"></div></body></html>',
+])
+
+function current(target = file) {
+  const raw = readFileSync(target, 'utf8')
+  return {
+    model: validate(JSON.parse(raw)),
+    version: createHash('sha256').update(raw).digest('hex'),
+    file: target,
+  }
+}
+function save({ model }, target = file) {
+  const tmp = target + '.' + process.pid + '.tmp'
+  writeFileSync(tmp, pretty(validate(model)), { flag: 'w', mode: 0o600 })
+  renameSync(tmp, target)
+  return current(target)
+}
+let busy = false
+createServer(async (req, res) => {
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+  )
+  const send = (obj, code = 200) =>
+    res
+      .writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      .end(JSON.stringify(obj))
+  try {
+    if (req.headers.host !== host) return send({ error: 'Адрес недоступен' }, 403)
+    if (assets.has(req.url)) {
+      const [type, body] = assets.get(req.url)
+      return res
+        .writeHead(200, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store' })
+        .end(body)
+    }
+    if (req.method === 'GET' && req.url === '/models') return send(await modelOptions())
+    const projectKey = req.headers['x-kontur-project']
+    const project = projectKey ? await byId(projectKey) : null
+    if (req.method === 'GET' && req.url === '/model')
+      return send({ ...current(project?.file), root: project?.root })
+    if (project && req.method === 'GET' && req.url.startsWith('/live?'))
+      return send(await projectApi(project, req.url))
+    if (req.method === 'GET' && req.url.startsWith('/live?'))
+      return send({ ...codeIndex(req.url.slice(6)), editor: editorState() })
+    const editor =
+      ['/editor', '/project-editor'].includes(req.url) &&
+      !req.headers.origin &&
+      req.headers['x-kontur-editor'] === '1'
+    if (req.method === 'GET' && req.url.startsWith('/demo/'))
+      return await demoRequest(req.url, null, res, send)
+    if (
+      req.method !== 'POST' ||
+      (!editor && req.headers.origin !== 'http://' + host) ||
+      req.headers['content-type'] !== 'application/json'
+    )
+      return send({ error: 'Запрос отклонён' }, 403)
+    let raw = ''
+    req.setEncoding('utf8')
+    for await (const part of req) {
+      raw += part
+      if (raw.length > 1500000) throw Error('Слишком большая модель')
+    }
+    const body = JSON.parse(raw)
+    if (req.url === '/syntax') return send(await syntaxTokens(body))
+    if (editor && req.url === '/project-editor') return await projectEditor(body, res, send)
+    if (req.url === '/projects')
+      return send(body.pick ? await pickFolder() : await openProject(body.folder))
+    if (req.url === '/structure') {
+      if (project) {
+        const { entries, files, resources } = project.index
+        return send(schemaCatalog(entries.values(), files, resources))
+      }
+      const file = 'scenario/db.mjs'
+      const text = readFileSync(root + file, 'utf8')
+      return send(schemaCatalog([{ file, text }], [{ file, unit: 'db' }]))
+    }
+    if (project && !['/save', '/suggest'].includes(req.url))
+      return send(await projectApi(project, req.url, body))
+    if (editor) {
+      if (body.subscribe) return subscribe(body, res)
+      if (body.token) {
+        confirmLine(body)
+        return send({ ok: true })
+      }
+      markLine(body)
+      return send({ ok: true })
+    }
+    if (req.url === '/open') return send(await openCode(body.id, body.line))
+    if (req.url === '/follow') return send(follow(body))
+    if (req.url === '/demo/order' || req.url === '/demo/debug')
+      return await demoRequest(req.url, body, res, send)
+    if (req.url === '/save') {
+      const saved = current(project?.file)
+      if (saved.version !== body.version) {
+        return send({ error: 'Схема обновилась в другом окне. Проверьте изменения.' }, 409)
+      }
+      const result = save(body, project?.file)
+      if (project && body.generated === true) schedule(project, 'Применение схемы')
+      return send(result)
+    }
+    if (req.url !== '/suggest' || busy)
+      return send({ error: 'Запрос недоступен или Codex уже занят' }, 409)
+    const job = new AbortController()
+    res.once('close', () => job.abort())
+    busy = true
+    try {
+      const result = await suggest(validate(body.model), body.request, job.signal, body)
+      send(body.review ? result : result.model)
+    } finally {
+      busy = false
+    }
+  } catch (e) {
+    if (!res.destroyed) send({ error: e.message }, 400)
+  }
+}).listen(port, '127.0.0.1', () => console.log('Контур · http://' + host))

@@ -1,0 +1,246 @@
+.inside {
+  height: 100%;
+}
+.sheet .graph,
+.payload {
+  --stream0: var(--accent);
+  --stream1: light-dark(#7041b4, #c0a2ff);
+  --stream2: light-dark(#965400, #ffbf66);
+}
+.sheet .lit:not(.warning) .block {
+  border-color: var(--arrival, var(--accent));
+  background: color-mix(in srgb, var(--arrival, var(--accent)) 8%, var(--paper));
+}
+.streamChoices {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin-bottom: 12px;
+}
+.containerFrame {
+  height: 100%;
+  padding: 14px 24px;
+  border: 1.5px dashed var(--control);
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+  color: var(--muted);
+  font-weight: 600;
+}
+[data-context='true'] .block {
+  width: 252px;
+  height: 112px;
+}
+.inside [data-overview] .block {
+  padding: 6px 12px;
+  gap: 8px;
+}
+.inside [data-overview] .block small,
+.inside [data-overview] .badge.part {
+  display: none;
+}
+.inside [data-overview] .block strong {
+  display: block;
+  font-size: 22px;
+  line-height: 1.1;
+  white-space: normal;
+}
+.sheet .block.longName {
+  padding: 5px 10px;
+}
+.block.longName .badge,
+.block.longName small {
+  display: none;
+}
+.sheet .block.longName > div strong {
+  font-size: 16px;
+}
+.sheet .block.longName.denseName > div strong {
+  font-size: 13px;
+}
+.sheet .trail strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.inside [data-overview] .containerFrame {
+  font-size: 21px;
+}
+.inside [data-overview] .packet {
+  r: 9px;
+}
+.sheet:has(.playback) .graph {
+  bottom: 187px;
+}
+.sheet:has(.playback) .zoom {
+  bottom: -50px;
+}
+@media (max-width: 1000px) {
+  .sheet:has(.playback) .graph {
+    bottom: 197px;
+  }
+  .sheet:has(.playback) .zoom {
+    bottom: -60px;
+  }
+}
+.playback,
+.payload {
+  position: absolute;
+  right: 16px;
+  z-index: 3;
+}
+.playback {
+  bottom: 137px;
+}
+.playback small {
+  padding: 0 7px;
+}
+.payload {
+  bottom: 192px;
+  width: min(340px, 90%);
+  max-height: min(46dvh, 500px);
+  overflow: auto;
+  display: block;
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+.payload pre {
+  white-space: pre-wrap;
+}
+.trail {
+  min-width: 0;
+}
+.trail strong {
+  margin: 0 12px 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.examplePlan {
+  position: absolute;
+  left: 50%;
+  top: 72px;
+  z-index: 2;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 95%;
+  padding: 6px 6px 6px 16px;
+}
+.explain.tools {
+  position: absolute;
+  top: var(--overview-top, 68px);
+  left: 16px;
+  z-index: 2;
+  padding: 9px 13px;
+  max-width: min(590px, 100% - 32px);
+  overflow: auto;
+  max-height: 25dvh;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  text-align: left;
+  white-space: normal;
+}
+.explain span {
+  grid-column: 2;
+  color: var(--muted);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  font-weight: 400;
+}
+dialog:has(.readingBody) {
+  width: min(690px, 94vw);
+}
+.dialogBody:has(.readingBody) {
+  height: min(710px, 88dvh);
+  grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+.readingNav > div {
+  display: flex;
+  margin-top: 12px;
+}
+.readingNav button {
+  flex: 1;
+  padding-inline: 3px;
+}
+.readingNav [aria-pressed='true'] {
+  background: var(--hover);
+  color: var(--accent);
+}
+.readingBody {
+  overflow: auto;
+  padding: 8px 14px 8px 2px;
+  font-size: 16px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.readingBody p {
+  color: var(--ink);
+  margin: 5px 0 16px;
+}
+.readingBody h3 {
+  color: var(--accent);
+}
+.readingBody article + article,
+.readingBody details {
+  border-top: 1px solid var(--line);
+  padding-block: 12px;
+}
+.sheet:has(.explain) .graph {
+  top: var(--overview-space, 116px);
+}
+.sheet .inside:has(.examplePlan) .graph {
+  top: 174px;
+}
+.inside .examplePlan {
+  top: 118px;
+}
+.watch[data-status='failed'],
+.watch[data-status='stopped'] {
+  color: var(--red);
+}
+.watch[data-status='passed'],
+.watch[data-status='running'] svg {
+  color: var(--accent);
+}
+@media (max-width: 1280px) {
+  header .watch span {
+    display: none;
+  }
+}
+@media (max-width: 459px) {
+  header:has(.watch) nav button {
+    font-size: 0;
+    padding-inline: 0;
+    min-width: 28px;
+    flex: 1;
+  }
+  header:has(.watch) nav svg.lucide {
+    display: block;
+  }
+}
+@media (max-width: 679px) {
+  .sheet .proposal {
+    display: grid;
+    grid-template-columns: 1fr 1.15fr 1fr;
+    gap: 4px;
+    padding: 8px;
+  }
+  .proposal > button {
+    padding-inline: 3px;
+    font-size: 13px;
+  }
+  .proposal .compare {
+    grid-column: 1 / -1;
+  }
+  .proposal > .primary svg {
+    display: none;
+  }
+  .playback {
+    right: 9px;
+    bottom: 137px;
+  }
+  .sheet .proposal .dialogBody div {
+    text-align: left;
+  }
+  .sheet:has(.playback) .zoom button[title='Масштаб 100%'] {
+    display: none;
+  }
+}

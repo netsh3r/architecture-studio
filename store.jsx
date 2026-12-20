@@ -1,0 +1,126 @@
+import { useEffect, useReducer, useRef } from 'react'
+import { validate } from './model.mjs'
+import { reconcile } from './reconcile.mjs'
+export const projectId = location.hash.match(/^#project=([a-f0-9]{20})$/)?.[1]
+window.addEventListener('hashchange', () => location.reload())
+export async function request(url, body, signal) {
+  const res = await fetch(url, {
+    method: body ? 'POST' : 'GET',
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(projectId && url !== '/projects' ? { 'X-Kontur-Project': projectId } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    signal,
+  })
+  const data = await res.json()
+  if (!res.ok) throw Object.assign(Error(data.error || 'Ошибка сервера'), { status: res.status })
+  return data
+}
+export function useStudio() {
+  const s = useRef({ past: [], future: [], epoch: 0 }).current
+  const [, draw] = useReducer((v) => v + 1, 0)
+  async function pull() {
+    if (s.dirty || s.reading) return
+    s.reading = true
+    const version = s.version
+    try {
+      const data = await request('/model')
+      if (s.dirty || s.version !== version) return
+      if (s.version !== data.version) {
+        if (s.model) {
+          s.past = [...s.past.slice(-99), s.model]
+          s.future = []
+        }
+        Object.assign(s, data)
+        s.saved = data.model
+        s.epoch++
+        draw()
+      }
+      if (s.error) {
+        s.error = ''
+        draw()
+      }
+    } catch (e) {
+      s.error = e.message
+      draw()
+    } finally {
+      s.reading = false
+    }
+  }
+  useEffect(() => {
+    pull()
+    const timer = setInterval(pull, 1000)
+    return () => clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    const warn = (e) => {
+      if (s.dirty) {
+        e.preventDefault()
+        e.returnValue = true
+      }
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [])
+  async function flush() {
+    if (s.writing || !s.dirty) return
+    s.writing = true
+    s.error = ''
+    draw()
+    try {
+      let retried = false
+      while (s.dirty) {
+        const model = s.model
+        try {
+          const generated = s.generated
+          const saved = await request('/save', { version: s.version, model, generated: !!generated })
+          if (generated === s.generated) delete s.generated
+          s.version = saved.version
+          s.saved = model
+          s.dirty = s.model !== model
+        } catch (error) {
+          if (error.status !== 409 || retried) throw error
+          retried = true
+          const latest = await request('/model')
+          s.model = reconcile(s.saved, s.model, latest.model)
+          s.version = latest.version
+          s.saved = latest.model
+          s.past = [latest.model]
+          s.future = []
+        }
+      }
+    } catch (e) {
+      s.error = e.message
+    } finally {
+      s.writing = false
+      draw()
+    }
+  }
+  function edit(model, mode = 'edit') {
+    validate(model)
+    if (mode === 'undo') {
+      s.future.push(s.model)
+      s.past.pop()
+    } else {
+      s.past = [...s.past.slice(-99), s.model]
+    }
+    if (mode === 'redo') s.future.pop()
+    else if (mode === 'edit' || mode === 'generated') s.future = []
+    if (mode === 'generated') s.generated = model
+    s.model = model
+    s.dirty = true
+    draw()
+    flush()
+  }
+  return {
+    s,
+    edit,
+    flush,
+    reload: () => {
+      s.dirty = false
+      s.version = null
+      pull()
+    },
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "name": "kontur-focus",
+  "displayName": "Контур · Связь со схемой",
+  "description": "Определяет тестовые среды и показывает вызовы и изменения данных на схеме проекта",
+  "publisher": "local-dmitr",
+  "version": "1.6.0",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "activationEvents": [
+    "onStartupFinished",
+    "workspaceContains:scenario/orders.mjs"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "kontur.runTest",
+        "title": "Контур: Записать тестовый поток"
+      },
+      {
+        "command": "kontur.connectProject",
+        "title": "Контур: Подключить проект"
+      },
+      {
+        "command": "kontur.disconnectProject",
+        "title": "Контур: Отключить проект"
+      }
+    ]
+  }
+}

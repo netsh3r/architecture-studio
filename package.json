@@ -1,0 +1,31 @@
+{
+  "name": "architecture-studio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^3.1.5",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
+    "@xyflow/react": "^12.12.1",
+    "acorn": "^8.19.2",
+    "acorn-walk": "^8.3.5",
+    "amqplib": "^2.4.4",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.4",
+    "ignore": "7.0.5",
+    "kontur-parser": "npm:web-tree-sitter@0.25.10",
+    "linguist-languages": "9.6.0",
+    "lucide-react": "^1.94.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "shiki": "3.23.0",
+    "tree-sitter-bash": "0.25.1",
+    "tree-sitter-c-sharp": "0.25.0",
+    "tree-sitter-wasms": "0.1.13",
+    "zod": "^4.6.7"
+  }
+}

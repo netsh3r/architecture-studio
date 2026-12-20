@@ -1,0 +1,123 @@
+dialog.symbolSearch {
+  width: min(660px, 94vw);
+}
+.symbolSearch .dialogBody {
+  height: min(620px, 86dvh);
+  grid-template: auto auto auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+.symbolResults {
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+.symbolResults button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  justify-items: start;
+  padding: 11px 10px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  gap: 3px;
+}
+.classDiagram .edgeCaption {
+  display: grid;
+  place-items: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 18px;
+}
+.entity strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+}
+.levelFour {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  background: var(--paper);
+}
+.levelFour > .composer,
+.levelFour > .proposal {
+  position: static;
+  grid-row: 3;
+  inset: auto;
+  transform: none;
+  margin: 8px auto 14px;
+}
+@media (max-width: 1000px) {
+  .scope button span {
+    display: none;
+  }
+}
+.detailBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.detailBar select {
+  max-width: min(100%, 240px);
+  min-width: 0;
+}
+.detailBar strong {
+  flex: 1 1 130px;
+  overflow-wrap: anywhere;
+}
+.detailBar small {
+  margin-inline: 8px;
+  font-size: 13px;
+}
+.guideRow {
+  border-left: 2px solid var(--line);
+  padding-left: 14px;
+}
+.guideRow[aria-current] {
+  border-color: var(--accent);
+}
+.guideRow[aria-current] h3,
+.levelHelp {
+  color: var(--accent);
+}
+.levelFour .entity .fieldPreview,
+.levelFour .compactGraph .fieldPreview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.entity .fieldPreview code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detailSource {
+  max-height: 34dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.detailLink {
+  text-align: left;
+  justify-content: flex-start;
+  color: var(--accent);
+}
+.levelFour .dialogBody > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .detailBar strong {
+    flex-basis: 104px;
+  }
+  .detailBar select {
+    max-width: 100%;
+  }
+  .detailBar button span {
+    display: none;
+  }
+  .detailBar small {
+    flex-basis: 100%;
+  }
+}

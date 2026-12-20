@@ -1,0 +1,26 @@
+[
+  {
+    "title": "Чай · две упаковки",
+    "sku": "tea",
+    "qty": "2",
+    "expect": { "status": 201, "total": 900, "saved": true, "published": true, "received": true }
+  },
+  {
+    "title": "Кофе · весь остаток",
+    "sku": "coffee",
+    "qty": "3",
+    "expect": { "status": 201, "total": 2370, "saved": true, "published": true, "received": true }
+  },
+  {
+    "title": "Кофе · превышен остаток",
+    "sku": "coffee",
+    "qty": "4",
+    "expect": { "status": 422, "saved": false, "published": false, "received": false }
+  },
+  {
+    "title": "Чай · нулевое количество",
+    "sku": "tea",
+    "qty": "0",
+    "expect": { "status": 422, "saved": false, "published": false, "received": false }
+  }
+]
