@@ -71,6 +71,11 @@ export function Composer({ m, preview, proposal, accept, cancel, report, contain
   if (detail === 'classes') placeholder = 'Какие классы и связи добавить в «' + container.name + '»?'
   if (detail === 'methods') placeholder = 'Какие методы нужны в «' + container.name + '»?'
   const fieldLabel = container ? 'Описание компонентов' : 'Описание изменений'
+  let hint = 'Изменить схему…'
+  if (container) hint = 'Изменить компоненты…'
+  if (detail) hint = 'Изменить структуру…'
+  if (detail === 'classes') hint = 'Изменить классы…'
+  if (detail === 'methods') hint = 'Изменить методы…'
   if (!ai) placeholder = container ? 'Приём → Проверка → Запись' : 'Витрина → Заказы → Redis'
   let context = container ? 'Компоненты и связи · без кода' : 'В Codex уйдут запрос и схема'
   if (detail === 'classes') context = 'Классы и связи · без кода'
@@ -172,15 +177,16 @@ export function Composer({ m, preview, proposal, accept, cancel, report, contain
         </button>
       </div>
     )
-  return (
-    <form className="composer" onSubmit={send}>
+  const form = (
+    <form className="composer" aria-busy={!!job} onSubmit={send}>
       <textarea
-        rows={2}
+        rows={1}
+        title={placeholder}
         maxLength={4000}
         aria-label={detail ? 'Описание блоков C4' : fieldLabel}
         value={text}
         onChange={(e) => type(e.target.value)}
-        placeholder={placeholder}
+        placeholder={ai ? hint : placeholder}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault()
@@ -188,17 +194,7 @@ export function Composer({ m, preview, proposal, accept, cancel, report, contain
           }
         }}
       />
-      <div className="row">
-        {ai ? <Sparkles /> : <Waypoints />}
-        <select
-          aria-label="Способ ввода"
-          value={mode}
-          disabled={!!job}
-          onChange={(e) => choose(e.target.value)}
-        >
-          <option value="codex">Codex</option>
-          <option value="local">Стрелки</option>
-        </select>
+      <div className="row requestButtons">
         {ai && (
           <button
             type="button"
@@ -210,8 +206,6 @@ export function Composer({ m, preview, proposal, accept, cancel, report, contain
             <SlidersHorizontal />
           </button>
         )}
-        <small aria-live="polite">{status}</small>
-        <i />
         {job ? (
           <button key="stop" type="button" onClick={() => job.abort()} aria-label="Остановить">
             <Square />
@@ -227,6 +221,19 @@ export function Composer({ m, preview, proposal, accept, cancel, report, contain
           </button>
         )}
       </div>
+      <div className="row requestOptions">
+        {ai ? <Sparkles /> : <Waypoints />}
+        <select
+          aria-label="Способ ввода"
+          value={mode}
+          disabled={!!job}
+          onChange={(e) => choose(e.target.value)}
+        >
+          <option value="codex">Codex</option>
+          <option value="local">Стрелки</option>
+        </select>
+        <small aria-live="polite">{status}</small>
+      </div>
       {panel === 'model' && (
         <SheetDialog title="Настройки Codex" close={closePanel}>
           {picker}
@@ -237,4 +244,5 @@ export function Composer({ m, preview, proposal, accept, cancel, report, contain
       )}
     </form>
   )
+  return <div className="requestSlot">{form}</div>
 }

@@ -324,7 +324,7 @@ aside .line + .section {
 }
 .graph {
   position: absolute;
-  inset: 64px 0 137px;
+  inset: 0;
 }
 .sheet:has(.graph) {
   background:
@@ -332,13 +332,7 @@ aside .line + .section {
     var(--paper);
 }
 .actions {
-  position: absolute;
-  inset: 16px 16px auto;
-  z-index: 2;
-  pointer-events: none;
-}
-.actions > *:not(i) {
-  pointer-events: auto;
+  min-width: 0;
 }
 .tools,
 .actions > .primary,
@@ -360,7 +354,7 @@ aside .line + .section {
   gap: 6px;
   border-color: transparent;
 }
-.zoom {
+.graph > .zoom {
   position: absolute;
   bottom: 0;
   left: 16px;
@@ -478,19 +472,42 @@ aside .line + .section {
 .react-flow__attribution a {
   color: var(--muted) !important;
 }
+.requestSlot,
+.proposal {
+  flex: 1 1 296px;
+  min-width: 0;
+}
+.requestSlot {
+  position: relative;
+  --button-height: 34px;
+  height: calc(var(--button-height) + 8px);
+}
+@media (max-width: 1000px) {
+  .requestSlot {
+    --button-height: 44px;
+  }
+}
 .composer,
 .proposal {
-  position: absolute;
-  bottom: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(598px, 94%);
-  padding: 11px 12px 10px 16px;
-  border-radius: 16px;
+  padding: 3px 4px 3px 10px;
+  border-radius: 9px;
   border-color: var(--control);
-  box-shadow:
-    0 4px 16px #1637470d,
-    0 1px 3px #16374708;
+}
+.sheet .composer {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 6;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  border: 1px solid var(--control);
+  box-shadow: none;
+}
+.composer .requestOptions {
+  grid-column: 1 / -1;
+}
+.composer:not(:focus-within)[aria-busy='false'] .requestOptions {
+  display: none;
 }
 .composer textarea {
   display: block;
@@ -498,15 +515,21 @@ aside .line + .section {
   border: 0;
   outline: 0;
   resize: none;
-  padding: 0 0 4px;
+  padding: calc((var(--button-height) - 21px) / 2) 0;
+  height: var(--button-height);
   font-size: 15px;
   line-height: 21px;
 }
-.composer:focus-within {
-  border-color: var(--focus);
+.composer:focus-within textarea {
+  height: clamp(var(--button-height), 12dvh, 80px);
 }
-.composer .row {
+.sheet .composer:focus-within {
+  border-color: var(--focus);
+  box-shadow: var(--shadow);
+}
+.composer .requestButtons {
   gap: 4px;
+  height: var(--button-height);
 }
 .composer .row > svg {
   color: var(--accent);
@@ -531,7 +554,8 @@ aside .line + .section {
 }
 .proposal {
   gap: 8px;
-  bottom: 32px;
+  flex-basis: 540px;
+  padding: 4px;
 }
 .proposal small {
   display: block;
@@ -718,24 +742,11 @@ dialog::backdrop {
   .composer textarea {
     font-size: 16px;
   }
-  .actions {
-    inset: 9px 9px auto;
-  }
   .actions > .primary {
     padding: 8px 11px;
   }
   .tools {
     padding: 0;
-  }
-  .zoom {
-    left: 10px;
-  }
-  .graph {
-    inset: 62px 0 132px;
-  }
-  .composer {
-    bottom: 10px;
-    padding: 10px 8px 7px 12px;
   }
   .composer small {
     font-size: 11px;
@@ -749,8 +760,6 @@ dialog::backdrop {
   .proposal {
     flex-wrap: wrap;
     justify-content: center;
-    bottom: 10px;
-    padding: 10px;
   }
   .proposal div {
     width: 100%;
@@ -786,24 +795,6 @@ dialog::backdrop {
     padding: 14px;
   }
 }
-@media (max-height: 520px) {
-  .graph {
-    bottom: 84px;
-  }
-  .composer {
-    bottom: 4px;
-    padding-block: 4px;
-  }
-  .composer textarea {
-    height: 24px;
-  }
-  .zoom {
-    bottom: 2px;
-  }
-  .proposal {
-    bottom: 4px;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
@@ -833,9 +824,6 @@ dialog::backdrop {
   aside .line {
     min-width: 44px;
     min-height: 44px;
-  }
-  .actions {
-    top: 9px;
   }
 }
 @media (max-width: 679px) {

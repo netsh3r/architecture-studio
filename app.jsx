@@ -33,6 +33,7 @@ import '@fontsource/ibm-plex-mono/latin-400.css'
 import '@fontsource/ibm-plex-mono/cyrillic-400.css'
 import './style.css'
 import { Badge, Tool } from './Canvas.jsx'
+import { BusDock, useBusDock } from './ConnectionBus.jsx'
 import { Playback } from './Playback.jsx'
 import { Inspector } from './Inspector.jsx'
 import { Inside } from './Inside.jsx'
@@ -84,7 +85,7 @@ function restorePreview() {
   }
 }
 
-function WorkingSheet({ reader, canLocate, locate, children }) {
+function WorkingSheet({ reader, bus, canLocate, locate, children }) {
   const sheet = useRef()
   const version = reader?.editing && reader.fn.version
   const marker = reader?.waiting ? { waiting: true } : reader?.writing
@@ -108,7 +109,7 @@ function WorkingSheet({ reader, canLocate, locate, children }) {
   return (
     <Writing.Provider value={marker}>
       <main ref={sheet} className="sheet" inert={!!reader?.expanded}>
-        {children}
+        <BusDock.Provider value={bus}>{children}</BusDock.Provider>
       </main>
     </Writing.Provider>
   )
@@ -132,7 +133,8 @@ function App() {
     () => observedGraph(s.model, live.functions, live.editor?.observed),
     [s.model, live.functions, live.editor?.observed],
   )
-  const reader = useReader(live)
+  const bus = useBusDock(() => drawer(false))
+  const reader = useReader(live, () => bus.select(null))
   const recordedCode = { ...live, functions: observed.functions, reader }
   const c4 = useC4(observed.model, recordedCode)
   const lab = useLab(!projectId && tab === 'flow', run, live)
@@ -224,6 +226,8 @@ function App() {
   const keys = (e) => {
     if (document.querySelector('dialog[open]')) return
     if (e.key === 'Escape') {
+      if (bus.selection?.pinned) return bus.pin(null)
+      if (bus.selection) return bus.close()
       if (reader.expanded) {
         return reader.expand(false)
       }
@@ -268,6 +272,7 @@ function App() {
   const resource = isResource(inside) ? inside : null
   const details = tab === 'c4' ? c4.detail : resource
   const watching = !!reader.fn && (map || tab === 'c4')
+  const docked = watching || !!bus.selection
   const owner = view.nodes.find((node) => node.id === reader.fn?.unit)
 
   function backToMap() {
@@ -373,7 +378,7 @@ function App() {
     show('link')
   }
   return (
-    <div className={watching ? 'app watching' : 'app'}>
+    <div ref={bus.host} className={docked ? 'app watching' : 'app'}>
       <header>
         <h1 className="srOnly">
           {m.title} · {tabs.find((t) => t[0] === tab)[1]}
@@ -536,7 +541,8 @@ function App() {
         </button>
       </aside>
       <WorkingSheet
-        reader={watching ? reader : null}
+        bus={bus}
+        reader={watching && !bus.selection ? reader : null}
         canLocate={!!owner && !proposal && (tab === 'c4' || !!inside)}
         locate={() => {
           switchTo('map')
@@ -591,8 +597,17 @@ function App() {
             report={report}
           />
         ) : map ? (
-          <>
-            <ReplayButton live={recordedCode} className="replayDock tools" />
+          <Playback
+            active={live.flash}
+            problem={live.editor?.watch?.point}
+            m={layer === view.edges ? view : { ...view, edges: layer }}
+            edit={(next) => change({ ...m, nodes: next.nodes })}
+            locked={!!proposal}
+            sel={sel}
+            pick={proposal ? () => {} : pickContainer}
+            wire={wire}
+            epoch={s.epoch + '-' + camera}
+          >
             {live.flash && !live.flash.fn && (
               <button className="liveNotice" onClick={() => live.flash.fn && go(live.flash.fn)}>
                 {live.flash.text}
@@ -635,24 +650,19 @@ function App() {
                 </button>
                 <LevelHelp level={2} />
               </div>
-              <i />
-              <button className="primary" disabled={!!proposal} onClick={() => show('add')}>
+              <button
+                className="primary"
+                aria-label="Компонент"
+                title="Добавить компонент"
+                disabled={!!proposal}
+                onClick={() => show('add')}
+              >
                 <Plus />
-                Компонент
+                <span>Компонент</span>
               </button>
             </div>
             <Explanation scene={view} proposal={proposal} />
-            <Playback
-              active={live.flash}
-              problem={live.editor?.watch?.point}
-              m={layer === view.edges ? view : { ...view, edges: layer }}
-              edit={(next) => change({ ...m, nodes: next.nodes })}
-              locked={!!proposal}
-              sel={sel}
-              pick={proposal ? () => {} : pickContainer}
-              wire={wire}
-              epoch={s.epoch + '-' + camera}
-            />
+            <ReplayButton live={recordedCode} className="replayDock tools" />
             {!m.nodes.length && !proposal && (
               <button className="empty" onClick={() => show('add')}>
                 <Plus />
@@ -667,7 +677,7 @@ function App() {
               cancel={finishPreview}
               report={report}
             />
-          </>
+          </Playback>
         ) : project ? (
           <ProjectPane
             browser={browser}
@@ -681,15 +691,17 @@ function App() {
         )}
       </WorkingSheet>
       {watching && (
-        <ReaderDock
-          live={recordedCode}
-          owner={owner}
-          locate={() => {
-            reader.expand(false)
-            switchTo('map')
-            backToMap()
-          }}
-        />
+        <React.Activity mode={bus.selection ? 'hidden' : 'visible'}>
+          <ReaderDock
+            live={recordedCode}
+            owner={owner}
+            locate={() => {
+              reader.expand(false)
+              switchTo('map')
+              backToMap()
+            }}
+          />
+        </React.Activity>
       )}
       {modal && (
         <Dialog

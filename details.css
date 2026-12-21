@@ -39,14 +39,6 @@ dialog.symbolSearch {
   grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
   background: var(--paper);
 }
-.levelFour > .composer,
-.levelFour > .proposal {
-  position: static;
-  grid-row: 3;
-  inset: auto;
-  transform: none;
-  margin: 8px auto 14px;
-}
 @media (max-width: 1000px) {
   .scope button span {
     display: none;
@@ -57,18 +49,18 @@ dialog.symbolSearch {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 10px 14px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--line);
 }
 .detailBar select {
   max-width: min(100%, 240px);
   min-width: 0;
 }
-.detailBar strong {
+.detailBar > strong {
   flex: 1 1 130px;
   overflow-wrap: anywhere;
 }
-.detailBar small {
+.detailBar > small {
   margin-inline: 8px;
   font-size: 13px;
 }
@@ -117,7 +109,7 @@ dialog.symbolSearch {
   .detailBar button span {
     display: none;
   }
-  .detailBar small {
+  .detailBar > small {
     flex-basis: 100%;
   }
 }

@@ -7,7 +7,7 @@ import { Writing } from './Replay.jsx'
 import { writingBlock } from './writing.mjs'
 import './playback.css'
 
-export function Playback({ m, active: event, ...props }) {
+export function Playback({ m, active: event, children, ...props }) {
   const writing = React.useContext(Writing)
   const block = writingBlock(m.nodes, writing)
   const marker = { ids: [], writing: block, follow: !!block }
@@ -38,8 +38,8 @@ export function Playback({ m, active: event, ...props }) {
     seek(step + 1)
   }
 
-  if (!frame || writing) return <Canvas m={m} active={active} {...props} />
-  const highlight = {
+  const canPlay = !!frame && !writing
+  const highlight = canPlay && {
     streams,
     ids: streams.map((stream) => stream.frame.node.id),
     lines: streams.map((stream) => stream.line),
@@ -47,9 +47,8 @@ export function Playback({ m, active: event, ...props }) {
     playing,
     speed: 1,
   }
-  return (
+  const playback = canPlay && (
     <>
-      <Canvas m={m} active={active || highlight} {...props} />
       <div className="playback tools" role="group" aria-label="Мок-поток">
         <small>Мок ×{streams.length}</small>
         <Tool
@@ -90,5 +89,17 @@ export function Playback({ m, active: event, ...props }) {
         </section>
       )}
     </>
+  )
+  return (
+    <Canvas m={m} active={active || highlight} {...props}>
+      {(zoom, legend) => (
+        <div className="mapTools" role="group" aria-label="Управление схемой">
+          {children}
+          {zoom}
+          {playback}
+          {legend}
+        </div>
+      )}
+    </Canvas>
   )
 }

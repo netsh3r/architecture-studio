@@ -1,0 +1,321 @@
+.react-flow__edge.busFlow,
+.react-flow__edge.busFlow * {
+  pointer-events: none;
+}
+[data-neighborhood] {
+  --incoming: var(--accent);
+  --outgoing: light-dark(#a04700, #ffb86b);
+}
+[data-direction='incoming'],
+[data-neighbor='incoming'] {
+  --route-color: var(--incoming);
+}
+[data-direction='outgoing'],
+[data-neighbor='outgoing'] {
+  --route-color: var(--outgoing);
+}
+.directionPaths {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.directionPaths marker {
+  fill: var(--route-color);
+}
+.directionPaths > g > path,
+.plot polyline[data-direction] {
+  fill: none;
+  stroke: var(--route-color);
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+.react-flow__viewport:has(.busTrace) .react-flow__node:not([data-trace]) .badge,
+.react-flow__viewport:has(.busTrace) .react-flow__node:not([data-trace]) .react-flow__handle,
+.plot:has(.busTrace) .entity:not([data-trace]) :is(.badge, svg),
+[data-neighborhood] .react-flow__node:not([data-neighbor]) .badge,
+[data-neighborhood] .entity:not([data-neighbor]) :is(.badge, svg),
+[data-neighborhood] .react-flow__handle,
+[data-neighborhood] .fadedLink .react-flow__edge-path,
+[data-neighborhood] .busWire,
+[data-neighborhood] .plot polyline:not([data-direction]) {
+  opacity: 0.18;
+}
+.plot:has(.busTrace) .edgeCaption,
+.react-flow__viewport:has(.busTrace) .react-flow__edge-textwrapper,
+[data-neighborhood] .fadedLink .react-flow__edge-textwrapper,
+[data-neighborhood] .edgeCaption:not([data-direction]) {
+  visibility: hidden;
+}
+[data-neighborhood] :is(.plot, .react-flow__viewport-portal) .busBar {
+  opacity: 0;
+}
+/* Текст фоновых блоков сохраняет контраст даже при закреплённом маршруте. */
+.react-flow__viewport:has(.busTrace) .react-flow__node:not([data-trace]) .block,
+.plot:has(.busTrace) .entity:not([data-trace]),
+.sheet [data-neighborhood] .react-flow__node:not([data-neighbor]) .block,
+[data-neighborhood] .plot .entity:not([data-neighbor]),
+[data-neighborhood] .compactGraph section:not([data-neighbor]) {
+  --muted: light-dark(#68717b, #8d979f);
+  --ink: var(--muted);
+  color: var(--muted);
+  border-color: var(--line);
+  box-shadow: none;
+  background: var(--paper);
+}
+[data-neighborhood] .compactGraph details div:not([data-direction]) {
+  color: var(--muted);
+}
+.sheet .graph .react-flow__node[data-neighbor] .block,
+.drawing .plot .entity[data-neighbor],
+.drawing .compactGraph section[data-neighbor] {
+  border-color: var(--route-color, var(--ink));
+  background: color-mix(in srgb, var(--route-color, var(--ink)) 6%, var(--paper));
+}
+.sheet .graph .react-flow__node[data-neighbor] .block,
+.drawing .entity[data-neighbor] {
+  border-width: 2px;
+}
+.sheet .graph .react-flow__node[data-neighbor='both'] .block,
+.drawing :is(.entity, section)[data-neighbor='both'] {
+  border-color: var(--incoming) var(--outgoing) var(--outgoing) var(--incoming);
+}
+.plot .edgeCaption[data-direction],
+.compactGraph section details div[data-direction] {
+  color: var(--route-color);
+}
+.directionKey {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  bottom: 6px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 16px;
+  width: max-content;
+  max-width: calc(100% - 12px);
+  padding: 7px 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.directionKey span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--route-color);
+}
+.runner .directionKey {
+  bottom: 58px;
+}
+.mapTools .directionKey {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+.drawing .directionKey {
+  top: 8px;
+  bottom: auto;
+}
+.connectionBus > svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  fill: none;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.react-flow__viewport-portal .directionPaths,
+.react-flow__viewport-portal .connectionBus > svg {
+  z-index: -1;
+}
+.busWire {
+  stroke: color-mix(in srgb, var(--accent) 53%, var(--control));
+  stroke-width: 2.5;
+}
+.busHit {
+  stroke: transparent;
+  stroke-width: 18;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.connectionBus:is(:hover, :focus-within) .busWire {
+  stroke: var(--accent);
+  stroke-width: 4;
+}
+
+.busBar {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  /* Ветки до счётчика рисует SVG только со стороны связанных блоков. */
+  width: max-content;
+  min-height: 44px;
+  padding: 0;
+  color: var(--accent);
+  pointer-events: auto;
+}
+span.busBar {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+.busBar span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 7px 4px 12px;
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  background: var(--paper);
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.busBar:hover:enabled {
+  background: transparent;
+}
+.compactGraph .connectionBus .busBar {
+  position: static;
+  transform: none;
+  width: 100%;
+  min-height: 44px;
+}
+[data-overview] .busBar span {
+  font-size: 21px;
+  padding: 3px 8px;
+}
+.connectionBus:is(:hover, :focus-within) .busBar span {
+  background: var(--accent);
+  color: var(--paper);
+}
+
+.busDetails {
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.busDetails > input {
+  margin: 14px 16px 0;
+}
+.busList {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px 12px;
+}
+.busList h3 {
+  padding: 6px 8px 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.busList section + section {
+  margin-top: 16px;
+}
+.busEntry {
+  display: flex;
+  border-top: 1px solid var(--line);
+}
+.busRow {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  min-height: 52px;
+  padding: 10px 8px;
+  border-radius: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.busOpen {
+  flex: 0 0 44px;
+  border-radius: 0;
+}
+.busRow small {
+  display: block;
+  font-size: 14px;
+  font-weight: 400;
+}
+.busRow svg:first-child {
+  color: var(--accent);
+}
+.busRow svg:last-child {
+  opacity: 0;
+  color: var(--accent);
+}
+.busRow:is(:hover, :focus-visible, [aria-pressed='true']) svg:last-child {
+  opacity: 1;
+}
+.busRow[aria-pressed='true'] svg:last-child {
+  fill: currentColor;
+}
+.busDetails .busRow[data-preview] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--paper));
+}
+.busTrace {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  overflow: visible;
+  pointer-events: none;
+  fill: var(--accent);
+}
+.busTrace > path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3.5;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+:is(.plot, .react-flow__viewport)[style*='--trace-view:'] {
+  transform: var(--trace-view) !important;
+}
+.bounds:has(.busTrace:not([data-pinned])) {
+  overflow: visible;
+}
+.viewport:has(.busTrace[data-pinned]) {
+  cursor: grab;
+  overflow-anchor: none;
+}
+.viewport:has(.busTrace[data-pinned]):active {
+  cursor: grabbing;
+}
+.plot:has(.busTrace[data-pinned]) .busHit,
+.react-flow__viewport-portal:has(.busTrace[data-pinned]) .busHit {
+  pointer-events: none;
+}
+.plot:has(.busTrace) > svg:not(.busTrace),
+.plot:has(.busTrace) .connectionBus,
+.react-flow__viewport:has(.busTrace) .react-flow__edges,
+.react-flow__viewport-portal:has(.busTrace) .connectionBus {
+  opacity: 0.19;
+}
+:is(.plot, .react-flow__viewport-portal):has(.busTrace) .connectionBus .busBar {
+  visibility: hidden;
+}
+.plot .entity[data-trace],
+.sheet .graph .react-flow__node[data-trace] .block {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.compactRoute {
+  position: absolute;
+  inset: 8px 12px auto;
+  overflow-wrap: anywhere;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 14px;
+  text-align: center;
+  background: var(--paper);
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  pointer-events: none;
+}

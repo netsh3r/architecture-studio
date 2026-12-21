@@ -263,7 +263,7 @@ function CodeReader({ fn, first, reader, owner, locate }) {
   return <CodeTyping fn={fn} first={first} reader={reader} owner={owner} locate={locate} {...data} />
 }
 
-export function useReader(live) {
+export function useReader(live, onStart) {
   const [hints, setHints] = useState(true)
   const [speed, setSpeed] = useState(1)
   const [open, show] = useState(false)
@@ -290,6 +290,7 @@ export function useReader(live) {
   const writing = fn && !waiting && { ...fn, atLine: fn.line + first }
 
   function start(method) {
+    onStart?.()
     choose(method || null)
     show(true)
   }

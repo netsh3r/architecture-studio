@@ -150,46 +150,69 @@ export function Inside({
     commit({ ...graph, edges: [...graph.edges, link] })
   }
 
+  const controls = (
+    <>
+      <div className="actions">
+        <div className="tools trail">
+          {previous && (
+            <Tool
+              icon={ArrowLeft}
+              label={'Назад · ' + previous.name}
+              disabled={!!proposal}
+              onClick={() => visit(previous.id)}
+            />
+          )}
+          <button onClick={back} disabled={!!proposal} aria-label="C2 · К контейнерам">
+            {!previous && <ArrowLeft />} C2
+          </button>
+          <strong title={unit.name}>C3 · {unit.name}</strong>
+          <LevelHelp level={3} />
+        </div>
+        <div className="tools">
+          <Tool
+            icon={Unplug}
+            label="Связать компоненты"
+            disabled={!!proposal || graph.nodes.length < 2}
+            onClick={() => open('link')}
+          />
+          <button
+            className="primary"
+            aria-label="Добавить компонент"
+            title="Добавить компонент"
+            disabled={!!proposal}
+            onClick={() => open('new')}
+          >
+            <Plus />
+            <span>Компонент</span>
+          </button>
+        </div>
+      </div>
+      <Explanation scene={scene} unit={unit} proposal={proposal} />
+      <ReplayButton live={live} className="replayDock tools" />
+      {graph.example && (
+        <div className="examplePlan tools">
+          <small>Пример структуры</small>
+          <button onClick={() => suggest(false)}>Убрать</button>
+          <button className="primary" onClick={() => commit()}>
+            Принять
+          </button>
+        </div>
+      )}
+      <Composer
+        container={unit}
+        m={draft.model}
+        proposal={proposal?.inner}
+        preview={previewParts}
+        accept={accept}
+        cancel={cancel}
+        report={report}
+      />
+    </>
+  )
+
   return (
     <>
       <section className="inside" inert={!!target} aria-label={'Компоненты · ' + unit.name}>
-        <div className="actions">
-          <div className="tools trail">
-            {previous && (
-              <Tool
-                icon={ArrowLeft}
-                label={'Назад · ' + previous.name}
-                disabled={!!proposal}
-                onClick={() => visit(previous.id)}
-              />
-            )}
-            <button onClick={back} disabled={!!proposal} aria-label="C2 · К контейнерам">
-              {!previous && <ArrowLeft />} C2
-            </button>
-            <strong title={unit.name}>C3 · {unit.name}</strong>
-            <LevelHelp level={3} />
-          </div>
-          <i />
-          <div className="tools">
-            <Tool
-              icon={Unplug}
-              label="Связать компоненты"
-              disabled={!!proposal || graph.nodes.length < 2}
-              onClick={() => open('link')}
-            />
-            <button
-              className="primary"
-              aria-label="Добавить компонент"
-              disabled={!!proposal}
-              onClick={() => open('new')}
-            >
-              <Plus />
-              <span>Компонент</span>
-            </button>
-          </div>
-        </div>
-        <Explanation scene={scene} unit={unit} proposal={proposal} />
-        <ReplayButton live={live} className="replayDock tools" />
         <Playback
           m={scene}
           problem={problem}
@@ -203,25 +226,9 @@ export function Inside({
               .map((node, i) => (node === graph.nodes[i] ? node : { ...node, edited: true }))
             commit({ ...graph, nodes })
           }}
-        />
-        {graph.example && (
-          <div className="examplePlan tools">
-            <small>Пример структуры</small>
-            <button onClick={() => suggest(false)}>Убрать</button>
-            <button className="primary" onClick={() => commit()}>
-              Принять
-            </button>
-          </div>
-        )}
-        <Composer
-          container={unit}
-          m={draft.model}
-          proposal={proposal?.inner}
-          preview={previewParts}
-          accept={accept}
-          cancel={cancel}
-          report={report}
-        />
+        >
+          {controls}
+        </Playback>
         {neighbor && (
           <SheetDialog title={neighbor.name} close={close}>
             <p>{neighbor.description}</p>

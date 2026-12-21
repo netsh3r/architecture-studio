@@ -140,6 +140,7 @@ function DetailScene({
   visit,
 }) {
   const saved = model.plans?.find((plan) => plan.scope === scope)
+  const [toolSlot, setToolSlot] = useState(null)
   const [proposal, propose] = useState(null)
   const [previewFocus, setPreviewFocus] = useState('')
   const [selected, select] = useState(group ? initial : '')
@@ -244,26 +245,32 @@ function DetailScene({
             ))}
           </select>
         )}
+        <div ref={setToolSlot} />
+        {change && draft && (
+          <Composer
+            detail={mode}
+            container={{ name: draft.model.title, tech: target.kind }}
+            m={draft.model}
+            preview={previewPlan}
+            proposal={proposal}
+            accept={acceptPlan}
+            cancel={() => propose(null)}
+            report={report}
+          />
+        )}
         <small role="status">{view?.note || error || 'Читаю структуру…'}</small>
       </div>
       {error && <button onClick={reload}>Повторить запрос</button>}
       {!!visible?.nodes.length && (
-        <Drawing key={visible.center} view={visible} drill={(item) => openNode(item.id)} />
+        <Drawing
+          key={visible.center}
+          view={visible}
+          drill={(item) => openNode(item.id)}
+          toolSlot={toolSlot}
+        />
       )}
       {group && !visible.nodes.length && (
-        <p className="hint">В этом классе пока нет методов. Их можно добавить в план ниже.</p>
-      )}
-      {change && draft && (
-        <Composer
-          detail={mode}
-          container={{ name: draft.model.title, tech: target.kind }}
-          m={draft.model}
-          preview={previewPlan}
-          proposal={proposal}
-          accept={acceptPlan}
-          cancel={() => propose(null)}
-          report={report}
-        />
+        <p className="hint">В этом классе пока нет методов. Добавьте их через поле запроса вверху.</p>
       )}
       {node && (
         <ObjectSheet node={node} view={view} select={openNode} go={go} report={report} live={live} />

@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { ReactFlow, BaseEdge, Handle, Position, MarkerType, applyNodeChanges } from '@xyflow/react'
+import {
+  ReactFlow,
+  BaseEdge,
+  Handle,
+  Position,
+  MarkerType,
+  applyNodeChanges,
+  ViewportPortal,
+} from '@xyflow/react'
+import { busRoute, connectionBuses, directionOf } from './buses.mjs'
+import { DirectionKey, DirectionPaths, useNeighborhood } from './Neighborhood.jsx'
+import { BusDock, BusLayer } from './ConnectionBus.jsx'
 import {
   PanelsTopLeft,
   Component,
@@ -86,7 +97,7 @@ function boundaryNode(name, parts) {
 }
 function Link(p) {
   const { hot, reverse, playing, speed, step } = p.data
-  const [path, x, y] = routeLink(p)
+  const [path, x, y] = p.data.busRoute || routeLink(p)
   const gap = Math.abs(p.targetX - p.sourceX)
   const short = !p.data.tall && Math.abs(p.sourceY - p.targetY) < 70
   const limit = short ? Math.max(4, Math.floor((gap - 36) / 8)) : 16
@@ -104,7 +115,7 @@ function Link(p) {
           labelStyle: p.labelStyle,
           labelBgStyle: p.labelBgStyle,
           labelBgPadding: p.labelBgPadding,
-          markerEnd: reverse ? undefined : p.markerEnd,
+          markerEnd: reverse ? undefined : p.data.arrow || p.markerEnd,
           markerStart: reverse ? p.markerEnd : undefined,
           interactionWidth: 24,
         }}
@@ -134,10 +145,24 @@ function Link(p) {
   )
 }
 const edgeTypes = { stream: Link }
-const point = (n, tall) => (tall ? { x: n.y * 1.28, y: n.x * 0.52 } : { x: n.x, y: n.y })
+// Между колонками оставляем место для обеих полос шины.
+const portraitColumnScale = 1.52
+const portraitRowScale = 0.52
+
+function needsPortraitLayout(model) {
+  if (!model.boundary || model.nodes.length < 2) return true
+  const xs = model.nodes.map((node) => node.x)
+  const ys = model.nodes.map((node) => node.y)
+  const width = Math.max(...xs) - Math.min(...xs)
+  const rotatedWidth = (Math.max(...ys) - Math.min(...ys)) * portraitColumnScale
+  return rotatedWidth < width
+}
+
+const point = (n, tall) =>
+  tall ? { x: n.y * portraitColumnScale, y: n.x * portraitRowScale } : { x: n.x, y: n.y }
 const original = (p, tall) => ({
-  x: Math.round(tall ? p.y / 0.52 : p.x),
-  y: Math.round(tall ? p.x / 1.28 : p.y),
+  x: Math.round(tall ? p.y / portraitRowScale : p.x),
+  y: Math.round(tall ? p.x / portraitColumnScale : p.y),
 })
 
 function recordedPair(model, ids) {
@@ -178,11 +203,15 @@ function blockClass(node, active, problem) {
   return active.issue ? 'lit warning' : 'lit'
 }
 
-export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active, problem }) {
+export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active, problem, children }) {
+  const graph = React.useRef(null)
+  const [busMenu, mountMenu] = useState(null)
+  const pinned = !!React.useContext(BusDock)?.selection?.pinned
   const [flow, init] = useState(null),
     [percent, zoom] = useState(100)
   const portrait = () => innerWidth < 680 || (innerWidth <= 1000 && innerHeight > innerWidth)
-  const [tall, vertical] = useState(portrait)
+  const [portraitScreen, vertical] = useState(portrait)
+  const tall = useMemo(() => portraitScreen && needsPortraitLayout(model), [portraitScreen, model])
   const compact = tall && active?.recorded
   const m = useMemo(
     () => (compact ? recordedPair(model, active.ids) : model),
@@ -218,66 +247,100 @@ export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active,
   }, [m, tall, sel, active, locked, problem])
   const [nodes, setNodes] = useState(data)
   React.useLayoutEffect(() => setNodes(data), [data])
-  const edges = useMemo(() => {
-    const boxes = m.nodes.map((node) => {
-      const position = point(node, tall)
-      const large = node.context && node.id !== '@empty'
+  const connections = useMemo(() => connectionBuses(m), [m])
+  const { buses } = connections
+  const { focus, handlers } = useNeighborhood(m)
+  const displayNodes = useMemo(() => {
+    if (!focus) return nodes
+    return nodes.map((node) => ({
+      ...node,
+      domAttributes: {
+        ...node.domAttributes,
+        'data-neighbor': focus.roles.get(node.id),
+      },
+    }))
+  }, [nodes, focus])
+  const bounds = useMemo(() => {
+    const result = new Map()
+    for (const { id, position, data } of nodes) {
+      if (!data.n) continue
+      const large = data.n.context && id !== '@empty'
       const w = large ? 126 : 106
       const h = large ? 56 : 44
-      return { id: node.id, x: position.x + w, y: position.y + h, w, h }
-    })
+      result.set(id, { id, x: position.x + w, y: position.y + h, w, h })
+    }
+    return result
+  }, [nodes])
+  const edges = useMemo(() => {
+    const boxes = [...bounds.values()]
     const groups = Map.groupBy(m.edges, (e) => e.source + ':' + e.target)
-    return m.edges.map((e) => {
-      const peers = groups.get(e.source + ':' + e.target),
-        back = groups.get(e.target + ':' + e.source)
-      const chosen = peers.find((x) => x.label === active?.label) || peers[0]
-      const lane = peers.indexOf(e) + (back && e.source > e.target ? back.length : 0)
-      const count = peers.length + (back?.length || 0)
-      const spacing = Math.min(28, 64 / Math.max(1, count - 1))
-      const limit = tall && m.nodes.length > 4 ? 10 : 16
-      const shortLabel = e.label.length > limit ? e.label.slice(0, limit - 1) + '…' : e.label
-      const dir = active?.paths?.find(
-        ([a, b]) => (a === e.source && b === e.target) || (!back && a === e.target && b === e.source),
-      )
-      const reverse = dir?.[0] === e.target
-      const hot =
-        (dir && e === chosen) ||
-        active?.lines?.includes(edgeKey(e)) ||
-        (active?.fn && (active.fn === e.fn || e.callers?.includes(active.fn)))
-      return {
-        ...e,
-        type: 'stream',
-        data: {
-          ...active,
-          reverse,
-          hot,
-          observed: Boolean(e.proof),
-          tall,
-          boxes,
-          shift: (lane - (count - 1) / 2) * spacing,
-        },
-        id: edgeKey(e),
-        selected: edgeKey(e) === sel,
-        ariaLabel: e.source + ' → ' + e.target + ' ' + e.label,
-        interactionWidth: 30,
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          width: 18,
-          height: 18,
-          color: edgeKey(e) === sel ? '#20879a' : '#87949f',
-        },
-        style: {
-          strokeWidth: 1.75,
-          strokeDasharray: e.proof || e.estimated ? '7 5' : undefined,
-          stroke: e.proof || e.fn || edgeKey(e) === sel ? 'var(--accent)' : '#87949f',
-        },
-        label: shortLabel,
-        labelStyle: { fontSize: 14, fontWeight: 500, fill: 'var(--muted)' },
-        labelBgStyle: { fill: 'var(--paper)' },
-        labelBgPadding: [6, 4],
-      }
-    })
-  }, [m, sel, active, tall])
+    return m.edges
+      .map((e) => {
+        const peers = groups.get(e.source + ':' + e.target),
+          back = groups.get(e.target + ':' + e.source)
+        const selected = edgeKey(e) === sel
+        const dir = active?.paths?.find(
+          ([a, b]) => (a === e.source && b === e.target) || (!back && a === e.target && b === e.source),
+        )
+        const reverse = dir?.[0] === e.target
+        const chosen = dir && (peers.find((item) => item.label === active.label) || peers[0])
+        const hot =
+          e === chosen ||
+          active?.lines?.includes(edgeKey(e)) ||
+          (active?.fn && (active.fn === e.fn || e.callers?.includes(active.fn)))
+        const bundled = buses.has(e.source) || buses.has(e.target)
+        const reveal = hot || selected
+        const direction = directionOf(e, focus)
+        if (bundled && (focus || !reveal)) return null
+        const idleClass = bundled ? 'busFlow' : undefined
+        const emphasis = direction && { stroke: 'var(--' + direction + ')', strokeWidth: 3 }
+        const arrow = direction && 'url(#' + focus.prefix + direction + ')'
+
+        const lane = bundled ? 0 : peers.indexOf(e) + (back && e.source > e.target ? back.length : 0)
+        const count = peers.length + (back?.length || 0)
+        const spacing = Math.min(28, 64 / Math.max(1, count - 1))
+        const limit = tall && m.nodes.length > 4 ? 10 : 16
+        const shortLabel = e.label.length > limit ? e.label.slice(0, limit - 1) + '…' : e.label
+        return {
+          ...e,
+          type: 'stream',
+          data: {
+            ...active,
+            reverse: !focus && reverse,
+            hot: !focus && hot,
+            arrow,
+            observed: Boolean(e.proof),
+            tall,
+            boxes,
+            busRoute: bundled && busRoute(buses, bounds, e.source, e.target),
+            shift: bundled ? 0 : (lane - (count - 1) / 2) * spacing,
+          },
+          id: edgeKey(e),
+          selected,
+          focusable: !bundled,
+          className: focus && !direction ? 'fadedLink' : idleClass,
+          ariaLabel: e.source + ' → ' + e.target + ' ' + e.label,
+          interactionWidth: 30,
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            width: 18,
+            height: 18,
+            color: selected ? '#20879a' : '#87949f',
+          },
+          style: {
+            strokeWidth: 1.75,
+            strokeDasharray: e.proof || e.estimated ? '7 5' : undefined,
+            stroke: e.proof || e.fn || selected ? 'var(--accent)' : '#87949f',
+            ...emphasis,
+          },
+          label: bundled && hot ? '' : shortLabel,
+          labelStyle: { fontSize: 14, fontWeight: 500, fill: 'var(--muted)' },
+          labelBgStyle: { fill: 'var(--paper)' },
+          labelBgPadding: [6, 4],
+        }
+      })
+      .filter(Boolean)
+  }, [m, sel, active, tall, buses, bounds, focus])
   const follow = active?.follow && (active.writing || tall || m.nodes.length > 10)
   const focusIds = active?.writing ? writingNeighborhood(m, active.writing, tall) : active?.ids
   const focusKey = follow ? JSON.stringify([...new Set(focusIds)]) : ''
@@ -290,29 +353,43 @@ export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active,
       maxZoom: active?.writing ? 0.96 : 1.2,
     }
   }, [focusKey, tall, active?.writing])
-  const fit = (automatic = false) =>
+  const fit = (automatic = false) => {
+    const options = automatic === true ? viewportOptions : { padding: 0.12, maxZoom: 1.2 }
+    const tools = graph.current?.querySelector('.mapTools')
+    let padding = options.padding
+    if (tools) {
+      // Отступ нужен только при вписывании. Перетаскивать схему можно по всей площади.
+      padding = {
+        x: '16px',
+        top: tools.offsetTop + tools.offsetHeight + 12 + 'px',
+        bottom: buses.size ? '52px' : '20px',
+      }
+    }
     flow?.fitView({
-      ...(automatic === true ? viewportOptions : { padding: 0.12, maxZoom: 1.2 }),
+      ...options,
+      padding,
       duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180,
     })
+  }
   useEffect(() => {
+    if (pinned) return
     const t = setTimeout(() => fit(true), 70)
     return () => clearTimeout(t)
-  }, [flow, epoch, tall, focusKey])
+  }, [flow, epoch, tall, focusKey, pinned])
   useEffect(() => {
-    if (!flow) return
+    if (!flow || pinned) return
     let timer
     const observer = new ResizeObserver(() => {
       clearTimeout(timer)
       timer = setTimeout(() => fit(true), 130)
     })
-    const host = document.querySelector('.graph')
+    const host = graph.current
     if (host) observer.observe(host)
     return () => {
       clearTimeout(timer)
       observer.disconnect()
     }
-  }, [flow, tall, focusKey])
+  }, [flow, tall, focusKey, pinned])
   function move(changes) {
     setNodes((old) => applyNodeChanges(changes, old))
     const done = changes.filter((c) => c.type === 'position' && !c.dragging && c.position)
@@ -325,21 +402,35 @@ export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active,
         }),
       })
   }
+  const legend = <DirectionKey focus={focus} />
+  const scaleTools = (
+    <div className="zoom tools" role="group" aria-label="Масштаб">
+      <Tool label="Уменьшить" icon={Minus} onClick={() => flow?.zoomOut()} />
+      <button title="Масштаб 100%" onClick={() => flow?.zoomTo(1)}>
+        {percent}%
+      </button>
+      <Tool label="Увеличить" icon={Plus} onClick={() => flow?.zoomIn()} />
+      <Tool icon={Scan} label="Вписать в окно" onClick={fit} />
+      {children && buses.size > 0 && percent < 20 && <div ref={mountMenu} className="busMenu" />}
+    </div>
+  )
   return (
     <div
+      ref={graph}
       className="graph"
+      {...handlers}
       data-overview={percent < 68 || undefined}
       onKeyDownCapture={(e) => {
         if (e.key === 'Enter' && e.target.dataset.id) pick(e.target.dataset.id)
       }}
     >
       <ReactFlow
-        nodes={nodes}
+        nodes={displayNodes}
         edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onInit={init}
-        minZoom={0.08}
+        minZoom={children ? 0.01 : 0.08}
         maxZoom={2.2}
         deleteKeyCode={null}
         fitView
@@ -354,15 +445,21 @@ export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active,
         onNodeClick={(_, n) => pick(n.id)}
         onEdgeClick={(_, e) => pick(e.id)}
         onPaneClick={() => pick('')}
-      ></ReactFlow>
-      <div className="zoom tools">
-        <Tool label="Уменьшить" icon={Minus} onClick={() => flow?.zoomOut()} />
-        <button title="Масштаб 100%" onClick={() => flow?.zoomTo(1)}>
-          {percent}%
-        </button>
-        <Tool label="Увеличить" icon={Plus} onClick={() => flow?.zoomIn()} />
-        <Tool icon={Scan} label="Вписать в окно" onClick={fit} />
-      </div>
+      >
+        <ViewportPortal>
+          <DirectionPaths focus={focus} buses={buses} boxes={bounds} />
+          <BusLayer
+            menu={busMenu}
+            groups={connections}
+            boxes={bounds}
+            nodes={m.nodes}
+            moveTo={({ x, y, scale }) => flow?.setViewport({ x, y, zoom: scale })}
+            choose={locked ? undefined : (edge) => () => pick(edgeKey(edge))}
+          />
+        </ViewportPortal>
+      </ReactFlow>
+      {!children && legend}
+      {children ? children(scaleTools, legend) : scaleTools}
     </div>
   )
 }

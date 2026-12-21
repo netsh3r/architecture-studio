@@ -75,7 +75,7 @@
 }
 .viewport {
   position: absolute;
-  inset: 0 0 54px;
+  inset: 0;
   overflow: auto;
   display: flex;
 }
@@ -179,15 +179,10 @@ button.entity:hover:enabled {
   overflow-wrap: anywhere;
 }
 .scale {
-  position: absolute;
-  bottom: 10px;
-  left: 50%;
-  transform: translateX(-50%);
   flex-wrap: nowrap;
-  padding: 3px;
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow);
-  border-radius: 11px;
+  gap: 0;
+  padding: 0;
+  border: 0;
 }
 .stepDetail {
   display: grid;
@@ -590,9 +585,6 @@ button.entity:hover:enabled {
 .entity {
   padding-inline: 12px;
 }
-.viewport {
-  bottom: 62px;
-}
 .compactGraph {
   width: 100%;
   padding: 14px;
@@ -640,9 +632,6 @@ button.entity:hover:enabled {
   }
   .structure h2 {
     grid-column: 1/-1;
-  }
-  .viewport {
-    bottom: 66px;
   }
 }
 @media (max-width: 510px) {

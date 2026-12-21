@@ -92,7 +92,7 @@ function codeGraph(part, functions, model) {
     nodes.set(id, classCard(group, false))
   }
 
-  function connect(source, target, label) {
+  function connect(source, target, label, fallback = false) {
     if (source === target || (!own.has(source) && !own.has(target))) return
     for (const id of [source, target]) {
       if (nodes.has(id)) continue
@@ -102,7 +102,12 @@ function codeGraph(part, functions, model) {
       nodes.set(id, peer ? classCard(peer, true) : outsideCard(resource))
     }
     const key = JSON.stringify([source, target])
-    if (!edges.has(key)) edges.set(key, { source, target, label })
+    // Конкретные операции заменяют общую подпись, сохраняя разные вызовы между классами.
+    const operations = edges.get(key) || new Map()
+    if (fallback && operations.size) return
+    if (!fallback) operations.delete(null)
+    operations.set(fallback ? null : label, { source, target, label })
+    edges.set(key, operations)
   }
 
   for (const fn of functions) {
@@ -113,7 +118,7 @@ function codeGraph(part, functions, model) {
       if (op.reverse) connect(target, source, op.label)
       else connect(source, target, op.label)
     }
-    for (const id of fn.calls) connect(source, owners.get(id), 'Вызывает')
+    for (const id of fn.calls) connect(source, owners.get(id), 'Вызывает', true)
   }
   const names = Map.groupBy(classes.values(), (group) => group.name)
   for (const group of classes.values()) {
@@ -121,10 +126,11 @@ function codeGraph(part, functions, model) {
       const matches = names.get(name)?.filter((other) => other.language === group.language) || []
       const local = matches.filter((other) => other.file === group.file)
       const candidates = local.length ? local : matches
-      if (candidates.length === 1) connect(group.id, candidates[0].id, 'Использует')
+      if (candidates.length === 1) connect(group.id, candidates[0].id, 'Использует', true)
     }
   }
-  return { nodes: [...nodes.values()], edges: [...edges.values()] }
+  const links = [...edges.values()].flatMap((operations) => [...operations.values()])
+  return { nodes: [...nodes.values()], edges: links }
 }
 
 function conceptGraph(part, scene, legacy) {

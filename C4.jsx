@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { graphlib, layout } from '@dagrejs/dagre'
 import {
   UserRound,
@@ -20,6 +21,9 @@ import { projectId } from './store.jsx'
 import { architectureView, components, indexedModel } from './c4.mjs'
 import { symbolCatalog } from './classes.mjs'
 import { SheetDialog } from './SheetDialog.jsx'
+import { connectionBuses, directionOf } from './buses.mjs'
+import { DirectionKey, DirectionPaths, useNeighborhood } from './Neighborhood.jsx'
+import { BusDock, BusLayer } from './ConnectionBus.jsx'
 
 const levels = ['Контекст', 'Контейнеры', 'Компоненты', 'Код']
 export function useC4(model, live) {
@@ -155,7 +159,7 @@ function cardWidth(node, overview) {
   return 278
 }
 
-function diagram(view, narrow) {
+function diagram(view, narrow, groups) {
   const g = new graphlib.Graph({ compound: true, multigraph: true })
   const overviewGap = view.overview ? 36 : 60
   g.setGraph({
@@ -172,26 +176,37 @@ function diagram(view, narrow) {
     const extraTitle = Math.floor(n.name.length / 21) * 20
     const height = n.fields ? 96 + lines * 23 + extra : 134
     const width = cardWidth(n, view.overview)
-    const card = { width, height: height + extraTitle }
+    const reserve = groups.buses.has(n.id) ? 48 : 0
+    const card = { width, height: height + extraTitle + reserve, reserve }
     g.setNode(n.id, card)
     if (n.inside) g.setParent(n.id, '@scope')
   }
-  view.edges.forEach((e, i) => {
+  groups.single.forEach((e, i) => {
     const width = Math.min(view.overview ? 170 : 250, e.label.length * 8 + 18)
     const lines = Math.ceil(e.label.length / 19)
     const captionHeight = Math.max(1, lines) * 18 + 8
     const height = view.overview ? captionHeight : 27
     g.setEdge(e.source, e.target, { width, height, labelpos: 'c', ...e }, String(i))
   })
+  for (const { edge } of groups.branches) {
+    g.setEdge(edge.source, edge.target, { bundled: true })
+  }
   layout(g)
   return {
     ...g.graph(),
     scope: g.node('@scope'),
-    nodes: view.nodes.map((n) => ({ ...n, ...g.node(n.id) })),
-    links: g.edges().map((id) => g.edge(id)),
+    // Учитываем шину при раскладке, но не растягиваем саму карточку.
+    nodes: view.nodes.map((node) => {
+      const box = g.node(node.id)
+      return { ...node, ...box, y: box.y - box.reserve / 2, height: box.height - box.reserve }
+    }),
+    links: g
+      .edges()
+      .map((id) => g.edge(id))
+      .filter((edge) => !edge.bundled),
   }
 }
-function ComponentLinks({ view, node, name }) {
+function ComponentLinks({ view, node, name, focus }) {
   const outgoing = view.edges.filter((edge) => edge.source === node.id)
   if (!outgoing.length) return null
 
@@ -199,7 +214,7 @@ function ComponentLinks({ view, node, name }) {
     <details open={outgoing.length <= 3}>
       <summary>Связи · {outgoing.length}</summary>
       {outgoing.map((edge, index) => (
-        <div key={index}>
+        <div key={index} data-direction={directionOf(edge, focus)}>
           {edge.label} → {name(edge.target)}
         </div>
       ))}
@@ -219,13 +234,18 @@ function FieldPreview({ node }) {
   )
 }
 
-function Compact({ view, drill, writing }) {
+function Compact({ view, drill, writing, groups, focus }) {
   const name = (id) => view.nodes.find((n) => n.id === id)?.name
   const group = (inside) =>
     view.nodes
       .filter((n) => !!n.inside === inside)
       .map((n) => (
-        <section key={n.id} data-writing={writing === n.id || undefined}>
+        <section
+          key={n.id}
+          data-id={n.id}
+          data-neighbor={focus?.roles.get(n.id)}
+          data-writing={writing === n.id || undefined}
+        >
           <small>{n.role}</small>
           {n.open ? (
             <button onClick={() => drill(n)}>
@@ -236,7 +256,16 @@ function Compact({ view, drill, writing }) {
             <strong>{n.name}</strong>
           )}
           {n.fields ? <FieldPreview node={n} /> : <p>{n.description}</p>}
-          <ComponentLinks view={view} node={n} name={name} />
+          {groups.buses.has(n.id) ? (
+            <BusLayer
+              inlineId={n.id}
+              groups={groups}
+              nodes={view.nodes}
+              choose={(_, peer) => peer?.open && (() => drill(peer))}
+            />
+          ) : (
+            <ComponentLinks view={view} node={n} name={name} focus={focus} />
+          )}
         </section>
       ))
   return (
@@ -248,7 +277,50 @@ function Compact({ view, drill, writing }) {
     </div>
   )
 }
-export function Drawing({ view, drill }) {
+function useRouteScroll(viewport, pinned) {
+  const [position, setPosition] = useState(null)
+  const previous = useRef(null)
+  const grab = useRef(null)
+  const frame = pinned ? position : null
+
+  function moveTo(next) {
+    const { scrollLeft, scrollTop } = viewport.current
+    previous.current ??= { left: scrollLeft, top: scrollTop }
+    setPosition(next)
+  }
+
+  React.useLayoutEffect(() => {
+    const view = viewport.current
+    if (frame) {
+      // Поля в половину окна позволяют переместить к центру даже крайние блоки.
+      view.scrollTo(view.clientWidth / 2 - frame.x, view.clientHeight / 2 - frame.y)
+    } else if (previous.current) {
+      view.scrollTo(previous.current)
+      previous.current = null
+    }
+  }, [frame, viewport])
+
+  function startDrag(event) {
+    if (event.pointerType === 'touch' || event.button !== 0) return
+    if (!event.currentTarget.contains(event.target)) return
+    if (event.target.closest('button, .entity')) return
+    event.preventDefault()
+    const { scrollLeft, scrollTop } = event.currentTarget
+    grab.current = { x: scrollLeft + event.clientX, y: scrollTop + event.clientY }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function drag(event) {
+    const view = event.currentTarget
+    if (event.pointerType === 'touch' || !view.hasPointerCapture(event.pointerId)) return
+    view.scrollTo(grab.current.x - event.clientX, grab.current.y - event.clientY)
+  }
+
+  const handlers = frame ? { onPointerDown: startDrag, onPointerMove: drag } : {}
+  return { frame, moveTo, handlers }
+}
+
+export function Drawing({ view, drill, toolSlot }) {
   const writing = writingBlock(view.nodes, React.useContext(Writing))
   const database = !view.overview && view.note && view.nodes.some((node) => node.kind === 'database')
   const ref = useRef(),
@@ -259,7 +331,13 @@ export function Drawing({ view, drill }) {
   const largeView = view.nodes.length > 12 || view.edges.length > 24
   const preferList = narrow || (largeView && !view.overview)
   const small = preferList && !!(view.boundary || view.note)
-  const compact = small && !full
+  const bus = React.useContext(BusDock)
+  const route = useRouteScroll(ref, bus.selection?.layer && bus.selection.pinned)
+  const compact = small && !full && !bus.selection?.layer
+  function toggleDiagram() {
+    bus.select(null)
+    expand(compact)
+  }
   useEffect(() => {
     if (!writing) return
     const node = ref.current.querySelector('[data-writing]')
@@ -267,7 +345,15 @@ export function Drawing({ view, drill }) {
   }, [writing, compact])
   const branching = database && view.nodes.length > 2
   const vertical = !branching && (narrow || (view.note && !view.center && size[0] < 940))
-  const d = useMemo(() => (compact ? null : diagram(view, vertical)), [view, vertical, compact])
+  const groups = useMemo(() => connectionBuses(view), [view])
+  const { focus, handlers } = useNeighborhood(view)
+  const d = useMemo(
+    () => (compact ? null : diagram(view, vertical, groups)),
+    [view, vertical, compact, groups],
+  )
+  const boxes = new Map(
+    d?.nodes.map(({ id, x, y, width, height }) => [id, { x, y, w: width / 2, h: height / 2 }]),
+  )
   useEffect(() => {
     const obs = new ResizeObserver(([e]) => resize([e.contentRect.width, e.contentRect.height]))
     obs.observe(ref.current)
@@ -276,7 +362,40 @@ export function Drawing({ view, drill }) {
   const fitScale = d ? Math.min(1.12, size[0] / d.width, size[1] / d.height) : 1
   const readableScale = Math.max(view.note ? 0.78 : 0.82, fitScale)
   const initialScale = database ? fitScale : readableScale
-  const scale = initialScale * zoom
+  const scale = route.frame?.scale ?? initialScale * zoom
+  const margin = route.frame ? `${size[1] / 2}px ${size[0] / 2}px` : undefined
+  const minScale = Math.min(0.45 * initialScale, fitScale)
+
+  function changeScale(next, center = false) {
+    if (!route.frame) return setZoom(next / initialScale)
+    const ratio = next / scale
+    const { scrollLeft, scrollTop, clientWidth, clientHeight } = ref.current
+    const x = center ? (d.width * next) / 2 : scrollLeft * ratio
+    const y = center ? (d.height * next) / 2 : scrollTop * ratio
+    route.moveTo({ scale: next, x: clientWidth / 2 - x, y: clientHeight / 2 - y })
+  }
+
+  const controls = (
+    <div className="scale" role="group" aria-label="Масштаб C4">
+      {small && <button onClick={toggleDiagram}>{compact ? 'Диаграмма' : 'Список'}</button>}
+      {!compact && (
+        <>
+          <Tool
+            label="Уменьшить C4"
+            icon={Minus}
+            onClick={() => changeScale(Math.max(minScale, scale / 1.3))}
+          />
+          <Tool label="Вписать C4" icon={Scan} onClick={() => changeScale(fitScale, true)} />
+          <Tool
+            label="Увеличить C4"
+            icon={Plus}
+            onClick={() => changeScale(Math.min(100 * initialScale, scale * 1.3))}
+          />
+        </>
+      )}
+    </div>
+  )
+
   const rect = (n) => ({
     width: n.width,
     height: n.height,
@@ -284,12 +403,12 @@ export function Drawing({ view, drill }) {
     top: n.y - n.height / 2,
   })
   return (
-    <div className={view.overview ? 'drawing classDiagram' : 'drawing'}>
-      <div className="viewport" ref={ref} tabIndex={0}>
+    <div className={view.overview ? 'drawing classDiagram' : 'drawing'} {...handlers}>
+      <div className="viewport" ref={ref} tabIndex={0} {...route.handlers}>
         {compact ? (
-          <Compact view={view} drill={drill} writing={writing} />
+          <Compact view={view} drill={drill} writing={writing} groups={groups} focus={focus} />
         ) : (
-          <div className="bounds" style={{ width: d.width * scale, height: d.height * scale }}>
+          <div className="bounds" style={{ width: d.width * scale, height: d.height * scale, margin }}>
             <div
               className="plot"
               style={{ width: d.width, height: d.height, transform: 'scale(' + scale + ')' }}
@@ -305,24 +424,43 @@ export function Drawing({ view, drill }) {
                     <path d="M0 0 L6 3 L0 6Z" fill="var(--muted)" />
                   </marker>
                 </defs>
-                {d.links.map((e, i) => (
-                  <polyline
-                    key={i}
-                    points={e.points.map((p) => p.x + ',' + p.y).join(' ')}
-                    fill="none"
-                    stroke="var(--muted)"
-                    strokeWidth="1.7"
-                    strokeDasharray={e.estimated ? '6 5' : undefined}
-                    strokeLinejoin="round"
-                    markerEnd="url(#tip)"
-                  />
-                ))}
+                {d.links.map((e, i) => {
+                  const direction = directionOf(e, focus)
+                  const marker = direction ? focus.prefix + direction : 'tip'
+                  return (
+                    <polyline
+                      key={i}
+                      data-direction={direction}
+                      points={e.points.map((p) => p.x + ',' + p.y).join(' ')}
+                      fill="none"
+                      stroke="var(--muted)"
+                      strokeWidth="1.7"
+                      strokeDasharray={e.estimated ? '6 5' : undefined}
+                      strokeLinejoin="round"
+                      markerEnd={'url(#' + marker + ')'}
+                    />
+                  )
+                })}
               </svg>
               {d.links.map((e, i) => (
-                <span className="edgeCaption" key={i} title={e.label} style={rect(e)}>
+                <span
+                  className="edgeCaption"
+                  data-direction={directionOf(e, focus)}
+                  key={i}
+                  title={e.label}
+                  style={rect(e)}
+                >
                   {e.label}
                 </span>
               ))}
+              <DirectionPaths focus={focus} buses={groups.buses} boxes={boxes} />
+              <BusLayer
+                groups={groups}
+                boxes={boxes}
+                nodes={view.nodes}
+                moveTo={route.moveTo}
+                choose={(_, peer) => peer?.open && (() => drill(peer))}
+              />
               {d.nodes.map((n) => {
                 const Tag = n.open ? 'button' : 'div'
                 const icons = { person: UserRound, system: Boxes, part: Component }
@@ -331,6 +469,9 @@ export function Drawing({ view, drill }) {
                 return (
                   <Tag
                     key={n.id}
+                    tabIndex={n.open ? undefined : 0}
+                    data-id={n.id}
+                    data-neighbor={focus?.roles.get(n.id)}
                     data-writing={writing === n.id || undefined}
                     title={n.description}
                     className={'entity ' + (internal ? 'internal' : '')}
@@ -351,20 +492,8 @@ export function Drawing({ view, drill }) {
           </div>
         )}
       </div>
-      <div className="scale">
-        {small && <button onClick={() => expand(!full)}>{compact ? 'Диаграмма' : 'Список'}</button>}
-        {!compact && (
-          <>
-            <Tool
-              label="Уменьшить C4"
-              icon={Minus}
-              onClick={() => setZoom(Math.max(Math.min(0.45, fitScale / initialScale), zoom / 1.3))}
-            />
-            <Tool label="Вписать C4" icon={Scan} onClick={() => setZoom(fitScale / initialScale)} />
-            <Tool label="Увеличить C4" icon={Plus} onClick={() => setZoom(Math.min(100, zoom * 1.3))} />
-          </>
-        )}
-      </div>
+      <DirectionKey focus={focus} />
+      {toolSlot && createPortal(controls, toolSlot)}
     </div>
   )
 }
@@ -413,6 +542,7 @@ function SymbolSearch({ catalog, locate, close }) {
 }
 
 export function Explorer({ c, go, live, report, m }) {
+  const [toolSlot, setToolSlot] = useState(null)
   const [searching, search] = useState(false)
   const catalog = useMemo(() => searching && symbolCatalog(live.functions), [searching, live.functions])
   const { level, part, current, view } = c,
@@ -449,6 +579,7 @@ export function Explorer({ c, go, live, report, m }) {
         )}
         {level > 1 && <LevelHelp level={level} />}
         {level < 4 && <ReplayButton live={live} />}
+        <div ref={setToolSlot} />
         {level === 4 && part && <button onClick={() => c.inspect(part.id)}>Блоки C4</button>}
         <strong>{m.title}</strong>
         {level > 2 && current && (
@@ -482,7 +613,7 @@ export function Explorer({ c, go, live, report, m }) {
       {level === 4 && c.selected ? (
         <CodeMap live={live} id={c.selected.id} go={go} report={report} members={part.members} />
       ) : view.nodes.length ? (
-        <Drawing key={level + current?.id} view={view} drill={c.drill} />
+        <Drawing key={level + current?.id} view={view} drill={c.drill} toolSlot={toolSlot} />
       ) : (
         <p className="hint">
           {current

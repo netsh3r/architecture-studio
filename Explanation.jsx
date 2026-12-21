@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from 'react'
+import React, { useState } from 'react'
 import { BookOpen } from 'lucide-react'
 import { SheetDialog } from './SheetDialog.jsx'
 import { projectId } from './store.jsx'
@@ -42,47 +42,26 @@ function lastDecision(unit) {
   }
 }
 
-function SummaryButton({ text, open }) {
-  const ref = useRef()
-  useLayoutEffect(() => {
-    const button = ref.current
-    const sheet = button.closest('.sheet')
-    const toolbar = button.parentElement.querySelector('.actions')
-    const observer = new ResizeObserver(() => {
-      const bottom = toolbar ? toolbar.offsetTop + toolbar.offsetHeight : 0
-      sheet.style.setProperty('--overview-top', Math.max(68, bottom + 8) + 'px')
-      sheet.style.setProperty('--overview-space', button.offsetTop + button.offsetHeight + 10 + 'px')
-    })
-    observer.observe(button)
-    if (toolbar) observer.observe(toolbar)
-    return () => {
-      observer.disconnect()
-      sheet.style.removeProperty('--overview-top')
-      sheet.style.removeProperty('--overview-space')
-    }
-  }, [])
-  return (
-    <button ref={ref} className="explain tools" onClick={open}>
-      <BookOpen />
-      <strong>Как устроена схема</strong>
-      {text && <span>{text}</span>}
-    </button>
-  )
-}
-
 export function Explanation({ scene, unit, proposal }) {
   const [open, show] = useState(false)
   const name = (id) => scene.nodes.find((node) => node.id === id)?.name
   const decision = proposal ? proposal.review : lastDecision(unit?.id)
   const exchange = overview(scene, name)
-  const summary = decision?.rationale || exchange
   const connected = new Set(scene.edges.flatMap((edge) => [edge.source, edge.target]))
   const [section, choose] = useState(0)
   const tabs = ['Обзор', 'Связи · ' + scene.edges.length, 'Блоки · ' + scene.nodes.length]
   if (!scene.nodes.length) return null
   return (
     <>
-      <SummaryButton text={proposal && summary} open={() => show(true)} />
+      <button
+        className="explain tools"
+        aria-label="Как устроена схема"
+        title="Как устроена схема"
+        onClick={() => show(true)}
+      >
+        <BookOpen />
+        <strong>Как устроена схема</strong>
+      </button>
       {open && (
         <SheetDialog title="Как устроена схема" close={() => show(false)}>
           <div className="readingNav">

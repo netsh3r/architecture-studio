@@ -1,6 +1,93 @@
 .inside {
   height: 100%;
 }
+.graph:has(> .mapTools) {
+  container-type: size;
+}
+.mapTools {
+  position: absolute;
+  inset: 8px 10px auto;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 5px 6px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.mapTools :where(.tools:not(.payload), .proposal) {
+  border-width: 0;
+  box-shadow: none;
+}
+.mapTools div.tools:where(:not(.examplePlan)) {
+  padding: 0;
+}
+.mapTools div:is(.zoom, .playback) {
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  padding-left: 6px;
+}
+.mapTools :is(.requestSlot, .proposal) {
+  order: 2;
+}
+.mapTools .zoom button[title='Масштаб 100%'] {
+  width: 56px;
+}
+.busMenu select {
+  width: 68px;
+  min-height: 34px;
+  padding: 4px;
+  font-size: 13px;
+  border: 0;
+}
+.mapTools .empty {
+  top: 44cqh;
+}
+@container (max-width: 1330px) {
+  .mapTools .replayDock span,
+  .mapTools .explain strong {
+    display: none;
+  }
+}
+@container (max-width: 1180px) {
+  .mapTools:has(.busMenu) .playback small {
+    display: none;
+  }
+  .mapTools:has(.busMenu) .requestSlot {
+    flex-basis: 280px;
+  }
+  .actions button span {
+    display: none;
+  }
+  .mapTools .actions .primary {
+    padding: 7px 9px;
+  }
+}
+@container (max-width: 620px) {
+  .mapTools {
+    inset: 5px 5px auto;
+    gap: 2px;
+    padding: 3px;
+  }
+  .busMenu select,
+  .mapTools :is(.tools button, button.tools, .actions > button) {
+    min-width: 40px;
+    min-height: 40px;
+    padding-inline: 5px;
+  }
+  .inside .actions {
+    max-width: calc(100% - 86px);
+  }
+  .mapTools .zoom button[title='Масштаб 100%'] {
+    display: none;
+  }
+  .mapTools div.zoom {
+    border-left: 0;
+    padding-left: 0;
+  }
+}
 .sheet .graph,
 .payload {
   --stream0: var(--accent);
@@ -66,34 +153,14 @@
 .inside [data-overview] .packet {
   r: 9px;
 }
-.sheet:has(.playback) .graph {
-  bottom: 187px;
-}
-.sheet:has(.playback) .zoom {
-  bottom: -50px;
-}
-@media (max-width: 1000px) {
-  .sheet:has(.playback) .graph {
-    bottom: 197px;
-  }
-  .sheet:has(.playback) .zoom {
-    bottom: -60px;
-  }
-}
-.playback,
-.payload {
-  position: absolute;
-  right: 16px;
-  z-index: 3;
-}
-.playback {
-  bottom: 137px;
-}
 .playback small {
   padding: 0 7px;
 }
 .payload {
-  bottom: 192px;
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 3;
   width: min(340px, 90%);
   max-height: min(46dvh, 500px);
   overflow: auto;
@@ -114,36 +181,14 @@
   white-space: nowrap;
 }
 .examplePlan {
-  position: absolute;
-  left: 50%;
-  top: 72px;
-  z-index: 2;
-  transform: translateX(-50%);
-  width: max-content;
-  max-width: 95%;
-  padding: 6px 6px 6px 16px;
+  flex-wrap: wrap;
+  padding-left: 8px;
+  order: 1;
 }
 .explain.tools {
-  position: absolute;
-  top: var(--overview-top, 68px);
-  left: 16px;
-  z-index: 2;
-  padding: 9px 13px;
-  max-width: min(590px, 100% - 32px);
-  overflow: auto;
-  max-height: 25dvh;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 4px 10px;
-  text-align: left;
-  white-space: normal;
-}
-.explain span {
-  grid-column: 2;
-  color: var(--muted);
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-  font-weight: 400;
+  padding: 6px 8px;
+  gap: 7px;
+  white-space: nowrap;
 }
 dialog:has(.readingBody) {
   width: min(690px, 94vw);
@@ -182,15 +227,6 @@ dialog:has(.readingBody) {
 .readingBody details {
   border-top: 1px solid var(--line);
   padding-block: 12px;
-}
-.sheet:has(.explain) .graph {
-  top: var(--overview-space, 116px);
-}
-.sheet .inside:has(.examplePlan) .graph {
-  top: 174px;
-}
-.inside .examplePlan {
-  top: 118px;
 }
 .watch[data-status='failed'],
 .watch[data-status='stopped'] {
@@ -233,14 +269,7 @@ dialog:has(.readingBody) {
   .proposal > .primary svg {
     display: none;
   }
-  .playback {
-    right: 9px;
-    bottom: 137px;
-  }
   .sheet .proposal .dialogBody div {
     text-align: left;
-  }
-  .sheet:has(.playback) .zoom button[title='Масштаб 100%'] {
-    display: none;
   }
 }

@@ -1,24 +1,16 @@
 .replayDock.tools {
-  position: absolute;
-  top: var(--overview-top, 68px);
-  right: 16px;
-  z-index: 3;
-  padding: 9px 13px;
-  max-width: 170px;
+  padding: 6px 8px;
   color: var(--accent);
 }
 .replayDock span {
   margin-left: 8px;
-  overflow-wrap: anywhere;
-}
-.sheet:has(.replayDock) .explain {
-  max-width: min(590px, 100% - 214px);
+  white-space: nowrap;
 }
 .app.watching {
   grid-template-columns: 0 minmax(0, 1fr) clamp(410px, 42vw, 820px);
   padding-left: 8px;
 }
-.codeWindow {
+.dock {
   grid-area: 2 / 3;
   width: auto;
   height: auto;
@@ -47,13 +39,13 @@
   gap: 0;
   padding: 0;
 }
-.codeWindow .row {
+.dock .row {
   background: var(--bg);
   border-bottom: 1px solid var(--line);
   gap: 2px;
   padding-right: 6px;
 }
-.codeWindow .row > button:first-of-type {
+.dock .row > button:first-of-type {
   margin-left: auto;
 }
 .codeWindow .row > i {
@@ -251,9 +243,6 @@
   .replayDock span {
     display: none;
   }
-  .sheet:has(.replayDock) .explain {
-    max-width: calc(100% - 90px);
-  }
   .typing {
     grid-template: auto minmax(0, 2fr) minmax(0, 1fr) auto / minmax(0, 1fr);
   }
@@ -337,23 +326,12 @@
     grid-area: 3 / 2;
     margin: 6px 0 0;
   }
-  .watching .sheet :is(.explain, .inside > .composer, .sheet > .composer, .examplePlan) {
-    display: none;
-  }
-  .watching .levelFour > .composer:not(:focus-within) {
-    margin: 3px auto 6px;
-    padding: 8px 12px;
-  }
-  .watching .levelFour > .composer:not(:focus-within) textarea {
-    height: 26px;
-  }
-  .watching .levelFour > .composer:not(:focus-within) .row {
-    display: none;
-  }
-  .watching .sheet:not(:has(.proposal)) .graph {
-    inset: 66px 0 6px;
-  }
   .watching .readerStatus {
     padding-block: 0;
+  }
+}
+@media (max-width: 390px) {
+  .watching .playback small {
+    display: none;
   }
 }
