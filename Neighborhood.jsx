@@ -88,10 +88,12 @@ export function DirectionPaths({ focus, buses, boxes }) {
             </marker>
           </defs>
           {[...peers].map((peer) => {
-            if (!buses.has(peer) && !buses.has(focus.id)) return null
             const incoming = direction === 'incoming'
             const source = incoming ? peer : focus.id
             const target = incoming ? focus.id : peer
+            const bus = buses.get(peer) || buses.get(focus.id)
+            const linked = bus?.links.some((edge) => edge.source === source && edge.target === target)
+            if (!linked) return null
             const route = busRoute(buses, boxes, source, target, offset)
             if (!route) return null
             return (

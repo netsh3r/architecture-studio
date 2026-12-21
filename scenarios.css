@@ -1,0 +1,90 @@
+.scenarioSheet {
+  width: min(660px, calc(100vw - 24px));
+  overflow: hidden;
+}
+.scenarioSheet .dialogBody {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 16px;
+  max-height: calc(90dvh - 2px);
+}
+.scenarioReading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding-inline-end: 4px;
+}
+
+.scenarioChoice {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.scenarioChoice select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 16px;
+}
+.scenarioSheet .scenarioName {
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.scenarioRoute {
+  display: grid;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.scenarioRoute h3 {
+  font-size: 15px;
+  margin-bottom: 4px;
+}
+.scenarioSteps {
+  margin: 0;
+  padding-inline-start: 22px;
+}
+.scenarioSteps li {
+  padding-block: 8px;
+  padding-inline-start: 6px;
+}
+.scenarioSteps li + li {
+  border-top: 1px solid var(--line);
+}
+.scenarioSteps li::marker {
+  color: var(--accent);
+  font-weight: 600;
+}
+.scenarioDirection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  font-weight: 600;
+}
+.scenarioDirection > svg {
+  width: 14px;
+  color: var(--accent);
+}
+.scenarioRoute .sourceLine summary {
+  min-height: 30px;
+  padding-block: 6px;
+  font-size: 13px;
+}
+.scenarioOutcome {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg);
+}
+.scenarioExceptions > div + div {
+  margin-top: 8px;
+}
+@media (max-width: 679px) {
+  .scenarioButton {
+    min-height: 44px;
+  }
+}

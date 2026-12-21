@@ -1,5 +1,6 @@
 import { kinds } from './model.mjs'
 import { isResource } from './details.mjs'
+import { architecturePeople } from './people.mjs'
 const groups = {
   orders: [
     [
@@ -129,22 +130,10 @@ export function architectureView(m, functions, level, unit) {
     inside: n.kind !== 'external',
     open: nextLevel(n),
   })
-  const people =
-    m.c4?.people ??
-    (clients.length
-      ? [
-          {
-            name: delivery ? 'Покупатель' : 'Пользователь',
-            description: delivery
-              ? 'Выбирает товары и следит за заказом.'
-              : 'Работает через клиентские приложения.',
-            action: delivery ? 'Оформляет заказ' : 'Использует систему',
-            uses: clients.map((n) => n.id),
-          },
-        ]
-      : [])
-  if (level < 3)
-    people.forEach((p, i) => nodes.push({ ...p, id: '@person' + i, kind: 'person', role: 'Человек' }))
+  const people = level < 3 ? architecturePeople(m) : []
+  for (const person of people) {
+    nodes.push({ ...person, kind: 'person', role: 'Человек' })
+  }
   if (level === 1) {
     nodes.push(
       {
@@ -161,19 +150,19 @@ export function architectureView(m, functions, level, unit) {
       },
       ...m.nodes.filter((n) => n.kind === 'external').map(box),
     )
-    people.forEach((p, i) => link('@person' + i, '@system', p.action))
+    for (const person of people) link(person.id, '@system', person.action)
     const context = (id) => (nodes.some((n) => n.id === id) ? id : '@system')
     for (const e of m.edges) link(context(e.source), context(e.target), e.label || 'Взаимодействует')
   } else if (level === 2) {
     nodes.push(...m.nodes.map(box))
-    people.forEach((p, i) => {
-      for (const c of m.nodes.filter((n) => p.uses.includes(n.id)))
-        link(
-          '@person' + i,
-          c.id,
-          m.c4 ? p.action : c.kind === 'mobile' ? 'Через телефон' : 'Через браузер',
-        )
-    })
+    for (const person of people) {
+      for (const { target, scenarios } of person.entries) {
+        const channel = target.kind === 'mobile' ? 'Через телефон' : 'Через браузер'
+        const label = m.c4 ? person.action : channel
+        const action = scenarios.length === 1 ? scenarios[0].steps[0].action : label
+        link(person.id, target.id, action)
+      }
+    }
     for (const e of m.edges)
       link(
         e.source,

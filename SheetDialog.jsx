@@ -9,13 +9,18 @@ export function SheetDialog({ title, heading, className, close, children }) {
     dialog.showModal()
     return () => dialog.close()
   }, [])
+  function dismiss(event) {
+    event.preventDefault()
+    ref.current.close()
+    close()
+  }
   return (
-    <dialog ref={ref} className={className} aria-label={title} onCancel={close}>
+    <dialog ref={ref} className={className} aria-label={title} onCancel={dismiss}>
       <div className="dialogBody">
         <div className="row">
           {heading || <h2>{title}</h2>}
           <i />
-          <Tool icon={X} label="Закрыть" onClick={close} />
+          <Tool icon={X} label="Закрыть" onClick={dismiss} />
         </div>
         {children}
       </div>

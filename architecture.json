@@ -82,5 +82,87 @@
       "target": "notify",
       "label": "AMQP"
     }
+  ],
+  "scenarios": [
+    {
+      "id": "place-order",
+      "name": "Оформление заказа",
+      "initiator": "Покупатель",
+      "trigger": "Подтверждает состав заказа на витрине.",
+      "steps": [
+        {
+          "source": "@initiator",
+          "target": "web",
+          "action": "Передаёт товар и количество.",
+          "evidence": { "file": "scenario/web.mjs", "line": 24 }
+        },
+        {
+          "source": "web",
+          "target": "orders",
+          "action": "Отправляет зашифрованные данные. POST /demo/order.",
+          "evidence": { "file": "scenario/web.mjs", "line": 16 }
+        },
+        {
+          "source": "orders",
+          "target": "db",
+          "action": "Запрашивает цену и остаток товара.",
+          "evidence": { "file": "scenario/orders.mjs", "line": 38 }
+        },
+        {
+          "source": "orders",
+          "target": "db",
+          "action": "Сохраняет событие о принятом заказе.",
+          "evidence": { "file": "scenario/orders.mjs", "line": 75 }
+        },
+        {
+          "source": "orders",
+          "target": "web",
+          "action": "Возвращает HTTP 201, номер заказа и сумму.",
+          "evidence": { "file": "demo.mjs", "line": 65 }
+        }
+      ],
+      "outcome": {
+        "result": "Заказ сохранён. Витрина получает номер заказа и итоговую сумму.",
+        "evidence": { "file": "scenario/orders.mjs", "line": 29 }
+      },
+      "exceptions": [
+        {
+          "condition": "Товара недостаточно",
+          "result": "Витрина получает HTTP 422 с причиной отказа. Заказ не сохраняется.",
+          "evidence": { "file": "scenario/orders.mjs", "line": 73 }
+        }
+      ]
+    },
+    {
+      "id": "prepare-notification",
+      "name": "Подготовка уведомления",
+      "initiator": "Заказы",
+      "trigger": "Сохранён новый заказ.",
+      "steps": [
+        {
+          "source": "orders",
+          "target": "events",
+          "action": "Публикует событие заказа в RabbitMQ.",
+          "evidence": { "file": "scenario/events.mjs", "line": 17 }
+        },
+        {
+          "source": "events",
+          "target": "notify",
+          "action": "Передаёт полученное из очереди событие обработчику.",
+          "evidence": { "file": "scenario/events.mjs", "line": 8 }
+        }
+      ],
+      "outcome": {
+        "result": "Подготовлен текст с номером и суммой заказа.",
+        "evidence": { "file": "scenario/notify.mjs", "line": 11 }
+      },
+      "exceptions": [
+        {
+          "condition": "Подтверждение брокера не получено",
+          "result": "Демонстрация показывает ошибку публикации. Заказ остаётся сохранённым.",
+          "evidence": { "file": "scenario/orders.mjs", "line": 24 }
+        }
+      ]
+    }
   ]
 }

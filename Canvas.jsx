@@ -24,6 +24,7 @@ import {
   Minus,
   Plus,
   Scan,
+  UserRound,
 } from 'lucide-react'
 import { kinds } from './model.mjs'
 import { edgeKey } from './graph.mjs'
@@ -38,6 +39,7 @@ const icons = {
   worker: Settings2,
   cache: Zap,
   external: Globe,
+  person: UserRound,
 }
 export function Badge({ kind }) {
   const Icon = icons[kind]
@@ -56,9 +58,10 @@ export function Tool({ icon: Icon, label, ...props }) {
 }
 
 function Block({ data: { n, tall, language } }) {
-  let style = 'block'
-  if (n.name.length > 20) style += ' longName'
-  if (n.name.length > 45) style += ' denseName'
+  const person = n.kind === 'person'
+  let style = person ? 'block entryBlock' : 'block'
+  if (!person && n.name.length > 20) style += ' longName'
+  if (!person && n.name.length > 45) style += ' denseName'
   return (
     <div className={style} title={n.name + ' · ' + (n.tech || kinds[n.kind] || 'Компонент')}>
       <Handle type="target" position={tall ? Position.Top : Position.Left} />
@@ -165,6 +168,49 @@ const original = (p, tall) => ({
   y: Math.round(tall ? p.x / portraitColumnScale : p.y),
 })
 
+function placePeople(people, nodes, tall) {
+  if (!people?.length) return []
+  const positions = new Map(nodes.map((node) => [node.id, point(node, tall)]))
+  const occupied = [...positions.values()]
+  const blocks = []
+  for (const person of people) {
+    const entry = person.entries.find(({ target }) => positions.has(target.id))
+    if (!entry) continue
+    const { x, y } = positions.get(entry.target.id)
+    const top = Math.min(...occupied.map((position) => position.y))
+    const candidates = [
+      { x, y: y - 164 },
+      { x: x - 336, y },
+      { x: x + 336, y },
+      { x, y: y + 164 },
+      { x, y: top - 164 },
+    ]
+    const position = candidates.find((candidate) =>
+      occupied.every((other) => {
+        const horizontalGap = Math.abs(other.x - candidate.x)
+        const verticalGap = Math.abs(other.y - candidate.y)
+        // Учитываем размер карточки 212 × 88 и место для стрелок.
+        return horizontalGap >= 252 || verticalGap >= 122
+      }),
+    )
+    occupied.push(position)
+    blocks.push({
+      id: person.id,
+      type: 'block',
+      position,
+      draggable: false,
+      connectable: false,
+      selectable: false,
+      focusable: true,
+      ariaRole: 'button',
+      domAttributes: { 'aria-haspopup': 'dialog', 'aria-describedby': undefined },
+      data: { n: { id: person.id, kind: 'person', name: person.name, tech: 'Человек' }, tall },
+      ariaLabel: person.name + ', человек. Открыть взаимодействия',
+    })
+  }
+  return blocks
+}
+
 function recordedPair(model, ids) {
   const route = [...new Set(ids)]
   const participants = route.map((id) => model.nodes.find((node) => node.id === id))
@@ -215,6 +261,8 @@ export function Canvas({
   problem,
   destination,
   chooseLink,
+  people,
+  onPerson,
   children,
 }) {
   const graph = React.useRef(null)
@@ -230,6 +278,27 @@ export function Canvas({
     () => (compact ? recordedPair(model, active.ids) : model),
     [compact, model, active?.ids],
   )
+  const peopleBlocks = useMemo(() => placePeople(people, m.nodes, tall), [people, m.nodes, tall])
+  const entries = useMemo(() => {
+    const visible = new Set(m.nodes.map(({ id }) => id))
+    const shown = new Set(peopleBlocks.map(({ id }) => id))
+    const links = []
+    for (const person of people || []) {
+      if (!shown.has(person.id)) continue
+      for (const { target, scenarios } of person.entries) {
+        if (!visible.has(target.id)) continue
+        const action = scenarios[0]?.steps[0].action || person.action
+        links.push({
+          source: person.id,
+          target: target.id,
+          label: 'Вход',
+          entry: true,
+          ariaLabel: person.name + ' → ' + target.name + '. ' + action,
+        })
+      }
+    }
+    return links
+  }, [m.nodes, people, peopleBlocks])
   useEffect(() => {
     const on = () => vertical(portrait())
     addEventListener('resize', on)
@@ -254,15 +323,22 @@ export function Canvas({
       className: blockClass(n, active, problem),
       ariaLabel: n.name + ', ' + (kinds[n.kind] || 'Компонент'),
     }))
-    if (!m.boundary) return blocks
+    if (!m.boundary) return [...blocks, ...peopleBlocks]
     const parts = blocks.filter((block) => !block.data.n.context || block.id === '@empty')
     return [boundaryNode(m.boundary, parts), ...blocks]
-  }, [m, tall, sel, active, locked, problem, destination])
+  }, [m, tall, sel, active, locked, problem, destination, peopleBlocks])
   const [nodes, setNodes] = useState(data)
   React.useLayoutEffect(() => setNodes(data), [data])
   const connections = useMemo(() => connectionBuses(m), [m])
   const { buses } = connections
-  const { focus, handlers } = useNeighborhood(m)
+  const neighborhood = useMemo(() => {
+    if (!entries.length) return m
+    return {
+      nodes: [...m.nodes, ...peopleBlocks.map(({ data }) => data.n)],
+      edges: [...m.edges, ...entries],
+    }
+  }, [m, entries, peopleBlocks])
+  const { focus, handlers } = useNeighborhood(neighborhood)
   const displayNodes = useMemo(() => {
     if (!focus) return nodes
     return nodes.map((node) => ({
@@ -286,8 +362,9 @@ export function Canvas({
   }, [nodes])
   const edges = useMemo(() => {
     const boxes = [...bounds.values()]
-    const groups = Map.groupBy(m.edges, (e) => e.source + ':' + e.target)
-    return m.edges
+    const visible = neighborhood.edges
+    const groups = Map.groupBy(visible, (e) => e.source + ':' + e.target)
+    return visible
       .map((e) => {
         const peers = groups.get(e.source + ':' + e.target),
           back = groups.get(e.target + ':' + e.source)
@@ -301,7 +378,7 @@ export function Canvas({
           e === chosen ||
           active?.lines?.includes(edgeKey(e)) ||
           (active?.fn && (active.fn === e.fn || e.callers?.includes(active.fn)))
-        const bundled = buses.has(e.source) || buses.has(e.target)
+        const bundled = !e.entry && (buses.has(e.source) || buses.has(e.target))
         const reveal = hot || selected
         const direction = directionOf(e, focus)
         if (bundled && (focus || !reveal)) return null
@@ -330,20 +407,27 @@ export function Canvas({
           },
           id: edgeKey(e),
           selected,
+          selectable: !e.entry,
           focusable: !bundled,
-          className: focus && !direction ? 'fadedLink' : idleClass,
-          ariaLabel: e.source + ' → ' + e.target + ' ' + e.label,
+          ariaRole: e.entry ? 'button' : undefined,
+          domAttributes: e.entry
+            ? { 'aria-haspopup': 'dialog', 'aria-describedby': undefined }
+            : undefined,
+          className: [e.entry && 'entryLink', focus && !direction ? 'fadedLink' : idleClass]
+            .filter(Boolean)
+            .join(' '),
+          ariaLabel: e.ariaLabel || e.source + ' → ' + e.target + ' ' + e.label,
           interactionWidth: 30,
           markerEnd: {
             type: MarkerType.ArrowClosed,
             width: 18,
             height: 18,
-            color: selected ? '#20879a' : '#87949f',
+            color: e.entry || selected ? 'var(--accent)' : '#87949f',
           },
           style: {
             strokeWidth: 1.75,
             strokeDasharray: e.proof || e.estimated ? '7 5' : undefined,
-            stroke: e.proof || e.fn || selected ? 'var(--accent)' : '#87949f',
+            stroke: e.entry || e.proof || e.fn || selected ? 'var(--accent)' : '#87949f',
             ...emphasis,
           },
           label: bundled && hot ? '' : shortLabel,
@@ -353,7 +437,7 @@ export function Canvas({
         }
       })
       .filter(Boolean)
-  }, [m, sel, active, tall, buses, bounds, focus])
+  }, [m, neighborhood, sel, active, tall, buses, bounds, focus])
   const follow = active?.follow && (active.writing || tall || m.nodes.length > 10)
   const focusIds = active?.writing ? writingNeighborhood(m, active.writing, tall) : active?.ids
   const focusKey = follow ? JSON.stringify([...new Set(focusIds)]) : ''
@@ -405,6 +489,8 @@ export function Canvas({
     if (host) observer.observe(host)
     const chat = host?.querySelector('.requestSlot')
     if (chat) observer.observe(chat)
+    const tools = host?.querySelector('.mapTools')
+    if (tools) observer.observe(tools)
     return () => {
       clearTimeout(timer)
       observer.disconnect()
@@ -421,6 +507,12 @@ export function Canvas({
           return c ? { ...n, ...original(c.position, tall) } : n
         }),
       })
+  }
+  function visit(id) {
+    const person = peopleBlocks.find((block) => block.id === id)
+    const entry = entries.find((edge) => edgeKey(edge) === id)
+    if (person || entry) onPerson(person?.id || entry.source)
+    else pick(id)
   }
   const legend = <DirectionKey focus={focus} />
   const showBusMenu = children && buses.size > 0 && (percent < 20 || m.nodes.length >= 80)
@@ -442,7 +534,15 @@ export function Canvas({
       {...handlers}
       data-overview={percent < 68 || undefined}
       onKeyDownCapture={(e) => {
-        if (e.key === 'Enter' && e.target.dataset.id) pick(e.target.dataset.id)
+        const id = e.target.dataset.id
+        const opensDialog = id && e.target.getAttribute('aria-haspopup') === 'dialog'
+        if (opensDialog && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault()
+          e.stopPropagation()
+          visit(id)
+        } else if (e.key === 'Enter' && id) {
+          pick(id)
+        }
       }}
     >
       <ReactFlow
@@ -463,8 +563,8 @@ export function Canvas({
         onNodesChange={move}
         onConnect={wire}
         multiSelectionKeyCode={null}
-        onNodeClick={(_, n) => pick(n.id)}
-        onEdgeClick={(_, e) => pick(e.id)}
+        onNodeClick={(_, n) => visit(n.id)}
+        onEdgeClick={(_, e) => visit(e.id)}
         onPaneClick={() => pick('')}
       >
         <ViewportPortal>

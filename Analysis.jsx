@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { edgeKey } from './graph.mjs'
 import { SheetDialog } from './SheetDialog.jsx'
@@ -6,18 +6,23 @@ import { request } from './store.jsx'
 
 function Materials({ report, setReport, files, choose, fail }) {
   const [loading, wait] = useState(false)
+  const pending = useRef(null)
+  useEffect(() => () => pending.current?.abort(), [])
   const { samples, available } = report
   const others = available.filter((file) => !samples.some((item) => item.file === file))
   async function addDocument(file) {
+    const controller = new AbortController()
+    pending.current = controller
     wait(true)
     fail('')
     try {
-      const sample = await request('/analysis-document', { file })
+      const sample = await request('/analysis-document', { file }, controller.signal)
+      if (controller.signal.aborted) return
       if (!sample.lines.length) throw Error('Нет подходящих строк для анализа.')
       setReport({ ...report, samples: [sample, ...samples] })
-      choose([...files, file])
+      choose((current) => [...new Set([...current, file])])
     } catch (error) {
-      fail(error.message)
+      if (!controller.signal.aborted) fail(error.message)
     } finally {
       wait(false)
     }
@@ -64,14 +69,26 @@ function Materials({ report, setReport, files, choose, fail }) {
   )
 }
 
-export function AnalysisSheet({ model, evidence, picker, start, close, busy, failure }) {
+export function AnalysisSheet({
+  model,
+  evidence,
+  picker,
+  start,
+  close,
+  busy,
+  failure,
+  initialFocus,
+}) {
   const [report, setReport] = useState(null)
   const [files, choose] = useState([])
   const [error, fail] = useState('')
+  const [question, setQuestion] = useState(initialFocus)
+  const [filter, selectFocus] = useState({ focus: initialFocus })
   useEffect(() => {
     const controller = new AbortController()
-    request('/analysis', {}, controller.signal)
+    request('/analysis', filter, controller.signal)
       .then((data) => {
+        if (controller.signal.aborted) return
         choose([...new Set(data.samples.map((item) => item.file))])
         setReport(data)
       })
@@ -79,7 +96,13 @@ export function AnalysisSheet({ model, evidence, picker, start, close, busy, fai
         if (!controller.signal.aborted) fail(reason.message)
       })
     return () => controller.abort()
-  }, [])
+  }, [filter])
+  function prepare(event) {
+    event.preventDefault()
+    fail('')
+    setReport(null)
+    selectFocus({ focus: question.trim() })
+  }
   const configs = report?.samples.filter((sample) => sample.kind === 'config')
   const environment = new Set()
   for (const { file, lines } of configs || []) {
@@ -89,6 +112,24 @@ export function AnalysisSheet({ model, evidence, picker, start, close, busy, fai
   }
   return createPortal(
     <SheetDialog title="Анализ проекта" className="analysisSheet" close={close}>
+      <form className="fields analysisFocus" onSubmit={prepare}>
+        <label>
+          Какой процесс разобрать
+          <textarea
+            rows={2}
+            maxLength={4000}
+            value={question}
+            disabled={busy}
+            onChange={(event) => setQuestion(event.target.value)}
+          />
+        </label>
+        <button
+          type="submit"
+          disabled={busy || (!error && !failure && question.trim() === filter.focus)}
+        >
+          Подобрать фрагменты
+        </button>
+      </form>
       {!report && !error && <p role="status">Проверяю файлы и связи…</p>}
       {report && (
         <>
@@ -102,8 +143,8 @@ export function AnalysisSheet({ model, evidence, picker, start, close, busy, fai
             {environment.size > 0 && [...environment].join(' · ') + ' · '}
             Конфигураций в выборке {configs.length} · Таблиц в SQL {report.tables}
           </p>
-          <h3>3. Архитектура по документам и коду</h3>
-          <p>Codex получит ваш запрос, текущую схему, сводку индекса и выбранные фрагменты.</p>
+          <h3>3. Карта и сценарии по коду и документам</h3>
+          <p>Codex получит ваш запрос, обзор схемы, сводку индекса и выбранные фрагменты.</p>
           <Materials report={report} setReport={setReport} files={files} choose={choose} fail={fail} />
           {!files.length && <small>Для анализа выберите хотя бы один доступный фрагмент.</small>}
           {picker}
@@ -113,8 +154,8 @@ export function AnalysisSheet({ model, evidence, picker, start, close, busy, fai
           <button
             type="button"
             className="primary"
-            disabled={busy || !files.length}
-            onClick={() => start({ version: report.version, files })}
+            disabled={busy || !files.length || report.focus !== question.trim()}
+            onClick={() => start({ version: report.version, files, focus: report.focus })}
           >
             {busy ? 'Codex анализирует проект…' : 'Предложить архитектуру'}
           </button>

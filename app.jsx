@@ -42,12 +42,14 @@ import { LevelHelp } from './LevelHelp.jsx'
 import { ReaderDock, ReplayButton, useReader, Writing } from './Replay.jsx'
 import { isResource } from './details.mjs'
 import { Explanation, rememberDecision } from './Explanation.jsx'
+import { ScenariosButton } from './Scenarios.jsx'
 import { Watch } from './Watch.jsx'
 import { Dialog } from './Dialog.jsx'
 import { Composer } from './Composer.jsx'
 import { Source, download } from './Source.jsx'
 import { projectId, request, useStudio } from './store.jsx'
-import { validate } from './model.mjs'
+import { retainScenarios, validate } from './model.mjs'
+import { architecturePeople } from './people.mjs'
 import { reconcile } from './reconcile.mjs'
 import { arrange, edgeKey, makeNode, callEdges, operationEvidence } from './graph.mjs'
 import { pretty } from './scaffold.mjs'
@@ -149,6 +151,10 @@ function App() {
     [live.version, live.functions],
   )
   const view = proposal ? proposal.next : observed.model
+  const people = useMemo(() => {
+    if (!view) return []
+    return architecturePeople(view).filter(({ entries }) => entries.length)
+  }, [view])
   const verified = useMemo(() => {
     if (!evidence || !view) return view?.edges
     return view.edges.map((edge) => {
@@ -215,7 +221,7 @@ function App() {
       const base = s.model
       const result = await request('/refresh', {})
       const refreshed = base.plans ? { ...result.model, plans: base.plans } : result.model
-      preview(refreshed, base)
+      preview(retainScenarios(refreshed, base.scenarios), base)
     } catch (error) {
       report(error.message)
     }
@@ -624,6 +630,7 @@ function App() {
             }
             problem={live.editor?.watch?.point}
             m={layer === view.edges ? view : { ...view, edges: layer }}
+            people={people}
             edit={(next) => change({ ...m, nodes: next.nodes })}
             locked={!!proposal}
             sel={sel}
@@ -685,6 +692,7 @@ function App() {
               </button>
             </div>
             <Explanation scene={view} proposal={proposal} />
+            <ScenariosButton model={m} />
             <ReplayButton live={recordedCode} className="replayDock tools" />
             {!m.nodes.length && !proposal && (
               <button className="empty" onClick={() => show('add')}>

@@ -120,7 +120,9 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
     e?.preventDefault()
     const analysis = selection || proposal?.review?.analysis
     const fallback = analysis ? 'Предложи архитектуру проекта по выбранным материалам.' : ''
-    const prompt = proposal?.review?.prompt || text.trim() || reason.trim() || fallback
+    const prompt =
+      proposal?.review?.prompt ||
+      (analysis ? analysis.focus || fallback : text.trim() || reason.trim())
     if (!prompt || job) return
     if (proposal && !reason.trim()) return
     warn('')
@@ -271,6 +273,7 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
       {panel === 'analysis' && (
         <AnalysisSheet
           model={m}
+          initialFocus={text.trim()}
           evidence={evidence}
           picker={picker}
           busy={!!job}

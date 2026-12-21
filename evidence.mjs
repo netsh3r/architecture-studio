@@ -104,6 +104,7 @@ function indexRoutes(entries, files) {
       routes.get(key).push({ fn, method, line: fn.module ? index + 1 : fn.line })
       fn.endpoint ??= [method || 'HTTP', key].join(' ').slice(0, 90)
       fn.endpointLine ??= fn.module ? index + 1 : fn.line
+      fn.routeLine ??= index + 1
     }
   }
   return routes
@@ -186,6 +187,7 @@ function traceIO(state, entry, members, files) {
       if (kind === 'queue' && fn.operations.length > count) {
         const channel = queueEndpoint(text, members)
         if (channel) {
+          if (reverse && channel.handler) channel.handler.subscriptionLine ??= line
           state.messages.push({
             key: name + ':' + channel.name,
             op: fn.operations[count],

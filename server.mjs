@@ -111,7 +111,7 @@ createServer(async (req, res) => {
       return send(analysisDocument(project.index, body.file))
     }
     if (project && req.url === '/analysis') {
-      return send(projectAnalysis(await refresh(project, true)))
+      return send(projectAnalysis(await refresh(project, true), body.focus))
     }
     if (req.url === '/structure') {
       if (project) {

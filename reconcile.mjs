@@ -39,11 +39,14 @@ export function reconcile(base, draft, current) {
   const c4 = choose(base.c4, draft.c4, current.c4, 'C4')
   const plans = versions.map((m) => new Map(m.plans?.map((plan) => [plan.scope, plan])))
   const merged = combine(plans, choose)
+  const scenarios = versions.map((m) => new Map(m.scenarios?.map((item) => [item.id, item])))
+  const paths = combine(scenarios, choose)
   return validate({
     title: choose(base.title, draft.title, current.title, 'Название'),
     nodes: combine(nodes, mergeNode),
     edges: combine(edges, choose).flat(),
     ...(c4 && { c4 }),
     ...(merged.length && { plans: merged }),
+    ...(versions.some((m) => m.scenarios) && { scenarios: paths }),
   })
 }

@@ -25,6 +25,7 @@ import { projectId } from './store.jsx'
 import { architectureView, components, indexedModel } from './c4.mjs'
 import { symbolCatalog } from './classes.mjs'
 import { SheetDialog } from './SheetDialog.jsx'
+import { ScenariosButton } from './Scenarios.jsx'
 import { connectionBuses, directionOf } from './buses.mjs'
 import { DirectionKey, DirectionPaths, useNeighborhood } from './Neighborhood.jsx'
 import { BusDock, BusLayer } from './ConnectionBus.jsx'
@@ -660,6 +661,7 @@ export function Explorer({ c, go, live, report, m }) {
           </button>
         )}
         {level > 1 && <LevelHelp level={level} />}
+        {level <= 2 && <ScenariosButton model={m} />}
         {level < 4 && <ReplayButton live={live} />}
         <div ref={setToolSlot} />
         {level === 4 && part && <button onClick={() => c.inspect(part.id)}>Блоки C4</button>}

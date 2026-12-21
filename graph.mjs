@@ -45,6 +45,17 @@ export function callEdges(m, functions) {
 export function differences(a, b) {
   const lines = a.title === b.title ? [] : ['Название · ' + a.title + ' → ' + b.title]
   if (JSON.stringify(a.c4) !== JSON.stringify(b.c4)) lines.push('Изменились контекст или компоненты C4')
+  const previousScenarios = new Map(a.scenarios?.map((item) => [item.id, item]))
+  const nextScenarios = new Map(b.scenarios?.map((item) => [item.id, item]))
+  for (const [id, item] of previousScenarios) {
+    if (!nextScenarios.has(id)) lines.push('− Сценарий · ' + item.name)
+  }
+  for (const [id, item] of nextScenarios) {
+    const previous = previousScenarios.get(id)
+    if (!previous) lines.push('+ Сценарий · ' + item.name)
+    else if (JSON.stringify(previous) !== JSON.stringify(item))
+      lines.push('Изменён сценарий · ' + item.name)
+  }
   for (const [key, id] of [
     ['nodes', (n) => n.id],
     ['edges', edgeKey],

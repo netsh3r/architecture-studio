@@ -1,3 +1,5 @@
+import { focusedCode } from './analysis-focus.mjs'
+import { collectHttpFailures, failureLines, visibleHttpFailures } from './analysis-http.mjs'
 import { edgeKey, operationEvidence } from './graph.mjs'
 import { schemaCatalog } from './schema.mjs'
 
@@ -9,6 +11,11 @@ const directive =
   /\b(from|expose|entrypoint|cmd|services|image|depends_on|build|ports|networks|listen|server_name|location|upstream|proxy_pass|database|datasource|redis|mongo|sql|postgres|kafka|rabbitmq|dependencies|packagereference|require)\b/i
 const sensitive =
   /password|passwd|secret|credential|api[-_]?key|authorization|bearer\s|token|connectionstrings?|private.key|:\/\/[^/\s]+@|\b(?:sk-|ghp_)[\w-]{12,}/i
+const testSource = /(?:^|\/)(__tests__|tests?|spec)\/|[._](?:test|spec)\.|(?:^|\/)test_[^/]+\.py$/i
+const entryFile =
+  /(?:^|\/)(?:main|cli|worker|handler|controller|consumer|routes?|commands?|jobs?)\b/i
+const outcomeLine =
+  /\b(?:return\b|raise\b|throw\b|respond\s*\(|(?:res|response)\.(?:end|json|send|status|writeHead)\s*\()|\.(?:ack|nack|reject)\s*\(/
 
 function documentRank(file) {
   const depth = file.split('/').length
@@ -17,16 +24,16 @@ function documentRank(file) {
   return file.startsWith('docs/') ? depth + 6 : depth + 15
 }
 
-function excerpt(entry, kind, include) {
+function excerpt(entry, kind, include, limit = kind === 'document' ? 3200 : 1100, maxLines = 60) {
   const lines = []
-  let room = kind === 'document' ? 3200 : 1100
+  let room = limit
   for (const [i, raw] of entry.text.split('\n').entries()) {
     const text = raw.trim()
     if (!text || sensitive.test(text) || !include(text, i + 1)) continue
     const part = text.slice(0, Math.min(360, room))
     lines.push([i + 1, part])
     room -= part.length
-    if (!room || lines.length === 60) break
+    if (!room || lines.length === maxLines) break
   }
   return { file: entry.file, kind, lines }
 }
@@ -49,22 +56,94 @@ function configSample(entry) {
   })
 }
 
-function codeSamples(index) {
-  const samples = new Map()
-  for (const fn of index.functions) {
-    if (documentation.test(fn.file) || infrastructure.test(fn.file)) continue
-    const call = fn.operations.find((op) => op.to !== fn.unit)
-    const previous = samples.get(fn.unit)
-    const fallback = !call && previous && (fn.module || !previous.fn.module)
-    if (previous?.call || fallback) continue
-    samples.set(fn.unit, { fn, call })
+function codeCandidate(file, members) {
+  const route = members.find((fn) => fn.endpoint)
+  const consumer =
+    members.find((fn) => fn.subscriptionLine) ||
+    members.find((fn) => fn.operations.some((op) => op.reverse))
+  const caller = members.find((fn) => fn.operations.some((op) => op.to !== fn.unit))
+  const main = members.find((item) => /^(main|run|execute|handle)$/i.test(item.name))
+  const fn =
+    route || consumer || caller || main || members.find((item) => !item.module) || members[0]
+  const { unit } = fn
+  const entryRank = Number(!!route) * 4 + Number(!!consumer) * 4
+  const rank = entryRank + Number(!!caller) * 2 + Number(entryFile.test(file))
+  const op =
+    fn.operations.find((item) => item.to !== unit) ??
+    caller?.operations.find((item) => item.to !== unit)
+  const launcher = members.find((item) => item.module)
+  const launch = launcher?.operations.find((item) => item.next === fn.id)
+  return { file, unit, fn, rank, op, launch }
+}
+
+function codeSample(index, { file, unit, fn, op, launch }) {
+  const entry = index.entries.get(file)
+  const rows = entry.text.split('\n')
+  const anchors = [fn.routeLine, fn.subscriptionLine, fn.line, op?.line, launch?.line].filter(
+    Number.isInteger,
+  )
+  const selected = new Set(anchors.flatMap((line) => [line - 1, line, line + 1]))
+  const outcomes = []
+  for (let line = fn.line; line <= fn.end; line++) {
+    if (outcomeLine.test(rows[line - 1])) outcomes.push(line)
   }
-  return [...samples.values()].slice(0, 32).map(({ fn, call }) => {
-    const at = call?.line || fn.line
-    const entry = index.entries.get(fn.file)
-    const sample = excerpt(entry, 'code', (_, line) => line >= at - 2 && line <= at + 7)
-    return { ...sample, unit: fn.unit }
+  for (const line of [...outcomes.slice(0, 2), ...outcomes.slice(-1)]) {
+    for (const offset of [-2, -1, 0, 1]) selected.add(line + offset)
+  }
+  const sample = excerpt(entry, 'code', (_, line) => selected.has(line))
+  return { ...sample, unit }
+}
+
+function workingFunctions(index) {
+  return index.functions.filter(
+    ({ file }) => !documentation.test(file) && !infrastructure.test(file) && !testSource.test(file),
+  )
+}
+
+function codeSamples(index, focus, functions) {
+  const files = Map.groupBy(functions, (fn) => fn.file)
+  const focused = focusedCode(index.entries, files, focus)
+    .map(({ file, unit, selected }) => {
+      const sample = excerpt(
+        index.entries.get(file),
+        'code',
+        (_, line) => selected.has(line),
+        4400,
+        76,
+      )
+      return { ...sample, unit }
+    })
+    .filter(({ lines }) => lines.length)
+  const covered = new Set(focused.map(({ file }) => file))
+  const candidates = Array.from(files, ([file, members]) => codeCandidate(file, members)).sort(
+    (a, b) => b.rank - a.rank || a.file.localeCompare(b.file),
+  )
+  const groups = Map.groupBy(candidates, ({ unit }) => unit)
+  const leaders = new Set(Array.from(groups.values(), ([first]) => first))
+  const overview = [...leaders, ...candidates.filter((item) => !leaders.has(item))]
+    .filter(({ file }) => !covered.has(file))
+    .slice(0, 32 - focused.length)
+    .map((item) => codeSample(index, item))
+  return [...focused, ...overview]
+}
+
+function includeFailureSources(index, code, http) {
+  const required = failureLines(http)
+  if (!required.size) return code
+  const existing = new Map(code.map((sample) => [sample.file, sample]))
+  const units = new Map(index.files.map(({ file, unit }) => [file, unit]))
+  const sources = Array.from(required, ([file, selected]) => {
+    const sample = excerpt(
+      index.entries.get(file),
+      'code',
+      (_, line) => selected.has(line),
+      4400,
+      76,
+    )
+    const lines = new Map([...(existing.get(file)?.lines ?? []), ...sample.lines])
+    return { ...sample, unit: units.get(file), lines: [...lines].sort(([a], [b]) => a - b) }
   })
+  return [...sources, ...code.filter(({ file }) => !required.has(file))].slice(0, 32)
 }
 
 export function analysisDocument(index, file) {
@@ -75,7 +154,11 @@ export function analysisDocument(index, file) {
   return excerpt(entry, 'document', () => true)
 }
 
-export function projectAnalysis(index) {
+export function projectAnalysis(index, focus = '') {
+  if (typeof focus !== 'string' || focus.length > 4000) {
+    throw Error('Опишите процесс не более чем в 4000 символах.')
+  }
+  const topic = focus.trim()
   const entries = [...index.entries.values()]
   const available = entries
     .filter(({ file }) => documentation.test(file) && !infrastructure.test(file))
@@ -103,8 +186,12 @@ export function projectAnalysis(index) {
   }))
   const evidence = operationEvidence(index.functions)
   const { edges } = index.sourceModel
+  const functions = workingFunctions(index)
+  const http = collectHttpFailures(index, functions, topic)
+  const code = includeFailureSources(index, codeSamples(index, topic, functions), http)
   return {
     version: index.version,
+    focus: topic,
     available,
     files: entries.length,
     functions: index.functions.filter((fn) => !fn.module).length,
@@ -112,9 +199,11 @@ export function projectAnalysis(index) {
     tables: tables.length,
     errors: index.errors.length,
     links: edges.map((edge) => ({ ...edge, location: evidence.get(edgeKey(edge)) })),
-    samples: [...documents, ...configs, ...database, ...codeSamples(index)].filter(
-      (s) => s.lines.length,
-    ),
+    httpFailures: visibleHttpFailures(http, code, index),
+    samples: (topic
+      ? [...code, ...documents, ...configs, ...database]
+      : [...documents, ...configs, ...database, ...code]
+    ).filter((sample) => sample.lines.length),
   }
 }
 
@@ -122,7 +211,7 @@ export function analysisContext(index, selection) {
   if (selection.version !== index.version || !Array.isArray(selection.files)) {
     throw Error('Проект изменился. Откройте анализ заново и проверьте источники.')
   }
-  const { available, ...report } = projectAnalysis(index)
+  const { available, ...report } = projectAnalysis(index, selection.focus)
   const allowed = new Set(selection.files)
   const samples = report.samples.filter((item) => allowed.has(item.file))
   const selected = new Set(samples.map((sample) => sample.file))
@@ -132,7 +221,42 @@ export function analysisContext(index, selection) {
     samples.push(analysisDocument(index, file))
   }
   const links = report.links.filter((edge) => allowed.has(edge.location?.file))
-  return { ...report, links: links.slice(0, 250), samples }
+  const httpFailures = visibleHttpFailures(report.httpFailures, samples, index)
+  return { ...report, links: links.slice(0, 250), httpFailures, samples }
+}
+
+export function analysisModel(model, { samples, links }) {
+  const priority = new Set(samples.map(({ unit }) => unit))
+  // В обзор попадают прежде всего участники выбранных материалов и их соседи.
+  for (const { source, target } of links) {
+    priority.add(source)
+    priority.add(target)
+  }
+  const catalog = new Map(model.nodes.map((node) => [node.id, node]))
+  for (const id of catalog.keys()) priority.add(id)
+  const nodes = Array.from(priority, (id) => catalog.get(id))
+    .filter(Boolean)
+    .slice(0, 64)
+  const ids = new Set(nodes.map(({ id }) => id))
+  const edges = model.edges.filter(({ source, target }) => ids.has(source) && ids.has(target))
+  const known = new Set(links.map(edgeKey))
+  edges.sort((a, b) => Number(known.has(edgeKey(b))) - Number(known.has(edgeKey(a))))
+  return { title: model.title, nodes, edges: edges.slice(0, 120), scenarios: model.scenarios }
+}
+
+export function verifyScenarioSources(scenarios, samples) {
+  const linesByFile = new Map()
+  for (const { file, lines } of samples) {
+    const visible = linesByFile.get(file) ?? new Set()
+    for (const [line] of lines) visible.add(line)
+    linesByFile.set(file, visible)
+  }
+  for (const { steps, outcome, exceptions } of scenarios) {
+    for (const entry of [...steps, outcome, ...exceptions]) {
+      const { evidence } = entry
+      if (evidence && !linesByFile.get(evidence.file)?.has(evidence.line)) entry.evidence = null
+    }
+  }
 }
 
 export function attachSources(model, references, samples) {

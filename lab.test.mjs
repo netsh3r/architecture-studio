@@ -7,6 +7,7 @@ import { debugRows, debugFrame, outcome } from './lab.mjs'
 import { follow, confirmLine, editorState } from './editor-link.mjs'
 import { callEdges } from './graph.mjs'
 import { architectureView, components } from './c4.mjs'
+import { architecturePeople } from './people.mjs'
 import { validate } from './model.mjs'
 const functions = codeIndex().functions,
   m = validate({
@@ -38,6 +39,71 @@ test('Уровни C4 разделяют контекст, контейнеры,
   assert.ok(c.edges.some((e) => e.label === 'findProduct()' && e.target === 'db'))
   const part = components('orders', functions).find((p) => p.name === 'Входной контракт')
   assert.equal(part.members.find((f) => f.id === 'orders.toDTO').params, '{ sku, qty }')
+})
+test('Сценарий уточняет общую роль и связывает её с первым интерфейсом', () => {
+  const analysis = {
+    id: 'review',
+    name: 'Проверить схему',
+    initiator: 'Пользователь редактора',
+    trigger: 'Открывает карту',
+    steps: [{ source: '@initiator', target: 'web', action: 'Открывает анализ', evidence: null }],
+    outcome: { result: 'Показана схема', evidence: null },
+    exceptions: [],
+  }
+  const background = {
+    ...analysis,
+    id: 'background',
+    name: 'Фоновая запись',
+    initiator: 'Процесс заказов',
+    trigger: 'Поступило задание',
+    steps: [{ source: 'orders', target: 'db', action: 'Пишет запись', evidence: null }],
+  }
+  const model = validate({
+    ...m,
+    scenarios: [analysis, background],
+    c4: {
+      description: 'Редактор',
+      people: [
+        {
+          name: 'Пользователь',
+          description: 'Работает через веб-клиент',
+          action: 'Использует систему',
+          uses: ['web'],
+        },
+      ],
+      components: [],
+    },
+  })
+
+  const people = architecturePeople(model)
+  assert.equal(people.length, 1)
+  assert.equal(people[0].name, analysis.initiator)
+  assert.equal(people[0].entries[0].target.id, 'web')
+  assert.deepEqual(people[0].entries[0].scenarios, [analysis])
+  assert.equal(model.c4.people[0].name, 'Пользователь')
+  const entry = architectureView(model, functions, 2).edges.find((edge) => edge.source === '@person0')
+  assert.equal(entry.target, 'web')
+  assert.equal(entry.label, 'Открывает анализ')
+})
+test('Внешний вызов API без роли в C4 не создаёт человека', () => {
+  const model = validate({
+    ...m,
+    nodes: m.nodes.filter((node) => node.id === 'orders'),
+    edges: [],
+    scenarios: [
+      {
+        id: 'webhook',
+        name: 'Принять событие',
+        initiator: 'Внешняя система',
+        trigger: 'Отправлен вебхук',
+        steps: [{ source: '@initiator', target: 'orders', action: 'Передаёт событие', evidence: null }],
+        outcome: { result: 'Событие принято', evidence: null },
+        exceptions: [],
+      },
+    ],
+  })
+
+  assert.deepEqual(architecturePeople(model), [])
 })
 test('Проект с ролями и ещё не написанными компонентами', () => {
   const planned = validate({

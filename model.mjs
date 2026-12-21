@@ -71,6 +71,31 @@ const plan = z.strictObject({
     .max(1000),
 })
 const citation = z.strictObject({ file: str(1024), line: z.number().int().positive() })
+const scenarioParty = z.union([id, z.literal('@initiator')])
+const outcome = z.strictObject({
+  result: str(280),
+  evidence: citation.nullable(),
+})
+const scenario = z.strictObject({
+  id,
+  name: str(72),
+  initiator: str(64),
+  trigger: str(180),
+  steps: z
+    .array(
+      z.strictObject({
+        source: scenarioParty,
+        target: scenarioParty,
+        action: str(160),
+        evidence: citation.nullable(),
+      }),
+    )
+    .min(1)
+    .max(14),
+  outcome,
+  exceptions: z.array(outcome.extend({ condition: str(140) })).max(2),
+})
+const scenarios = z.array(scenario).max(6)
 const sourcedNode = base.shape.nodes.element.extend({
   sources: z.array(citation).max(12).optional(),
 })
@@ -80,8 +105,41 @@ const shape = base.extend({
   edges: z.array(base.shape.edges.element),
   c4: architecture.optional(),
   plans: z.array(plan).max(500).optional(),
+  scenarios: scenarios.optional(),
 })
 export const { $schema, ...schema } = z.toJSONSchema(base)
+export const { $schema: scenarioDialect, ...scenarioSchema } = z.toJSONSchema(scenarios.nullable())
+
+function validateScenarios(scenarios, nodes) {
+  const keys = new Set()
+  for (const { id, name, steps } of scenarios) {
+    if (keys.has(id)) throw Error('Повтор сценария · ' + name)
+    keys.add(id)
+    const initiator = steps[0].source
+    // Участник может обратиться к нескольким блокам или ответить после обращения к соседнему блоку.
+    const reached = new Set(nodes.has(initiator) || initiator === '@initiator' ? [initiator] : [])
+    for (const { source, target } of steps) {
+      const returnsToInitiator =
+        target === '@initiator' && target === initiator && source !== target
+      const knownTarget = nodes.has(target) || returnsToInitiator
+      if (!reached.has(source) || !knownTarget) {
+        throw Error('Проверьте участников сценария «' + name + '» · ' + source + ' → ' + target)
+      }
+      reached.add(target)
+    }
+  }
+}
+
+export function retainScenarios(model, scenarios = model.scenarios) {
+  if (!scenarios) return model
+  const ids = new Set(model.nodes.map((node) => node.id))
+  const retained = scenarios.filter(({ steps }) =>
+    steps.every(({ source, target }) =>
+      [source, target].every((party) => party === '@initiator' || ids.has(party)),
+    ),
+  )
+  return { ...model, scenarios: retained }
+}
 
 export function validate(model) {
   const result = shape.safeParse(model)
@@ -125,5 +183,6 @@ export function validate(model) {
     const ids = new Set(plan.nodes.map((node) => node.id))
     if (ids.size !== plan.nodes.length) throw Error('Повтор блока в плане C4')
   }
+  validateScenarios(model.scenarios || [], ids)
   return model
 }

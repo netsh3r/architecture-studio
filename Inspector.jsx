@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { ArrowLeft, Trash2, FileCode, Unplug, ArrowUpRight, ArrowDownLeft } from 'lucide-react'
 import { Tool, Badge } from './Canvas.jsx'
-import { kinds } from './model.mjs'
+import { kinds, retainScenarios } from './model.mjs'
 import { edgeKey } from './graph.mjs'
 import { SourceLine } from './Analysis.jsx'
 import { projectId } from './store.jsx'
@@ -28,14 +28,12 @@ export function Inspector({ item, m, edit, pick, link, code, inspect, evidence }
       pick(node ? v.id : edgeKey(v))
   }
   const remove = () => {
-    if (
-      edit({
-        ...m,
-        nodes: m.nodes.filter((n) => n !== item),
-        edges: m.edges.filter((e) => e !== item && !related.includes(e)),
-      })
-    )
-      pick('')
+    const remaining = {
+      ...m,
+      nodes: m.nodes.filter((n) => n !== item),
+      edges: m.edges.filter((e) => e !== item && !related.includes(e)),
+    }
+    if (edit(retainScenarios(remaining))) pick('')
   }
   return (
     <>

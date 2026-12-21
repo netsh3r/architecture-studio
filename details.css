@@ -15,6 +15,15 @@ dialog.analysisSheet {
   grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
   margin: 0;
 }
+.analysisSheet .analysisFocus {
+  grid-template-columns: minmax(0, 1fr);
+}
+.analysisFocus textarea {
+  font-size: 16px;
+}
+.analysisFocus button {
+  justify-self: start;
+}
 .analysisSheet .primary {
   min-height: 42px;
   margin-top: 8px;
