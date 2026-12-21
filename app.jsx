@@ -599,6 +599,16 @@ function App() {
         ) : map ? (
           <Playback
             active={live.flash}
+            composer={
+              <Composer
+                m={s.model}
+                preview={preview}
+                proposal={proposal}
+                accept={accept}
+                cancel={finishPreview}
+                report={report}
+              />
+            }
             problem={live.editor?.watch?.point}
             m={layer === view.edges ? view : { ...view, edges: layer }}
             edit={(next) => change({ ...m, nodes: next.nodes })}
@@ -669,14 +679,6 @@ function App() {
                 Добавить первый компонент
               </button>
             )}
-            <Composer
-              m={s.model}
-              preview={preview}
-              proposal={proposal}
-              accept={accept}
-              cancel={finishPreview}
-              report={report}
-            />
           </Playback>
         ) : project ? (
           <ProjectPane

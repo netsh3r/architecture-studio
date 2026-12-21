@@ -7,7 +7,7 @@ import { SheetDialog } from './SheetDialog.jsx'
 import { Composer } from './Composer.jsx'
 import { applyComponents, componentDraft, insideGraph, saveInside } from './inside.mjs'
 import { edgeKey } from './graph.mjs'
-import { withNeighbors } from './context.mjs'
+import { useComponentView } from './ComponentView.jsx'
 import { Explanation } from './Explanation.jsx'
 import { LevelFour } from './Details.jsx'
 import { LevelHelp } from './LevelHelp.jsx'
@@ -92,9 +92,11 @@ export function Inside({
     [original, proposal, unit, functions],
   )
   const part = graph.nodes.find((node) => node.id === dialog)
-  const scene = useMemo(
-    () => withNeighbors(proposal?.next || model, unit, graph),
-    [proposal, model, unit, graph],
+  const { scene, visible, tools, destination, locate } = useComponentView(
+    proposal?.next || model,
+    unit,
+    graph,
+    !!proposal,
   )
   const neighbor = scene.nodes.find((node) => (node.context || proposal) && node.id === dialog)
   const edge = scene.edges.find((item) => edgeKey(item) === dialog)
@@ -118,6 +120,7 @@ export function Inside({
     if (change(saveInside(model, unit.id, next))) {
       suggest(false)
       close()
+      return true
     }
   }
 
@@ -131,7 +134,8 @@ export function Inside({
     const y = Math.max(-150, ...graph.nodes.map((node) => node.y)) + 174
     const id = '@part:p_' + crypto.randomUUID()
     const node = { ...fields, id, links: [], x: 24, y }
-    commit({ ...graph, nodes: [...graph.nodes, node] })
+    const saved = commit({ ...graph, nodes: [...graph.nodes, node] })
+    if (saved && tools) locate(node)
   }
 
   function remove() {
@@ -198,15 +202,6 @@ export function Inside({
           </button>
         </div>
       )}
-      <Composer
-        container={unit}
-        m={draft.model}
-        proposal={proposal?.inner}
-        preview={previewParts}
-        accept={accept}
-        cancel={cancel}
-        report={report}
-      />
     </>
   )
 
@@ -214,20 +209,37 @@ export function Inside({
     <>
       <section className="inside" inert={!!target} aria-label={'Компоненты · ' + unit.name}>
         <Playback
-          m={scene}
+          m={visible}
+          composer={
+            <Composer
+              container={unit}
+              m={draft.model}
+              proposal={proposal?.inner}
+              preview={previewParts}
+              accept={accept}
+              cancel={cancel}
+              report={report}
+            />
+          }
+          destination={destination}
           problem={problem}
           locked={!!proposal}
           pick={inspect}
           wire={connect}
-          epoch={proposal || scene.nodes.length}
+          epoch={proposal || visible.nodes.length}
           edit={(next) => {
-            const nodes = next.nodes
-              .slice(0, graph.nodes.length)
-              .map((node, i) => (node === graph.nodes[i] ? node : { ...node, edited: true }))
+            const moved = new Map(next.nodes.map((node) => [node.id, node]))
+            // Сопоставляем по id, поскольку в обзоре часть компонентов скрыта.
+            const nodes = graph.nodes.map((node) => {
+              const updated = moved.get(node.id)
+              if (!updated || updated === node) return node
+              return { ...updated, edited: true }
+            })
             commit({ ...graph, nodes })
           }}
         >
           {controls}
+          {tools}
         </Playback>
         {neighbor && (
           <SheetDialog title={neighbor.name} close={close}>

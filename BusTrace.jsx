@@ -11,6 +11,8 @@ export function routeViewport(layer, source, target, relativeTo) {
   // Вписываем под панелью, а координаты перемещения считаем от полного холста.
   const visible = bounds.toJSON()
   if (tools) visible.top = tools.getBoundingClientRect().bottom + 8
+  const chat = scene.closest('.graph, .levelFour')?.querySelector('.requestSlot')
+  if (chat) visible.bottom = Math.min(visible.bottom, chat.getBoundingClientRect().top)
   const { left, top } = scene.getBoundingClientRect()
   const scale = new DOMMatrix(getComputedStyle(scene).transform).a
   const frame = traceFrame(visible, source, target, { left, top, scale }) ?? {

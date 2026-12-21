@@ -45,7 +45,7 @@ export function BusLayer({ groups, boxes, nodes, choose, inlineId, moveTo, menu 
   function showBus(id, trigger) {
     const layer =
       trigger.closest('.react-flow__viewport-portal, .plot') ??
-      trigger.closest('.graph')?.querySelector('.react-flow__viewport-portal')
+      trigger.closest('.graph, .explorer')?.querySelector('.react-flow__viewport-portal')
     onOpen()
     select({ owner, id, layer, trigger })
   }

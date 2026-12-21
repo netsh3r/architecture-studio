@@ -472,42 +472,23 @@ aside .line + .section {
 .react-flow__attribution a {
   color: var(--muted) !important;
 }
-.requestSlot,
-.proposal {
-  flex: 1 1 296px;
-  min-width: 0;
-}
 .requestSlot {
-  position: relative;
-  --button-height: 34px;
-  height: calc(var(--button-height) + 8px);
-}
-@media (max-width: 1000px) {
-  .requestSlot {
-    --button-height: 44px;
-  }
+  position: absolute;
+  z-index: 4;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(598px, 94%);
+  padding-block: 8px max(14px, env(safe-area-inset-bottom));
+  pointer-events: none;
+  container-type: inline-size;
 }
 .composer,
 .proposal {
-  padding: 3px 4px 3px 10px;
-  border-radius: 9px;
+  pointer-events: auto;
+  padding: 11px 12px 10px 16px;
+  border-radius: 16px;
   border-color: var(--control);
-}
-.sheet .composer {
-  position: absolute;
-  inset: 0 0 auto;
-  z-index: 6;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  border: 1px solid var(--control);
-  box-shadow: none;
-}
-.composer .requestOptions {
-  grid-column: 1 / -1;
-}
-.composer:not(:focus-within)[aria-busy='false'] .requestOptions {
-  display: none;
 }
 .composer textarea {
   display: block;
@@ -515,21 +496,17 @@ aside .line + .section {
   border: 0;
   outline: 0;
   resize: none;
-  padding: calc((var(--button-height) - 21px) / 2) 0;
-  height: var(--button-height);
+  padding: 0 0 4px;
+  height: 46px;
   font-size: 15px;
   line-height: 21px;
-}
-.composer:focus-within textarea {
-  height: clamp(var(--button-height), 12dvh, 80px);
 }
 .sheet .composer:focus-within {
   border-color: var(--focus);
   box-shadow: var(--shadow);
 }
-.composer .requestButtons {
+.composer .row {
   gap: 4px;
-  height: var(--button-height);
 }
 .composer .row > svg {
   color: var(--accent);
@@ -554,8 +531,16 @@ aside .line + .section {
 }
 .proposal {
   gap: 8px;
-  flex-basis: 540px;
-  padding: 4px;
+}
+@container (max-width: 430px) {
+  .composer small {
+    font-size: 12px;
+    line-height: 1.25;
+    margin-left: 1px;
+  }
+  .composer {
+    padding-inline: 10px;
+  }
 }
 .proposal small {
   display: block;

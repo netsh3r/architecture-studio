@@ -1,5 +1,7 @@
 import { architectureView } from './c4.mjs'
 import { arrange, edgeKey } from './graph.mjs'
+import { compactLayout } from './component-layout.mjs'
+import { externalLinks } from './context.mjs'
 
 const examples = {
   service: [
@@ -41,8 +43,8 @@ function componentCaption(part) {
   return 'Запланирован'
 }
 
-export function insideGraph(model, unit, functions, offerExample = true) {
-  const view = architectureView(model, functions, 3, unit.id)
+export function insideGraph(model, unit, functions, offerExample = true, indexedView) {
+  const view = indexedView ?? architectureView(model, functions, 3, unit.id)
   const actual = view.nodes.filter((part) => part.inside)
   const example = !actual.length && offerExample
   const parts = example ? exampleParts(unit) : actual
@@ -60,9 +62,15 @@ export function insideGraph(model, unit, functions, offerExample = true) {
     kind: 'part',
     tech: componentCaption(part),
   }))
+  const calls = functions.length ? view.edges : []
+  if (nodes.length >= 8) {
+    const outside = externalLinks(model, unit, nodes, calls)
+    const placed = compactLayout(nodes, [...edges, ...outside])
+    return { nodes: placed, edges, example, calls }
+  }
   const layout = arrange({ nodes, edges })
   layout.nodes = layout.nodes.map((node, i) => (nodes[i].x == null ? node : nodes[i]))
-  return { ...layout, example, calls: functions.length ? view.edges : [] }
+  return { ...layout, example, calls }
 }
 
 export function saveInside(model, unit, graph) {

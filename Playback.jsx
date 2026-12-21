@@ -7,7 +7,7 @@ import { Writing } from './Replay.jsx'
 import { writingBlock } from './writing.mjs'
 import './playback.css'
 
-export function Playback({ m, active: event, children, ...props }) {
+export function Playback({ m, active: event, composer, children, ...props }) {
   const writing = React.useContext(Writing)
   const block = writingBlock(m.nodes, writing)
   const marker = { ids: [], writing: block, follow: !!block }
@@ -93,12 +93,15 @@ export function Playback({ m, active: event, children, ...props }) {
   return (
     <Canvas m={m} active={active || highlight} {...props}>
       {(zoom, legend) => (
-        <div className="mapTools" role="group" aria-label="Управление схемой">
-          {children}
-          {zoom}
-          {playback}
-          {legend}
-        </div>
+        <>
+          <div className="mapTools" role="group" aria-label="Управление схемой">
+            {children}
+            {zoom}
+            {playback}
+            {legend}
+          </div>
+          {composer}
+        </>
       )}
     </Canvas>
   )

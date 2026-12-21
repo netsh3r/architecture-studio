@@ -14,7 +14,7 @@ function endpoint(parts, peer, incoming) {
   return match || parts.at(incoming ? 0 : -1)
 }
 
-function externalLinks(model, unit, parts, calls) {
+export function externalLinks(model, unit, parts, calls) {
   const ids = new Set(parts.map((part) => part.id))
   const outside = calls.filter((edge) => ids.has(edge.source) !== ids.has(edge.target))
   const links = outside.map((edge) => ({ ...edge, basis: 'Вызов из кода' }))
@@ -49,20 +49,33 @@ export function withNeighbors(model, unit, graph) {
   const inputs = new Set(requests.map((edge) => edge.source))
   const outputs = new Set(requests.map((edge) => edge.target))
   const xs = parts.map((part) => part.x)
-  const ys = parts.map((part) => part.y)
+  // Раскрытие блоков без связей не должно уводить соседей вниз за пределы маршрута.
+  const connectedIds = new Set([...graph.edges, ...links].flatMap((edge) => [edge.source, edge.target]))
+  const connected = parts.filter((part) => connectedIds.has(part.id))
+  const ys = (connected.length ? connected : parts).map((part) => part.y)
   const middle = (Math.min(...ys) + Math.max(...ys)) / 2
   const sides = Map.groupBy(peers, (node) => {
     if (!inputs.has(node.id)) return false
     return !outputs.has(node.id) || ['client', 'mobile'].includes(node.kind)
   })
   const neighbors = Array.from(sides).flatMap(([left, column]) => {
-    const x = left ? Math.min(...xs) - 460 : Math.max(...xs) + 460
-    return column.map((node, index) => ({
-      ...node,
-      context: true,
-      x,
-      y: middle + (index - (column.length - 1) / 2) * 230,
-    }))
+    const dense = parts.length >= 8 || peers.length > 5
+    const rows = Math.max(6, Math.ceil(Math.sqrt(column.length * 2)))
+    const pitch = dense ? 176 : 230
+    const gap = dense ? 356 : 460
+    const edge = left ? Math.min(...xs) : Math.max(...xs)
+    const side = left ? -1 : 1
+    return column.map((node, index) => {
+      const lane = Math.floor(index / rows)
+      const row = index % rows
+      const count = Math.min(rows, column.length - lane * rows)
+      return {
+        ...node,
+        context: true,
+        x: edge + side * (gap + lane * 336),
+        y: middle + (row - (count - 1) / 2) * pitch,
+      }
+    })
   })
   return {
     nodes: [...parts, ...neighbors],

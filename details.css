@@ -39,6 +39,17 @@ dialog.symbolSearch {
   grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
   background: var(--paper);
 }
+.levelFour .viewport {
+  padding-bottom: var(--chat-space, 0px);
+}
+@media (max-width: 679px) {
+  .levelFour .plot .busBar {
+    /* Добавляем место для касания ниже шины, не заходя на таблицу сверху. */
+    min-height: 60px;
+    padding-bottom: 12px;
+    transform: translate(-50%, -24px);
+  }
+}
 @media (max-width: 1000px) {
   .scope button span {
     display: none;

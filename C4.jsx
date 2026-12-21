@@ -12,7 +12,9 @@ import {
   Braces,
   Search,
 } from 'lucide-react'
-import { Badge, Tool } from './Canvas.jsx'
+import { Badge, Canvas, Tool } from './Canvas.jsx'
+import { useComponentView } from './ComponentView.jsx'
+import { insideGraph } from './inside.mjs'
 import { CodeMap } from './Live.jsx'
 import { LevelHelp } from './LevelHelp.jsx'
 import { ReplayButton, Writing } from './Replay.jsx'
@@ -320,7 +322,7 @@ function useRouteScroll(viewport, pinned) {
   return { frame, moveTo, handlers }
 }
 
-export function Drawing({ view, drill, toolSlot }) {
+export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
   const writing = writingBlock(view.nodes, React.useContext(Writing))
   const database = !view.overview && view.note && view.nodes.some((node) => node.kind === 'database')
   const ref = useRef(),
@@ -333,7 +335,7 @@ export function Drawing({ view, drill, toolSlot }) {
   const small = preferList && !!(view.boundary || view.note)
   const bus = React.useContext(BusDock)
   const route = useRouteScroll(ref, bus.selection?.layer && bus.selection.pinned)
-  const compact = small && !full && !bus.selection?.layer
+  const compact = listOnly || (small && !full && !bus.selection?.layer)
   function toggleDiagram() {
     bus.select(null)
     expand(compact)
@@ -493,7 +495,7 @@ export function Drawing({ view, drill, toolSlot }) {
         )}
       </div>
       <DirectionKey focus={focus} />
-      {toolSlot && createPortal(controls, toolSlot)}
+      {toolSlot && createPortal(toggle || controls, toolSlot)}
     </div>
   )
 }
@@ -538,6 +540,67 @@ function SymbolSearch({ catalog, locate, close }) {
         )}
       </div>
     </SheetDialog>
+  )
+}
+
+function ComponentDiagram({ c, live, toolSlot }) {
+  const { indexed, current, view, drill } = c
+  const [list, setList] = useState(false)
+  const bus = React.useContext(BusDock)
+  const graph = useMemo(
+    () => insideGraph(indexed, current, live.functions, false, view),
+    [indexed, current, live.functions, view],
+  )
+  const { visible, tools, destination } = useComponentView(indexed, current, graph)
+  const writing = writingBlock(visible.nodes, React.useContext(Writing))
+  const active = writing && { writing, follow: true }
+  function pickComponent(id) {
+    const node = view.nodes.find((item) => item.id === id)
+    if (node?.open) drill(node)
+  }
+  const toggle = (
+    <button
+      onClick={() => {
+        bus.select(null)
+        setList(!list)
+      }}
+    >
+      {list ? 'Диаграмма' : 'Список'}
+    </button>
+  )
+  if (list) {
+    return <Drawing view={view} drill={drill} toolSlot={toolSlot} listOnly toggle={toggle} />
+  }
+  return (
+    <div className="inside drawing">
+      <Canvas
+        locked
+        m={visible}
+        active={active}
+        destination={destination}
+        epoch={visible.nodes.length}
+        pick={pickComponent}
+        chooseLink={(_, peer) => {
+          const node = view.nodes.find((item) => item.id === peer.id)
+          return node?.open && (() => drill(node))
+        }}
+      >
+        {(zoom, legend) => (
+          <>
+            {toolSlot &&
+              createPortal(
+                <div className="row componentBar">
+                  {toggle}
+                  {tools}
+                  {zoom}
+                </div>,
+                toolSlot,
+              )}
+            {legend}
+          </>
+        )}
+      </Canvas>
+    </div>
   )
 }
 
@@ -612,6 +675,8 @@ export function Explorer({ c, go, live, report, m }) {
       {catalog && <SymbolSearch catalog={catalog} locate={c.locate} close={() => search(false)} />}
       {level === 4 && c.selected ? (
         <CodeMap live={live} id={c.selected.id} go={go} report={report} members={part.members} />
+      ) : level === 3 && current && view.nodes.length ? (
+        <ComponentDiagram key={current.id} c={c} live={live} toolSlot={toolSlot} />
       ) : view.nodes.length ? (
         <Drawing key={level + current?.id} view={view} drill={c.drill} toolSlot={toolSlot} />
       ) : (

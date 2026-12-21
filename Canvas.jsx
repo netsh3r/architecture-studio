@@ -150,7 +150,7 @@ const portraitColumnScale = 1.52
 const portraitRowScale = 0.52
 
 function needsPortraitLayout(model) {
-  if (!model.boundary || model.nodes.length < 2) return true
+  if (!model.boundary && model.nodes[0]?.kind !== 'part') return true
   const xs = model.nodes.map((node) => node.x)
   const ys = model.nodes.map((node) => node.y)
   const width = Math.max(...xs) - Math.min(...xs)
@@ -203,7 +203,20 @@ function blockClass(node, active, problem) {
   return active.issue ? 'lit warning' : 'lit'
 }
 
-export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active, problem, children }) {
+export function Canvas({
+  m: model,
+  sel,
+  pick,
+  edit,
+  wire,
+  locked,
+  epoch,
+  active,
+  problem,
+  destination,
+  chooseLink,
+  children,
+}) {
   const graph = React.useRef(null)
   const [busMenu, mountMenu] = useState(null)
   const pinned = !!React.useContext(BusDock)?.selection?.pinned
@@ -234,7 +247,7 @@ export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active,
       },
       position: point(n, tall),
       data: { n, tall, language: active?.languages?.get(n.id) },
-      selected: n.id === sel,
+      selected: n.id === sel || n.id === destination?.id,
       style: {
         '--arrival': active?.streams?.find((stream) => stream.frame.node.id === n.id)?.color,
       },
@@ -244,7 +257,7 @@ export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active,
     if (!m.boundary) return blocks
     const parts = blocks.filter((block) => !block.data.n.context || block.id === '@empty')
     return [boundaryNode(m.boundary, parts), ...blocks]
-  }, [m, tall, sel, active, locked, problem])
+  }, [m, tall, sel, active, locked, problem, destination])
   const [nodes, setNodes] = useState(data)
   React.useLayoutEffect(() => setNodes(data), [data])
   const connections = useMemo(() => connectionBuses(m), [m])
@@ -346,23 +359,28 @@ export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active,
   const focusKey = follow ? JSON.stringify([...new Set(focusIds)]) : ''
   const viewportOptions = useMemo(() => {
     const padding = tall ? 0.09 : 0.12
+    if (destination && !follow) {
+      return { nodes: [destination], padding, maxZoom: 1.1 }
+    }
     if (!focusKey) return { padding, maxZoom: 1.2 }
     return {
       nodes: JSON.parse(focusKey).map((id) => ({ id })),
       padding: { left: '60px', right: '16px', y: '18px' },
       maxZoom: active?.writing ? 0.96 : 1.2,
     }
-  }, [focusKey, tall, active?.writing])
+  }, [focusKey, tall, active?.writing, destination, follow])
   const fit = (automatic = false) => {
     const options = automatic === true ? viewportOptions : { padding: 0.12, maxZoom: 1.2 }
     const tools = graph.current?.querySelector('.mapTools')
     let padding = options.padding
     if (tools) {
+      const chat = graph.current.querySelector('.requestSlot')
+      const clearance = buses.size ? 52 : 20
       // Отступ нужен только при вписывании. Перетаскивать схему можно по всей площади.
       padding = {
         x: '16px',
         top: tools.offsetTop + tools.offsetHeight + 12 + 'px',
-        bottom: buses.size ? '52px' : '20px',
+        bottom: (chat?.offsetHeight ?? 0) + clearance + 'px',
       }
     }
     flow?.fitView({
@@ -375,7 +393,7 @@ export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active,
     if (pinned) return
     const t = setTimeout(() => fit(true), 70)
     return () => clearTimeout(t)
-  }, [flow, epoch, tall, focusKey, pinned])
+  }, [flow, epoch, tall, focusKey, pinned, destination])
   useEffect(() => {
     if (!flow || pinned) return
     let timer
@@ -385,11 +403,13 @@ export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active,
     })
     const host = graph.current
     if (host) observer.observe(host)
+    const chat = host?.querySelector('.requestSlot')
+    if (chat) observer.observe(chat)
     return () => {
       clearTimeout(timer)
       observer.disconnect()
     }
-  }, [flow, tall, focusKey, pinned])
+  }, [flow, tall, focusKey, pinned, destination])
   function move(changes) {
     setNodes((old) => applyNodeChanges(changes, old))
     const done = changes.filter((c) => c.type === 'position' && !c.dragging && c.position)
@@ -403,6 +423,7 @@ export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active,
       })
   }
   const legend = <DirectionKey focus={focus} />
+  const showBusMenu = children && buses.size > 0 && (percent < 20 || m.nodes.length >= 80)
   const scaleTools = (
     <div className="zoom tools" role="group" aria-label="Масштаб">
       <Tool label="Уменьшить" icon={Minus} onClick={() => flow?.zoomOut()} />
@@ -411,7 +432,7 @@ export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active,
       </button>
       <Tool label="Увеличить" icon={Plus} onClick={() => flow?.zoomIn()} />
       <Tool icon={Scan} label="Вписать в окно" onClick={fit} />
-      {children && buses.size > 0 && percent < 20 && <div ref={mountMenu} className="busMenu" />}
+      {showBusMenu && <div ref={mountMenu} className="busMenu" />}
     </div>
   )
   return (
@@ -454,7 +475,7 @@ export function Canvas({ m: model, sel, pick, edit, wire, locked, epoch, active,
             boxes={bounds}
             nodes={m.nodes}
             moveTo={({ x, y, scale }) => flow?.setViewport({ x, y, zoom: scale })}
-            choose={locked ? undefined : (edge) => () => pick(edgeKey(edge))}
+            choose={chooseLink ?? (locked ? undefined : (edge) => () => pick(edgeKey(edge)))}
           />
         </ViewportPortal>
       </ReactFlow>

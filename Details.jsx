@@ -246,20 +246,20 @@ function DetailScene({
           </select>
         )}
         <div ref={setToolSlot} />
-        {change && draft && (
-          <Composer
-            detail={mode}
-            container={{ name: draft.model.title, tech: target.kind }}
-            m={draft.model}
-            preview={previewPlan}
-            proposal={proposal}
-            accept={acceptPlan}
-            cancel={() => propose(null)}
-            report={report}
-          />
-        )}
         <small role="status">{view?.note || error || 'Читаю структуру…'}</small>
       </div>
+      {change && draft && (
+        <Composer
+          detail={mode}
+          container={{ name: draft.model.title, tech: target.kind }}
+          m={draft.model}
+          preview={previewPlan}
+          proposal={proposal}
+          accept={acceptPlan}
+          cancel={() => propose(null)}
+          report={report}
+        />
+      )}
       {error && <button onClick={reload}>Повторить запрос</button>}
       {!!visible?.nodes.length && (
         <Drawing
@@ -270,7 +270,7 @@ function DetailScene({
         />
       )}
       {group && !visible.nodes.length && (
-        <p className="hint">В этом классе пока нет методов. Добавьте их через поле запроса вверху.</p>
+        <p className="hint">В этом классе пока нет методов. Добавьте их через поле запроса внизу.</p>
       )}
       {node && (
         <ObjectSheet node={node} view={view} select={openNode} go={go} report={report} live={live} />
