@@ -12,7 +12,8 @@ import { modelOptions, suggest } from './assistant.mjs'
 import { demoRequest } from './demo.mjs'
 import { codeIndex, markLine, openCode } from './index-code.mjs'
 import { subscribe, editorState, confirmLine, follow } from './editor-link.mjs'
-import { byId, openProject, pickFolder, projectApi, projectEditor } from './projects.mjs'
+import { analysisContext, analysisDocument, projectAnalysis } from './analysis.mjs'
+import { byId, openProject, pickFolder, projectApi, projectEditor, refresh } from './projects.mjs'
 const root = fileURLToPath(new URL('.', import.meta.url))
 const file = process.env.STUDIO_MODEL || root + 'architecture.json'
 const port = Number(process.env.PORT || 4317),
@@ -106,6 +107,12 @@ createServer(async (req, res) => {
     if (editor && req.url === '/project-editor') return await projectEditor(body, res, send)
     if (req.url === '/projects')
       return send(body.pick ? await pickFolder() : await openProject(body.folder))
+    if (project && req.url === '/analysis-document') {
+      return send(analysisDocument(project.index, body.file))
+    }
+    if (project && req.url === '/analysis') {
+      return send(projectAnalysis(await refresh(project, true)))
+    }
     if (req.url === '/structure') {
       if (project) {
         const { entries, files, resources } = project.index
@@ -145,7 +152,13 @@ createServer(async (req, res) => {
     res.once('close', () => job.abort())
     busy = true
     try {
-      const result = await suggest(validate(body.model), body.request, job.signal, body)
+      let analysis
+      if (body.analysis) {
+        if (!project || body.container || body.detail) throw Error('Откройте схему проекта на C2.')
+        const index = await refresh(project, true)
+        analysis = { context: analysisContext(index, body.analysis), baseline: index.model }
+      }
+      const result = await suggest(validate(body.model), body.request, job.signal, body, analysis)
       send(body.review ? result : result.model)
     } finally {
       busy = false

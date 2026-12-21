@@ -1,4 +1,4 @@
-function relatedParts(nodes, edges) {
+export function relatedParts(nodes, edges) {
   const inside = new Set(nodes.map((node) => node.id))
   const neighbors = new Map()
   function add(id, peer) {
@@ -13,7 +13,7 @@ function relatedParts(nodes, edges) {
   return neighbors
 }
 
-function connectedOrder(neighbors) {
+export function connectedOrder(neighbors) {
   const starts = [...neighbors.keys()].sort((a, b) => neighbors.get(b).size - neighbors.get(a).size)
   const visited = new Set()
   for (const start of starts) {

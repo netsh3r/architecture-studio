@@ -125,7 +125,7 @@ function sqlView(tables) {
       else node.fields.push(link.field + ' → ' + link.target + '.' + link.key)
     }
   }
-  return { nodes, edges, note: 'Из SQL · таблицы и внешние ключи' }
+  return { nodes, edges, tables: true, note: 'Из SQL · таблицы и внешние ключи' }
 }
 
 function relatedEntities(entry, entities) {
@@ -161,7 +161,8 @@ function draftSchema(entities) {
     return { ...entry, id: entry.name, role, fields }
   })
   const origin = entities.length ? 'Понятия из domain.md' : 'Пример структуры'
-  return { nodes, edges, note: origin + ' · ключи и связи условные, нет привязки к SQL' }
+  const note = origin + ' · ключи и связи условные, нет привязки к SQL'
+  return { nodes, edges, tables: true, note }
 }
 
 export function databaseDetail({ tables, entities }, unit, model, functions = []) {

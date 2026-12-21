@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react'
 import { ArrowUp, Square, Check, Waypoints, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { chain, differences } from './graph.mjs'
-import { request } from './store.jsx'
+import { projectId, request } from './store.jsx'
+import { AnalysisSheet, Verification } from './Analysis.jsx'
 import { download } from './Source.jsx'
 import { pretty } from './scaffold.mjs'
 import { SheetDialog } from './SheetDialog.jsx'
 import { ModelPicker } from './ModelPicker.jsx'
 
-function Changes({ proposal: { base, next, review } }) {
+function Changes({ proposal: { base, next, review }, evidence }) {
   const dialog = React.useRef()
   return (
     <>
@@ -31,6 +32,7 @@ function Changes({ proposal: { base, next, review } }) {
               </p>
             </>
           )}
+          <Verification model={next} evidence={evidence} />
           <h2>Изменения схемы</h2>
           {differences(base, next).map((text, i) => (
             <p key={i}>{text}</p>
@@ -69,7 +71,7 @@ export function Composer(props) {
   )
 }
 
-function RequestForm({ m, preview, proposal, accept, cancel, report, container, detail }) {
+function RequestForm({ m, preview, proposal, accept, cancel, report, container, detail, evidence }) {
   const [mode, choose] = useState('codex'),
     [text, type] = useState(''),
     [job, busy] = useState(null),
@@ -78,7 +80,13 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
   const [catalog, list] = useState([])
   const [engine, setEngine] = useState(localStorage.konturEngine || '')
   const [effort, setEffort] = useState(localStorage.konturEffort || '')
-  const [panel, show] = useState('')
+  const analysisKey = 'kontur.analyze.' + projectId
+  const canAnalyze = projectId && !container && ai
+  const initialPanel = canAnalyze && sessionStorage.getItem(analysisKey) ? 'analysis' : ''
+  const [panel, show] = useState(initialPanel)
+  useEffect(() => {
+    if (panel === 'analysis') sessionStorage.removeItem(analysisKey)
+  }, [panel, analysisKey])
   const [reason, comment] = useState('')
   const [failure, warn] = useState('')
   useEffect(() => {
@@ -108,9 +116,11 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
     setEffort(level)
   }
   const picker = <ModelPicker catalog={catalog} engine={engine} effort={depth} select={configure} />
-  async function send(e) {
-    e.preventDefault()
-    const prompt = proposal?.review?.prompt || text.trim() || reason.trim()
+  async function send(e, selection) {
+    e?.preventDefault()
+    const analysis = selection || proposal?.review?.analysis
+    const fallback = analysis ? 'Предложи архитектуру проекта по выбранным материалам.' : ''
+    const prompt = proposal?.review?.prompt || text.trim() || reason.trim() || fallback
     if (!prompt || job) return
     if (proposal && !reason.trim()) return
     warn('')
@@ -126,6 +136,7 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
         model: m,
         request: prompt,
         review: true,
+        analysis,
         detail,
         container: container
           ? { name: container.name, description: container.description, tech: container.tech }
@@ -138,12 +149,12 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
       const { model, ...review } = await request('/suggest', body, task.signal)
       if (task.signal.aborted) return
       const author = selected?.name || 'Codex'
-      preview(model, m, { ...review, author, feedback, prompt })
+      preview(model, m, { ...review, author, feedback, prompt, analysis })
       show('')
       comment('')
     } catch (e) {
       if (task.signal.aborted) return
-      if (proposal) warn(e.message)
+      if (proposal || analysis) warn(e.message)
       else report(e.message)
     } finally {
       busy(null)
@@ -157,7 +168,7 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
   if (proposal)
     return (
       <div className="proposal">
-        <Changes proposal={proposal} />
+        <Changes proposal={proposal} evidence={evidence} />
         <i />
         <button onClick={cancel}>Отменить</button>
         <button onClick={() => show('revision')}>На доработку</button>
@@ -234,7 +245,13 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
             <SlidersHorizontal />
           </button>
         )}
-        <small aria-live="polite">{status}</small>
+        {canAnalyze && !job ? (
+          <button type="button" onClick={() => show('analysis')}>
+            Анализ проекта
+          </button>
+        ) : (
+          <small aria-live="polite">{status}</small>
+        )}
         <i />
         {job ? (
           <button key="stop" type="button" onClick={() => job.abort()} aria-label="Остановить">
@@ -251,6 +268,17 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
           </button>
         )}
       </div>
+      {panel === 'analysis' && (
+        <AnalysisSheet
+          model={m}
+          evidence={evidence}
+          picker={picker}
+          busy={!!job}
+          failure={failure}
+          start={(selection) => send(null, selection)}
+          close={closePanel}
+        />
+      )}
       {panel === 'model' && (
         <SheetDialog title="Настройки Codex" close={closePanel}>
           {picker}

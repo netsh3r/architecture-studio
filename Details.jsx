@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, Pencil } from 'lucide-react'
 import { Drawing } from './C4.jsx'
+import { TableFields, TableTools } from './TableFields.jsx'
+import { tableOverview } from './table-layout.mjs'
 import { Composer } from './Composer.jsx'
 import { extendPlan, planDraft, planScope, savePlan, withPlan } from './plans.mjs'
 import { LevelHelp } from './LevelHelp.jsx'
@@ -28,7 +30,7 @@ function useStructure(kind, version) {
   return { ...state, reload: () => retry(attempt + 1) }
 }
 
-function ObjectSheet({ node, view, select, go, report, live }) {
+function ObjectSheet({ node, view, select, locate, go, report, live }) {
   const links = view.edges.filter((edge) => edge.source === node.id || edge.target === node.id)
   const fn = node.fn
   const source = useMethodSource(fn, live.version)
@@ -37,9 +39,14 @@ function ObjectSheet({ node, view, select, go, report, live }) {
     <SheetDialog title={node.name} close={() => select('')}>
       <small>{node.role}</small>
       {node.description && <p>{node.description}</p>}
-      {node.fields.map((field, index) => (
-        <code key={index}>{field}</code>
-      ))}
+      {view.tables ? (
+        <>
+          <button onClick={() => locate(node.id)}>Таблица и связи на схеме</button>
+          <TableFields node={node} full />
+        </>
+      ) : (
+        node.fields.map((field, index) => <code key={index}>{field}</code>)
+      )}
       {links.map(({ source, target, label }, index) => {
         const incoming = target === node.id
         const peer = incoming ? source : target
@@ -212,7 +219,15 @@ function DetailScene({
   }
 
   const filter = proposal ? previewFocus : focus
-  const visible = useMemo(() => neighborhood(view, filter), [view, filter])
+  const visible = useMemo(
+    () => (view?.tables ? tableOverview(view, filter) : neighborhood(view, filter)),
+    [view, filter],
+  )
+  function locate(id) {
+    select('')
+    const update = proposal ? setPreviewFocus : center
+    update(id)
+  }
   const backLabel = group ? 'К классам' : 'C' + from
   return (
     <section className="levelFour" aria-label={'C4 · ' + heading}>
@@ -231,7 +246,8 @@ function DetailScene({
             <Pencil /> <span>Изменить</span>
           </button>
         )}
-        {view?.nodes.length > 8 && (
+        {view?.tables && <TableTools view={view} visible={visible} locate={locate} />}
+        {!view?.tables && view?.nodes.length > 8 && (
           <select
             aria-label="Объект и его связи"
             value={visible.center || '*'}
@@ -263,7 +279,7 @@ function DetailScene({
       {error && <button onClick={reload}>Повторить запрос</button>}
       {!!visible?.nodes.length && (
         <Drawing
-          key={visible.center}
+          key={visible.center + ':' + visible.nodes.length}
           view={visible}
           drill={(item) => openNode(item.id)}
           toolSlot={toolSlot}
@@ -273,7 +289,15 @@ function DetailScene({
         <p className="hint">В этом классе пока нет методов. Добавьте их через поле запроса внизу.</p>
       )}
       {node && (
-        <ObjectSheet node={node} view={view} select={openNode} go={go} report={report} live={live} />
+        <ObjectSheet
+          node={node}
+          view={view}
+          select={openNode}
+          locate={locate}
+          go={go}
+          report={report}
+          live={live}
+        />
       )}
     </section>
   )

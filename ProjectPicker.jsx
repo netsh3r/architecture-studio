@@ -22,6 +22,9 @@ export function ProjectPicker() {
       setProgress('Определяю языки и связи…')
       const project = await request('/projects', { folder })
       const others = recent.filter((item) => item.id !== project.id)
+      if (!recent.some((item) => item.id === project.id)) {
+        sessionStorage.setItem('kontur.analyze.' + project.id, '1')
+      }
       localStorage.setItem(recentKey, JSON.stringify([project, ...others.slice(0, 5)]))
       if (project.id === projectId) location.reload()
       else location.hash = 'project=' + project.id

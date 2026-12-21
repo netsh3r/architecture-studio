@@ -7,6 +7,34 @@ import { changedRange, methodAt, writingBlock } from './writing.mjs'
 import { reconcile } from './reconcile.mjs'
 import { syntaxTokens } from './syntax.mjs'
 import { componentDetail, databaseDetail, neighborhood, resourceDetail } from './details.mjs'
+import { tableDiagram, tableOverview } from './table-layout.mjs'
+import { connectionBuses } from './buses.mjs'
+
+test('Обзор БД группирует соседей, поднимает ключи и не теряет отдельные таблицы', () => {
+  const nodes = Array.from({ length: 16 }, (_, index) => {
+    const id = 'table' + index
+    return { id, name: id, fields: ['a', 'b', 'c', 'id · INT · PK'] }
+  })
+  const edges = nodes.slice(1, 11).map((node) => ({
+    source: node.id,
+    target: 'table0',
+    label: 'parent → id',
+  }))
+  const view = { nodes, edges }
+  assert.equal(tableOverview(view).nodes.length, 11)
+  assert.deepEqual(tableOverview(view, 'table15').nodes, [nodes[15]])
+  const all = tableOverview(view, '*')
+  const grid = tableDiagram(all, connectionBuses(all), 1440)
+  assert.equal(new Set(grid.nodes.map((node) => node.x)).size, 4)
+  assert.equal(new Set(grid.nodes.map((node) => node.y)).size, 4)
+  assert.deepEqual(grid.nodes[0].preview[0].keys, ['PK'])
+  assert.equal(nodes[0].fields[0], 'a')
+  const focus = tableOverview(view, 'table5')
+  assert.deepEqual(focus.nodes, [nodes[0], nodes[5]])
+  const mobile = tableDiagram(focus, connectionBuses(focus), 375)
+  assert.match(mobile.links[0].path, /^M/)
+  assert.equal(mobile.nodes[0].id, 'table5')
+})
 
 test('Правка выбирает один вложенный метод, компонент и контейнер', () => {
   const where = { file: 'service/index.js', unit: 'api' }

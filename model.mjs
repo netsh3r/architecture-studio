@@ -70,9 +70,13 @@ const plan = z.strictObject({
     .array(z.strictObject({ source: str(4096), target: str(4096), label: z.string().max(64) }))
     .max(1000),
 })
+const citation = z.strictObject({ file: str(1024), line: z.number().int().positive() })
+const sourcedNode = base.shape.nodes.element.extend({
+  sources: z.array(citation).max(12).optional(),
+})
 const shape = base.extend({
   // Лимиты ответа генератора не должны обрезать карту, построенную по исходникам.
-  nodes: z.array(base.shape.nodes.element),
+  nodes: z.array(sourcedNode),
   edges: z.array(base.shape.edges.element),
   c4: architecture.optional(),
   plans: z.array(plan).max(500).optional(),

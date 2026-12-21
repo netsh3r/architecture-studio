@@ -24,7 +24,7 @@
   fill: var(--route-color);
 }
 .directionPaths > g > path,
-.plot polyline[data-direction] {
+.plot .plotLink[data-direction] {
   fill: none;
   stroke: var(--route-color);
   stroke-width: 3;
@@ -38,7 +38,7 @@
 [data-neighborhood] .react-flow__handle,
 [data-neighborhood] .fadedLink .react-flow__edge-path,
 [data-neighborhood] .busWire,
-[data-neighborhood] .plot polyline:not([data-direction]) {
+[data-neighborhood] .plot .plotLink:not([data-direction]) {
   opacity: 0.18;
 }
 .plot:has(.busTrace) .edgeCaption,

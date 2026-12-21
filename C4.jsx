@@ -15,6 +15,8 @@ import {
 import { Badge, Canvas, Tool } from './Canvas.jsx'
 import { useComponentView } from './ComponentView.jsx'
 import { insideGraph } from './inside.mjs'
+import { tableDiagram } from './table-layout.mjs'
+import { TableFields } from './TableFields.jsx'
 import { CodeMap } from './Live.jsx'
 import { LevelHelp } from './LevelHelp.jsx'
 import { ReplayButton, Writing } from './Replay.jsx'
@@ -161,7 +163,8 @@ function cardWidth(node, overview) {
   return 278
 }
 
-function diagram(view, narrow, groups) {
+function diagram(view, narrow, groups, available) {
+  if (view.tables) return tableDiagram(view, groups, available)
   const g = new graphlib.Graph({ compound: true, multigraph: true })
   const overviewGap = view.overview ? 36 : 60
   g.setGraph({
@@ -279,7 +282,7 @@ function Compact({ view, drill, writing, groups, focus }) {
     </div>
   )
 }
-function useRouteScroll(viewport, pinned) {
+function useRouteScroll(viewport, pinned, pannable) {
   const [position, setPosition] = useState(null)
   const previous = useRef(null)
   const grab = useRef(null)
@@ -318,13 +321,13 @@ function useRouteScroll(viewport, pinned) {
     view.scrollTo(grab.current.x - event.clientX, grab.current.y - event.clientY)
   }
 
-  const handlers = frame ? { onPointerDown: startDrag, onPointerMove: drag } : {}
+  const handlers = frame || pannable ? { onPointerDown: startDrag, onPointerMove: drag } : {}
   return { frame, moveTo, handlers }
 }
 
 export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
   const writing = writingBlock(view.nodes, React.useContext(Writing))
-  const database = !view.overview && view.note && view.nodes.some((node) => node.kind === 'database')
+  const database = view.tables
   const ref = useRef(),
     [size, resize] = useState([800, 600]),
     [zoom, setZoom] = useState(1),
@@ -334,7 +337,7 @@ export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
   const preferList = narrow || (largeView && !view.overview)
   const small = preferList && !!(view.boundary || view.note)
   const bus = React.useContext(BusDock)
-  const route = useRouteScroll(ref, bus.selection?.layer && bus.selection.pinned)
+  const route = useRouteScroll(ref, bus.selection?.layer && bus.selection.pinned, database)
   const compact = listOnly || (small && !full && !bus.selection?.layer)
   function toggleDiagram() {
     bus.select(null)
@@ -345,13 +348,12 @@ export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
     const node = ref.current.querySelector('[data-writing]')
     node?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [writing, compact])
-  const branching = database && view.nodes.length > 2
-  const vertical = !branching && (narrow || (view.note && !view.center && size[0] < 940))
+  const vertical = narrow || (!database && view.note && !view.center && size[0] < 940)
   const groups = useMemo(() => connectionBuses(view), [view])
   const { focus, handlers } = useNeighborhood(view)
   const d = useMemo(
-    () => (compact ? null : diagram(view, vertical, groups)),
-    [view, vertical, compact, groups],
+    () => (compact ? null : diagram(view, vertical, groups, size[0])),
+    [view, vertical, compact, groups, size[0]],
   )
   const boxes = new Map(
     d?.nodes.map(({ id, x, y, width, height }) => [id, { x, y, w: width / 2, h: height / 2 }]),
@@ -363,7 +365,8 @@ export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
   }, [])
   const fitScale = d ? Math.min(1.12, size[0] / d.width, size[1] / d.height) : 1
   const readableScale = Math.max(view.note ? 0.78 : 0.82, fitScale)
-  const initialScale = database ? fitScale : readableScale
+  const tableScale = Math.max(0.82, fitScale)
+  const initialScale = database ? tableScale : readableScale
   const scale = route.frame?.scale ?? initialScale * zoom
   const margin = route.frame ? `${size[1] / 2}px ${size[0] / 2}px` : undefined
   const minScale = Math.min(0.45 * initialScale, fitScale)
@@ -379,7 +382,9 @@ export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
 
   const controls = (
     <div className="scale" role="group" aria-label="Масштаб C4">
-      {small && <button onClick={toggleDiagram}>{compact ? 'Диаграмма' : 'Список'}</button>}
+      {(small || database) && (
+        <button onClick={toggleDiagram}>{compact ? 'Диаграмма' : 'Список'}</button>
+      )}
       {!compact && (
         <>
           <Tool
@@ -387,6 +392,7 @@ export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
             icon={Minus}
             onClick={() => changeScale(Math.max(minScale, scale / 1.3))}
           />
+          {database && <small>{Math.round(scale * 100)}%</small>}
           <Tool label="Вписать C4" icon={Scan} onClick={() => changeScale(fitScale, true)} />
           <Tool
             label="Увеличить C4"
@@ -429,32 +435,38 @@ export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
                 {d.links.map((e, i) => {
                   const direction = directionOf(e, focus)
                   const marker = direction ? focus.prefix + direction : 'tip'
+                  const line =
+                    e.path || 'M' + e.points.map((point) => point.x + ',' + point.y).join('L')
                   return (
-                    <polyline
+                    <path
+                      className="plotLink"
                       key={i}
                       data-direction={direction}
-                      points={e.points.map((p) => p.x + ',' + p.y).join(' ')}
+                      d={line}
                       fill="none"
                       stroke="var(--muted)"
                       strokeWidth="1.7"
                       strokeDasharray={e.estimated ? '6 5' : undefined}
                       strokeLinejoin="round"
                       markerEnd={'url(#' + marker + ')'}
-                    />
+                    >
+                      <title>{e.label}</title>
+                    </path>
                   )
                 })}
               </svg>
-              {d.links.map((e, i) => (
-                <span
-                  className="edgeCaption"
-                  data-direction={directionOf(e, focus)}
-                  key={i}
-                  title={e.label}
-                  style={rect(e)}
-                >
-                  {e.label}
-                </span>
-              ))}
+              {!database &&
+                d.links.map((e, i) => (
+                  <span
+                    className="edgeCaption"
+                    data-direction={directionOf(e, focus)}
+                    key={i}
+                    title={e.label}
+                    style={rect(e)}
+                  >
+                    {e.label}
+                  </span>
+                ))}
               <DirectionPaths focus={focus} buses={groups.buses} boxes={boxes} />
               <BusLayer
                 groups={groups}
@@ -476,17 +488,24 @@ export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
                     data-neighbor={focus?.roles.get(n.id)}
                     data-writing={writing === n.id || undefined}
                     title={n.description}
-                    className={'entity ' + (internal ? 'internal' : '')}
+                    className={'entity ' + (internal ? 'internal' : '') + (database ? ' dbTable' : '')}
+                    aria-current={view.center === n.id || undefined}
                     style={rect(n)}
                     onClick={n.open ? () => drill(n) : undefined}
                   >
-                    <span>
-                      {Icon ? <Icon /> : <Badge kind={n.kind} />}
-                      <strong>{n.name}</strong>
-                      {!!n.open && <ChevronRight />}
-                    </span>
-                    <small>{n.role}</small>
-                    {n.fields ? <FieldPreview node={n} /> : <span>{n.description}</span>}
+                    {database ? (
+                      <TableFields node={n} />
+                    ) : (
+                      <>
+                        <span>
+                          {Icon ? <Icon /> : <Badge kind={n.kind} />}
+                          <strong>{n.name}</strong>
+                          {!!n.open && <ChevronRight />}
+                        </span>
+                        <small>{n.role}</small>
+                        {n.fields ? <FieldPreview node={n} /> : <span>{n.description}</span>}
+                      </>
+                    )}
                   </Tag>
                 )
               })}

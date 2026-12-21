@@ -242,7 +242,7 @@ function BusDetails({ group, nodes, choose, close, layer, drawing, buses, boxes,
                       <Icon aria-hidden />
                       <span>
                         <strong>{name}</strong>
-                        <small>{label}</small>
+                        <small>{edge.estimated ? 'Предположение · ' + label : label}</small>
                       </span>
                       <Pin aria-hidden />
                     </button>

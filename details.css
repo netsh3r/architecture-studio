@@ -1,3 +1,130 @@
+dialog:has(.verification),
+dialog.analysisSheet {
+  width: min(590px, 94vw);
+}
+.analysisSheet .dialogBody {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.analysisSheet h3 {
+  font-size: 15px;
+  margin-top: 10px;
+}
+.analysisSheet .fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  margin: 0;
+}
+.analysisSheet .primary {
+  min-height: 42px;
+  margin-top: 8px;
+}
+:is(.verification, .materials, .sourceLine) summary {
+  cursor: pointer;
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+  color: var(--accent);
+}
+.verification section,
+.materials > div {
+  border-top: 1px solid var(--line);
+  padding: 6px 0 6px 12px;
+  overflow-wrap: anywhere;
+}
+.materials > div {
+  display: grid;
+  grid-template-columns: 35px minmax(0, 1fr);
+}
+.materials select {
+  width: 100%;
+}
+.materials input {
+  width: 24px;
+  height: 24px;
+  vertical-align: middle;
+  margin: 6px 9px 0 0;
+  accent-color: var(--accent);
+}
+:is(.sourceLine, .materials) pre {
+  max-height: 28dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg);
+  padding: 10px;
+}
+.dialogBody .fullColumns code {
+  background: none;
+  padding: 0;
+}
+dialog:has(.verification) p {
+  white-space: pre-line;
+}
+.tableResults:empty::after {
+  content: 'Нет совпадений. Попробуйте другое название таблицы или поля.';
+  color: var(--muted);
+}
+.entity.dbTable {
+  container-type: inline-size;
+  justify-content: flex-start;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.dbTable[aria-current] {
+  outline: 2px solid var(--accent);
+}
+@container (max-width: 200px) {
+  .dbTable :is(.tableTitle svg, small) {
+    display: none;
+  }
+  .dbTable .tableTitle strong {
+    font-size: 15px;
+  }
+  .dbTable > .columns:last-child {
+    padding-inline: 8px;
+  }
+}
+.dbTable .tableTitle {
+  min-height: 44px;
+  padding: 9px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.entity.dbTable > .columns:last-child,
+.fullColumns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 6px 12px;
+}
+.columns > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+}
+.columns b {
+  color: var(--accent);
+  font-size: 11px;
+}
+.columns code {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+.columns small {
+  max-width: 40%;
+  font-size: 12px;
+}
+.dbTable .columns code {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.fullColumns > span {
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--line);
+}
 dialog.symbolSearch {
   width: min(660px, 94vw);
 }

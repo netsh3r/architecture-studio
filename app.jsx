@@ -49,7 +49,7 @@ import { Source, download } from './Source.jsx'
 import { projectId, request, useStudio } from './store.jsx'
 import { validate } from './model.mjs'
 import { reconcile } from './reconcile.mjs'
-import { arrange, edgeKey, makeNode, callEdges } from './graph.mjs'
+import { arrange, edgeKey, makeNode, callEdges, operationEvidence } from './graph.mjs'
 import { pretty } from './scaffold.mjs'
 import { ProjectFiles, ProjectPane, useWorkspace } from './Workspace.jsx'
 import { ProjectDebug } from './ProjectDebug.jsx'
@@ -144,6 +144,18 @@ function App() {
     switchTo('c4')
   }
   const [proposal, propose] = useState(restorePreview)
+  const evidence = useMemo(
+    () => (projectId && live.version ? operationEvidence(live.functions) : null),
+    [live.version, live.functions],
+  )
+  const view = proposal ? proposal.next : observed.model
+  const verified = useMemo(() => {
+    if (!evidence || !view) return view?.edges
+    return view.edges.map((edge) => {
+      if (edge.proof || evidence.has(edgeKey(edge))) return edge
+      return { ...edge, estimated: true }
+    })
+  }, [view, evidence])
   useEffect(() => {
     try {
       if (proposal) sessionStorage.setItem(previewKey, JSON.stringify(proposal))
@@ -264,8 +276,7 @@ function App() {
   const m = proposal?.next || s.model,
     map = tab === 'map',
     project = tab === 'code'
-  const view = proposal ? m : observed.model
-  const layer = calls && !proposal ? callEdges(view, observed.functions) : view.edges
+  const layer = calls && !proposal ? callEdges(view, observed.functions) : verified
   const previewUnit = proposal?.inner && s.model.nodes.find((node) => node.id === proposal.inner.unit)
   const selectedUnit = item?.id === insideId && item
   const inside = map && (proposal ? previewUnit : selectedUnit)
@@ -466,6 +477,7 @@ function App() {
           <Inspector
             key={sel + '-' + s.epoch}
             item={item}
+            evidence={evidence}
             m={m}
             edit={change}
             pick={pick}
@@ -602,6 +614,7 @@ function App() {
             composer={
               <Composer
                 m={s.model}
+                evidence={evidence}
                 preview={preview}
                 proposal={proposal}
                 accept={accept}
@@ -710,6 +723,7 @@ function App() {
           mode={modal}
           m={m}
           path={s.file}
+          root={s.root}
           from={from}
           close={() => show('')}
           add={add}

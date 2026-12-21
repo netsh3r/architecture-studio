@@ -1,8 +1,29 @@
 import { graphlib, layout } from '@dagrejs/dagre'
 import { validate, kinds } from './model.mjs'
 export const edgeKey = (e) => e.source + ':' + e.target + ':' + encodeURIComponent(e.label || '')
+
+export function operationEvidence(functions) {
+  const evidence = new Map()
+  for (const fn of functions) {
+    for (const op of fn.operations || []) {
+      if (!op.to || op.to === fn.unit || !Number.isInteger(op.line) || op.line < 1) continue
+      const source = op.reverse ? op.to : fn.unit
+      const target = op.reverse ? fn.unit : op.to
+      const location = { file: fn.file, line: op.line }
+      const key = edgeKey({ source, target, label: op.label })
+      if (!evidence.has(key)) evidence.set(key, location)
+      // Общая стрелка «Вызов» соответствует только разрешённому вызову функции.
+      if (op.next && op.label.endsWith('()')) {
+        const call = edgeKey({ source, target, label: 'Вызов' })
+        if (!evidence.has(call)) evidence.set(call, location)
+      }
+    }
+  }
+  return evidence
+}
+
 export function callEdges(m, functions) {
-  const names = new Map(functions.map(fn => [fn.id, fn.name]))
+  const names = new Map(functions.map((fn) => [fn.id, fn.name]))
   const ids = new Set(m.nodes.map((n) => n.id)),
     links = new Map()
   for (const f of functions)

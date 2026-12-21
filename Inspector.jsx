@@ -3,8 +3,11 @@ import { ArrowLeft, Trash2, FileCode, Unplug, ArrowUpRight, ArrowDownLeft } from
 import { Tool, Badge } from './Canvas.jsx'
 import { kinds } from './model.mjs'
 import { edgeKey } from './graph.mjs'
-export function Inspector({ item, m, edit, pick, link, code, inspect }) {
+import { SourceLine } from './Analysis.jsx'
+import { projectId } from './store.jsx'
+export function Inspector({ item, m, edit, pick, link, code, inspect, evidence }) {
   const node = !!item.id
+  const location = !node && evidence?.get(edgeKey(item))
   const [v, set] = useState(item),
     field = (key) => ({ value: v[key], onChange: (e) => set({ ...v, [key]: e.target.value }) })
   const related = m.edges.filter((e) => [e.source, e.target].includes(item.id))
@@ -88,6 +91,14 @@ export function Inspector({ item, m, edit, pick, link, code, inspect }) {
           Сохранить
         </button>
       </form>
+      {projectId && item.sources?.map((ref) => <SourceLine key={ref.file + ':' + ref.line} {...ref} />)}
+      {!node &&
+        evidence &&
+        (location ? (
+          <SourceLine key={location.file + ':' + location.line} {...location} />
+        ) : (
+          <p>Предположение. Соответствующая операция в коде не найдена.</p>
+        ))}
       {node && (
         <>
           {inspect && (

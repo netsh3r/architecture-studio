@@ -38,11 +38,16 @@ function centerAtHandle(x, y, box, tall, direction) {
 }
 
 export function routeLink(props) {
-  const { tall, shift, boxes } = props.data
+  const { tall, boxes } = props.data
   const start = boxes.find((box) => box.id === props.source)
   const end = boxes.find((box) => box.id === props.target)
   const from = centerAtHandle(props.sourceX, props.sourceY, start, tall, -1)
   const to = centerAtHandle(props.targetX, props.targetY, end, tall, 1)
+  return routeBetween(from, to, props)
+}
+
+export function routeBetween(from, to, props) {
+  const { shift, boxes } = props.data
   const dx = to.x - from.x
   const dy = to.y - from.y
   const vertical = Math.abs(dy) > 112 && (Math.abs(dx) < 260 || Math.abs(dy) > Math.abs(dx))
@@ -70,7 +75,7 @@ export function routeLink(props) {
     targetPosition = side
     source = ports(from, side, shift)
     target = ports(to, side, shift)
-    offset = 58 + Math.abs(shift)
+    offset = (props.data.detour ?? 58) + Math.abs(shift)
     centerX = source.x + Math.sign(dx) * offset
     centerY = source.y - Math.sign(dy) * offset
   }
