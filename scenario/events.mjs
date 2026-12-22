@@ -1,6 +1,6 @@
 import { connect } from 'amqplib'
 import { receive } from './notify.mjs'
-import { stopBefore } from '../pause.mjs'
+import { stopBefore } from '../src/server/pause.mjs'
 export async function publish(event) {
   await Promise.resolve()
   stopBefore(9, { event })

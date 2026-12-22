@@ -1,0 +1,359 @@
+import * as catalog from 'linguist-languages'
+import { Language, Parser } from 'kontur-parser'
+import { basename, extname } from 'node:path'
+import { studioPath } from './paths.mjs'
+function indexBy(property) {
+  const index = new Map()
+  for (const language of Object.values(catalog)) {
+    for (const key of language[property] ?? []) {
+      if (!index.has(key)) index.set(key, language.name)
+    }
+  }
+  return index
+}
+
+const names = indexBy('filenames')
+const extensions = indexBy('extensions')
+const interpreters = indexBy('interpreters')
+const preferred = {
+  '.cs': 'C#',
+  '.ts': 'TypeScript',
+  '.mts': 'TypeScript',
+  '.tsx': 'TSX',
+  '.jsx': 'JavaScript',
+  '.js': 'JavaScript',
+  '.mjs': 'JavaScript',
+  '.cjs': 'JavaScript',
+  '.php': 'PHP',
+  '.py': 'Python',
+  '.m': 'Objective-C',
+  '.h': 'C',
+  '.rs': 'Rust',
+  '.go': 'Go',
+  '.kt': 'Kotlin',
+  '.kts': 'Kotlin',
+  '.java': 'Java',
+  '.swift': 'Swift',
+  '.vue': 'Vue',
+  '.sql': 'SQL',
+  '.rb': 'Ruby',
+  '.sh': 'Shell',
+  '.html': 'HTML',
+  '.css': 'CSS',
+  '.xml': 'XML',
+  '.pl': 'Perl',
+  '.r': 'R',
+  '.fs': 'F#',
+  '.lua': 'Lua',
+  '.yml': 'YAML',
+  '.yaml': 'YAML',
+  '.md': 'Markdown',
+  '.json': 'JSON',
+}
+export function identify(file, text = '') {
+  const name = basename(file),
+    ext = extname(name).toLowerCase()
+  const tool = text
+    .match(/^#![^\n]*?\/(?:env\s+(?:-S\s+)?)?([\w+.-]+)(?:\s|$)/)?.[1]
+    ?.replace(/[0-9.]+$/, '')
+  return (
+    names.get(name) ||
+    preferred[ext] ||
+    extensions.get(ext) ||
+    (tool && interpreters.get(tool)) ||
+    (ext ? 'Другие · ' + ext : 'Без расширения')
+  )
+}
+const grammars = { 'C#': 'c_sharp', 'C++': 'cpp', 'Objective-C': 'objc', Shell: 'bash' }
+const supported = new Set([
+  'javascript',
+  'typescript',
+  'tsx',
+  'python',
+  'go',
+  'java',
+  'kotlin',
+  'c_sharp',
+  'rust',
+  'dart',
+  'swift',
+  'ruby',
+  'php',
+  'c',
+  'cpp',
+  'objc',
+  'bash',
+  'lua',
+  'scala',
+  'zig',
+])
+const grammarCache = new Map()
+const grammarFiles = {
+  bash: './node_modules/tree-sitter-bash/tree-sitter-bash.wasm',
+  c_sharp: './node_modules/tree-sitter-c-sharp/tree-sitter-c_sharp.wasm',
+}
+const declaration =
+  /^(function_(declaration|definition|item|signature_item)|method(_declaration|_definition)?|singleton_method|local_function_statement|constructor_declaration|generator_function_declaration|lambda_function_declaration)$/
+const call =
+  /^(call|command|call_expression|function_call|method_invocation|invocation_expression|member_call_expression|function_call_expression|method_call_expression)$/
+await Parser.init()
+async function loadGrammar(name) {
+  if (!grammarCache.has(name)) {
+    const file =
+      grammarFiles[name] ?? './node_modules/tree-sitter-wasms/out/tree-sitter-' + name + '.wasm'
+    const path = studioPath(file)
+    grammarCache.set(name, Language.load(path))
+  }
+  return grammarCache.get(name)
+}
+
+function dartMethod(body) {
+  const header = body.type === 'declaration' ? body : body.previousNamedSibling
+  const wrapped = header?.type === 'declaration' || header?.type === 'method_signature'
+  const signature = wrapped ? header.firstNamedChild : header
+  if (!signature?.type.endsWith('_signature')) return null
+  const names = signature.namedChildren.filter((child) => child.type === 'identifier')
+  let name = signature.childForFieldName('name')
+  if (signature.type.includes('constructor')) name = names.at(-1)
+  if (!name) return null
+  const params = signature.descendantsOfType('formal_parameter_list')[0]
+  return {
+    name: name.text,
+    line: header.startPosition.row + 1,
+    end: body.endPosition.row + 1,
+    params: params?.text.slice(1, -1) || '',
+    refs: new Set(),
+  }
+}
+
+function declarationAt(node) {
+  if (node.type === 'function_body' || node.type === 'declaration') return dartMethod(node)
+  const field = (name) => node.childForFieldName(name)
+  const value = field('value')
+  const isBinding =
+    ['variable_declarator', 'field_definition', 'public_field_definition'].includes(node.type) &&
+    ['arrow_function', 'function', 'function_expression'].includes(value?.type)
+  const signature = node.type === 'method_signature' && field('parameters')
+  if (!isBinding && !signature && !declaration.test(node.type)) return null
+
+  const declarator = field('declarator')
+  const name =
+    field('name') ??
+    field('property') ??
+    declarator?.childForFieldName('declarator') ??
+    node.namedChildren.find((child) => /^(simple_identifier|identifier|name)$/.test(child.type))
+  if (!name?.text) return null
+
+  const params =
+    field('parameters') ??
+    value?.childForFieldName('parameters') ??
+    declarator?.childForFieldName('parameters') ??
+    node.namedChildren.find((child) => child.type.endsWith('parameters'))
+  return {
+    name: name.text,
+    line: node.startPosition.row + 1,
+    end: node.endPosition.row + 1,
+    range: [node.startIndex, node.endIndex],
+    params: params?.text.slice(1, -1) ?? '',
+    refs: new Set(),
+  }
+}
+
+function declaredType(node, outer) {
+  const type =
+    /^(class|class_definition|class_declaration|class_specifier|struct_item|struct_declaration|struct_specifier|impl_item|interface_declaration|record_declaration|trait_item|enum_item|enum_declaration|extension_declaration|mixin_declaration)$/
+  if (!type.test(node.type)) return
+  const key = node.type === 'impl_item' ? 'type' : 'name'
+  const extension = node.childForFieldName('class')
+  let name = node.childForFieldName(key)?.text || node.childForFieldName('id')?.text
+  name ||= node.namedChildren.find((child) => /^(type_identifier|identifier)$/.test(child.type))?.text
+  if (extension && !node.childForFieldName('name')) name = 'on ' + extension.text
+  if (!name) return
+  const qualified = outer ? outer.name + '.' + name : name
+  let kind = 'Класс'
+  if (/struct|impl_item/.test(node.type)) kind = 'Структура'
+  if (/interface|trait/.test(node.type)) kind = 'Интерфейс'
+  if (node.type === 'record_declaration') kind = 'Запись'
+  if (node.type.startsWith('enum_')) kind = 'Перечисление'
+  if (node.type === 'mixin_declaration') kind = 'Примесь'
+  if (node.type === 'extension_declaration') kind = 'Расширение'
+  const line = node.startPosition.row + 1
+  const end = node.endPosition.row + 1
+  return { name: qualified, kind, line, end, uses: new Set() }
+}
+
+function dartCall(node, owner) {
+  if (node.firstNamedChild?.type !== 'argument_part') return
+  const previous = node.previousNamedSibling
+  if (!previous) return
+  const memberCall = previous.type === 'selector'
+  const name = previous.text.match(/[\p{L}_$][\p{L}\p{N}_$]*$/u)?.[0]
+  if (!name || (!memberCall && previous.type !== 'identifier')) return
+  const receiver = memberCall ? previous.previousNamedSibling?.text || '' : ''
+  const line = node.startPosition.row + 1
+  owner.sites ??= []
+  owner.sites.push({ name, receiver, memberCall, line })
+  if (!memberCall) owner.refs.add(name)
+}
+
+function rememberBinding(node, scope, bindings) {
+  if (
+    !/^(parameter|variable_declaration|declaration|initialized_variable_definition|formal_parameter)$/.test(
+      node.type,
+    )
+  ) {
+    return
+  }
+  const text = node.text.trim()
+  const typed = text.match(/^(?:final\s+|late\s+|const\s+)*(_?[A-Z]\w*)(?:<[^>]+>)?\??\s+(\w+)\b/)
+  const created = text.match(/^(?:final|var|const|let)\s+(\w+)\s*=\s*(?:new\s+)?(_?[A-Z]\w*)\s*\(/)
+  const key = typed?.[2] ?? created?.[1]
+  const type = typed?.[1] ?? created?.[2]
+  if (!key || !type) return
+  if (!bindings.has(scope)) bindings.set(scope, new Map())
+  bindings.get(scope).set(key, type)
+}
+
+function collectSymbols(root, top, symbols) {
+  const bindings = new WeakMap()
+  const classes = new WeakMap()
+  const types = []
+  const stack = [[root, top, null]]
+  while (stack.length) {
+    const [node, parent, outer] = stack.pop()
+    const declared = declaredType(node, outer)
+    if (declared) types.push(declared)
+    const type = declared || outer
+    const identifier = /^(type_identifier|identifier|constant|simple_identifier)$/.test(node.type)
+    if (type && identifier) {
+      const name = node.text
+      if (/^_*\p{Lu}/u.test(name)) type.uses.add(name)
+    }
+    const definition = declarationAt(node)
+    if (definition) {
+      if (type) definition.typeName = type.name
+      if (type) classes.set(definition, type)
+      symbols.push(definition)
+    }
+    const owner = definition ?? parent
+    const scope = owner === top && type ? type : owner
+    rememberBinding(node, scope, bindings)
+
+    const element = node.type === 'jsx_opening_element' || node.type === 'jsx_self_closing_element'
+    if (element) {
+      const name = node.childForFieldName('name')?.text
+      if (name && /^[A-Z]/.test(name)) owner.refs.add(name)
+    }
+
+    if (node.type === 'selector') dartCall(node, owner)
+    if (call.test(node.type)) {
+      const target =
+        node.childForFieldName('name') ?? node.childForFieldName('function') ?? node.firstNamedChild
+      const called = target?.childForFieldName('name') ?? target
+      const reference = called?.text.replace(/<[^<>]+>$/, '').match(/[\p{L}_$][\p{L}\p{N}_$]*$/u)?.[0]
+      const object =
+        target?.childForFieldName('object') ??
+        target?.childForFieldName('expression') ??
+        target?.childForFieldName('value') ??
+        target?.childForFieldName('path') ??
+        node.childForFieldName('object')
+      const memberCall = !!object
+      if (reference) {
+        owner.sites ??= []
+        const line = node.startPosition.row + 1
+        const args = node.childForFieldName('arguments')?.text.slice(0, 200)
+        const receiver = object?.text
+        owner.sites.push({ name: reference, line, args, memberCall, receiver })
+        if (!memberCall) owner.refs.add(reference)
+      }
+    }
+    for (let index = node.namedChildCount - 1; index >= 0; index--) {
+      stack.push([node.namedChild(index), owner, type])
+    }
+  }
+  for (const owner of [top, ...symbols]) {
+    const type = classes.get(owner)
+    for (const site of owner.sites || []) {
+      if (!site.memberCall) continue
+      const field = site.receiver.replace(/^(this|self)\./, '')
+      site.receiverType = bindings.get(owner)?.get(field) ?? bindings.get(type)?.get(field)
+    }
+  }
+  return types
+}
+
+function rubyMethods(lines, symbols) {
+  const definition = /^(\s*)def\s+(?:self\.)?([\w!?=]+)\s*(?:\(([^)]*)\))?/
+  for (const [index, line] of lines.entries()) {
+    const match = definition.exec(line)
+    if (!match) continue
+    const [, indent, name, params = ''] = match
+    let end = index + 1
+    if (!/^\s*=|;\s*end\b/.test(line.slice(match[0].length))) {
+      while (end < lines.length) {
+        const next = lines[end++]
+        if (next.startsWith(indent) && /^end\b/.test(next.slice(indent.length))) break
+      }
+    }
+    symbols.push({ name, params, line: index + 1, end, refs: new Set() })
+  }
+}
+
+function symbolSource(symbol, text, lines) {
+  if (symbol.module) return text
+  if (symbol.range && symbol.line === symbol.end) return text.slice(...symbol.range)
+  return lines.slice(symbol.line - 1, symbol.end).join('\n')
+}
+
+function embeddedScript(text) {
+  const scripts = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi
+  const parts = []
+  let end = 0
+  for (const match of text.matchAll(scripts)) {
+    if (/\bsrc\s*=|\btype\s*=\s*["'][^"']*json/i.test(match[1])) continue
+    const start = match.index + match[0].indexOf('>') + 1
+    parts.push(text.slice(end, start).replace(/[^\n]/g, ' '))
+    parts.push(match[2])
+    end = start + match[2].length
+  }
+  return parts.join('')
+}
+
+export async function readSymbols(file, language, text) {
+  const markup = language === 'Vue' || language === 'HTML'
+  const code = markup ? embeddedScript(text) : text
+  let grammar = grammars[language] ?? language.toLowerCase()
+  if (markup && code)
+    grammar = /<script\b[^>]*lang=["']ts["']/i.test(text) ? 'typescript' : 'javascript'
+  const lines = text.split('\n')
+  const symbols = []
+  let types = []
+  const top = { refs: new Set() }
+  const zshScript = language === 'Shell' && /^#!.*\bzsh\b/.test(text)
+  if (supported.has(grammar) && !zshScript) {
+    const parser = new Parser()
+    let tree
+    try {
+      parser.setLanguage(await loadGrammar(grammar))
+      tree = parser.parse(code)
+      types = collectSymbols(tree.rootNode, top, symbols)
+    } catch (error) {
+      if (language !== 'Ruby') throw error
+      symbols.length = 0
+      rubyMethods(lines, symbols)
+    } finally {
+      tree?.delete()
+      parser.delete()
+    }
+  }
+  if (!symbols.length || top.sites?.length)
+    symbols.push({ ...top, name: basename(file), line: 1, end: lines.length, params: '', module: true })
+  // Типы без методов тоже видны на схеме, их описание достаточно передать один раз на файл.
+  if (types.length) symbols[0].types = types.map((type) => ({ ...type, uses: [...type.uses] }))
+  return symbols.map((s) => ({
+    ...s,
+    language,
+    file,
+    source: symbolSource(s, text, lines),
+  }))
+}

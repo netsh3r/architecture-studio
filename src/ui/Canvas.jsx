@@ -1,0 +1,586 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import {
+  ReactFlow,
+  BaseEdge,
+  Handle,
+  Position,
+  MarkerType,
+  applyNodeChanges,
+  ViewportPortal,
+} from '@xyflow/react'
+import { busRoute, connectionBuses, directionOf } from '../diagram/buses.mjs'
+import { DirectionKey, DirectionPaths, useNeighborhood } from './Neighborhood.jsx'
+import { BusDock, BusLayer } from './ConnectionBus.jsx'
+import {
+  PanelsTopLeft,
+  Component,
+  Smartphone,
+  Box,
+  Database,
+  Layers,
+  Settings2,
+  Zap,
+  Globe,
+  Minus,
+  Plus,
+  Scan,
+  UserRound,
+} from 'lucide-react'
+import { kinds } from '../shared/model.mjs'
+import { edgeKey } from '../shared/graph.mjs'
+import { routeLink } from '../diagram/routing.mjs'
+const icons = {
+  part: Component,
+  client: PanelsTopLeft,
+  mobile: Smartphone,
+  service: Box,
+  database: Database,
+  queue: Layers,
+  worker: Settings2,
+  cache: Zap,
+  external: Globe,
+  person: UserRound,
+}
+export function Badge({ kind }) {
+  const Icon = icons[kind]
+  return (
+    <span className={'badge ' + kind}>
+      <Icon aria-hidden size={19} />
+    </span>
+  )
+}
+export function Tool({ icon: Icon, label, ...props }) {
+  return (
+    <button type="button" aria-label={label} title={label} {...props}>
+      <Icon aria-hidden size={17} />
+    </button>
+  )
+}
+
+function Block({ data: { n, tall, language } }) {
+  const person = n.kind === 'person'
+  let style = person ? 'block entryBlock' : 'block'
+  if (!person && n.name.length > 20) style += ' longName'
+  if (!person && n.name.length > 45) style += ' denseName'
+  return (
+    <div className={style} title={n.name + ' · ' + (n.tech || kinds[n.kind] || 'Компонент')}>
+      <Handle type="target" position={tall ? Position.Top : Position.Left} />
+      <Badge kind={n.kind} />
+      <div>
+        <strong>{n.name}</strong>
+        <small>{language || n.tech || kinds[n.kind]}</small>
+      </div>
+      <Handle type="source" position={tall ? Position.Bottom : Position.Right} />
+    </div>
+  )
+}
+const nodeTypes = {
+  block: Block,
+  boundary: ({ data }) => <div className="containerFrame">{data.name}</div>,
+}
+
+function boundaryNode(name, parts) {
+  const xs = parts.map((part) => part.position.x)
+  const ys = parts.map((part) => part.position.y)
+  return {
+    id: '@boundary',
+    type: 'boundary',
+    data: { name },
+    position: { x: Math.min(...xs) - 36, y: Math.min(...ys) - 58 },
+    style: {
+      width: Math.max(...xs) - Math.min(...xs) + 284,
+      height: Math.max(...ys) - Math.min(...ys) + 182,
+      pointerEvents: 'none',
+    },
+    zIndex: -1,
+    draggable: false,
+    selectable: false,
+    focusable: false,
+  }
+}
+function Link(p) {
+  const { hot, reverse, playing, speed, step } = p.data
+  const [path, x, y] = p.data.busRoute || routeLink(p)
+  const gap = Math.abs(p.targetX - p.sourceX)
+  const short = !p.data.tall && Math.abs(p.sourceY - p.targetY) < 70
+  const limit = short ? Math.max(4, Math.floor((gap - 36) / 8)) : 16
+  const text = p.label || ''
+  const label = text.length > limit ? text.slice(0, limit - 1) + '…' : text
+  const packets = p.data.streams?.filter((stream) => stream.line === p.id) || [{}]
+  const color = packets[0]?.color || 'var(--accent)'
+  const style = hot ? { ...p.style, stroke: color, strokeWidth: 3 } : p.style
+  return (
+    <>
+      <BaseEdge
+        {...{
+          id: p.id,
+          label,
+          labelStyle: p.labelStyle,
+          labelBgStyle: p.labelBgStyle,
+          labelBgPadding: p.labelBgPadding,
+          markerEnd: reverse ? undefined : p.data.arrow || p.markerEnd,
+          markerStart: reverse ? p.markerEnd : undefined,
+          interactionWidth: 24,
+        }}
+        path={path}
+        labelX={x}
+        labelY={y}
+        style={style}
+      />
+      {hot &&
+        speed &&
+        packets.map((packet, index) => (
+          <circle
+            className="packet"
+            key={step + '-' + index}
+            r="6"
+            style={{
+              fill: packet.color,
+              animationDelay: index * 0.22 + 's',
+              offsetPath: 'path("' + path + '")',
+              animationDuration: (1.55 - (packets.length - 1) * 0.22) / speed + 's',
+              animationDirection: reverse ? 'reverse' : 'normal',
+              animationPlayState: playing ? 'running' : 'paused',
+            }}
+          />
+        ))}
+    </>
+  )
+}
+const edgeTypes = { stream: Link }
+// Между колонками оставляем место для обеих полос шины.
+const portraitColumnScale = 1.52
+const portraitRowScale = 0.52
+
+function needsPortraitLayout(model) {
+  if (!model.boundary && model.nodes[0]?.kind !== 'part') return true
+  const xs = model.nodes.map((node) => node.x)
+  const ys = model.nodes.map((node) => node.y)
+  const width = Math.max(...xs) - Math.min(...xs)
+  const rotatedWidth = (Math.max(...ys) - Math.min(...ys)) * portraitColumnScale
+  return rotatedWidth < width
+}
+
+const point = (n, tall) =>
+  tall ? { x: n.y * portraitColumnScale, y: n.x * portraitRowScale } : { x: n.x, y: n.y }
+const original = (p, tall) => ({
+  x: Math.round(tall ? p.y / portraitRowScale : p.x),
+  y: Math.round(tall ? p.x / portraitColumnScale : p.y),
+})
+
+function placePeople(people, nodes, tall) {
+  if (!people?.length) return []
+  const positions = new Map(nodes.map((node) => [node.id, point(node, tall)]))
+  const occupied = [...positions.values()]
+  const blocks = []
+  for (const person of people) {
+    const entry = person.entries.find(({ target }) => positions.has(target.id))
+    if (!entry) continue
+    const { x, y } = positions.get(entry.target.id)
+    const top = Math.min(...occupied.map((position) => position.y))
+    const candidates = [
+      { x, y: y - 164 },
+      { x: x - 336, y },
+      { x: x + 336, y },
+      { x, y: y + 164 },
+      { x, y: top - 164 },
+    ]
+    const position = candidates.find((candidate) =>
+      occupied.every((other) => {
+        const horizontalGap = Math.abs(other.x - candidate.x)
+        const verticalGap = Math.abs(other.y - candidate.y)
+        // Учитываем размер карточки 212 × 88 и место для стрелок.
+        return horizontalGap >= 252 || verticalGap >= 122
+      }),
+    )
+    occupied.push(position)
+    blocks.push({
+      id: person.id,
+      type: 'block',
+      position,
+      draggable: false,
+      connectable: false,
+      selectable: false,
+      focusable: true,
+      ariaRole: 'button',
+      domAttributes: { 'aria-haspopup': 'dialog', 'aria-describedby': undefined },
+      data: { n: { id: person.id, kind: 'person', name: person.name, tech: 'Человек' }, tall },
+      ariaLabel: person.name + ', человек. Открыть взаимодействия',
+    })
+  }
+  return blocks
+}
+
+function recordedPair(model, ids) {
+  const route = [...new Set(ids)]
+  const participants = route.map((id) => model.nodes.find((node) => node.id === id))
+  if (participants.some((node) => !node)) return model
+  const nodes = participants.map((node, index) => ({ ...node, x: index * 310, y: 0 }))
+  const edges = model.edges.filter((edge) => edge.source === route[0] && edge.target === route[1])
+  return { nodes, edges }
+}
+
+function writingNeighborhood(model, id, tall) {
+  const current = model.nodes.find((node) => node.id === id)
+  if (!current || tall) return [id]
+  const adjacent = new Set()
+  for (const edge of model.edges) {
+    if (edge.source === id) adjacent.add(edge.target)
+    if (edge.target === id) adjacent.add(edge.source)
+  }
+  function distance(node) {
+    return Math.max(Math.abs(node.x - current.x) / 720, Math.abs(node.y - current.y) / 540)
+  }
+  const nearby = model.nodes
+    .filter((node) => adjacent.has(node.id) && distance(node) < 1)
+    .sort((a, b) => distance(a) - distance(b))
+    .slice(0, 2)
+  return [id, ...nearby.map((node) => node.id)]
+}
+
+function blockClass(node, active, problem) {
+  if (problem?.exact) {
+    const contains = node.members?.some(
+      (fn) => fn.file === problem.file && fn.line <= problem.line && fn.end >= problem.line,
+    )
+    if (node.id === problem.unit || contains) return 'lit warning'
+  }
+  if (!active?.ids?.includes(node.id)) return ''
+  return active.issue ? 'lit warning' : 'lit'
+}
+
+export function Canvas({
+  m: model,
+  sel,
+  pick,
+  edit,
+  wire,
+  locked,
+  epoch,
+  active,
+  problem,
+  destination,
+  chooseLink,
+  people,
+  onPerson,
+  children,
+}) {
+  const graph = React.useRef(null)
+  const [busMenu, mountMenu] = useState(null)
+  const pinned = !!React.useContext(BusDock)?.selection?.pinned
+  const [flow, init] = useState(null),
+    [percent, zoom] = useState(100)
+  const portrait = () => innerWidth < 680 || (innerWidth <= 1000 && innerHeight > innerWidth)
+  const [portraitScreen, vertical] = useState(portrait)
+  const tall = useMemo(() => portraitScreen && needsPortraitLayout(model), [portraitScreen, model])
+  const compact = tall && active?.recorded
+  const m = useMemo(
+    () => (compact ? recordedPair(model, active.ids) : model),
+    [compact, model, active?.ids],
+  )
+  const peopleBlocks = useMemo(() => placePeople(people, m.nodes, tall), [people, m.nodes, tall])
+  const entries = useMemo(() => {
+    const visible = new Set(m.nodes.map(({ id }) => id))
+    const shown = new Set(peopleBlocks.map(({ id }) => id))
+    const links = []
+    for (const person of people || []) {
+      if (!shown.has(person.id)) continue
+      for (const { target, scenarios } of person.entries) {
+        if (!visible.has(target.id)) continue
+        const action = scenarios[0]?.steps[0].action || person.action
+        links.push({
+          source: person.id,
+          target: target.id,
+          label: 'Вход',
+          entry: true,
+          ariaLabel: person.name + ' → ' + target.name + '. ' + action,
+        })
+      }
+    }
+    return links
+  }, [m.nodes, people, peopleBlocks])
+  useEffect(() => {
+    const on = () => vertical(portrait())
+    addEventListener('resize', on)
+    return () => removeEventListener('resize', on)
+  }, [])
+  const data = useMemo(() => {
+    const blocks = m.nodes.map((n) => ({
+      id: n.id,
+      type: 'block',
+      draggable: !n.context && !locked,
+      connectable: !n.context && !locked,
+      domAttributes: {
+        'data-context': n.context && n.id !== '@empty' ? 'true' : undefined,
+        'data-writing': active?.writing === n.id || undefined,
+      },
+      position: point(n, tall),
+      data: { n, tall, language: active?.languages?.get(n.id) },
+      selected: n.id === sel || n.id === destination?.id,
+      style: {
+        '--arrival': active?.streams?.find((stream) => stream.frame.node.id === n.id)?.color,
+      },
+      className: blockClass(n, active, problem),
+      ariaLabel: n.name + ', ' + (kinds[n.kind] || 'Компонент'),
+    }))
+    if (!m.boundary) return [...blocks, ...peopleBlocks]
+    const parts = blocks.filter((block) => !block.data.n.context || block.id === '@empty')
+    return [boundaryNode(m.boundary, parts), ...blocks]
+  }, [m, tall, sel, active, locked, problem, destination, peopleBlocks])
+  const [nodes, setNodes] = useState(data)
+  React.useLayoutEffect(() => setNodes(data), [data])
+  const connections = useMemo(() => connectionBuses(m), [m])
+  const { buses } = connections
+  const neighborhood = useMemo(() => {
+    if (!entries.length) return m
+    return {
+      nodes: [...m.nodes, ...peopleBlocks.map(({ data }) => data.n)],
+      edges: [...m.edges, ...entries],
+    }
+  }, [m, entries, peopleBlocks])
+  const { focus, handlers } = useNeighborhood(neighborhood)
+  const displayNodes = useMemo(() => {
+    if (!focus) return nodes
+    return nodes.map((node) => ({
+      ...node,
+      domAttributes: {
+        ...node.domAttributes,
+        'data-neighbor': focus.roles.get(node.id),
+      },
+    }))
+  }, [nodes, focus])
+  const bounds = useMemo(() => {
+    const result = new Map()
+    for (const { id, position, data } of nodes) {
+      if (!data.n) continue
+      const large = data.n.context && id !== '@empty'
+      const w = large ? 126 : 106
+      const h = large ? 56 : 44
+      result.set(id, { id, x: position.x + w, y: position.y + h, w, h })
+    }
+    return result
+  }, [nodes])
+  const edges = useMemo(() => {
+    const boxes = [...bounds.values()]
+    const visible = neighborhood.edges
+    const groups = Map.groupBy(visible, (e) => e.source + ':' + e.target)
+    return visible
+      .map((e) => {
+        const peers = groups.get(e.source + ':' + e.target),
+          back = groups.get(e.target + ':' + e.source)
+        const selected = edgeKey(e) === sel
+        const dir = active?.paths?.find(
+          ([a, b]) => (a === e.source && b === e.target) || (!back && a === e.target && b === e.source),
+        )
+        const reverse = dir?.[0] === e.target
+        const chosen = dir && (peers.find((item) => item.label === active.label) || peers[0])
+        const hot =
+          e === chosen ||
+          active?.lines?.includes(edgeKey(e)) ||
+          (active?.fn && (active.fn === e.fn || e.callers?.includes(active.fn)))
+        const bundled = !e.entry && (buses.has(e.source) || buses.has(e.target))
+        const reveal = hot || selected
+        const direction = directionOf(e, focus)
+        if (bundled && (focus || !reveal)) return null
+        const idleClass = bundled ? 'busFlow' : undefined
+        const emphasis = direction && { stroke: 'var(--' + direction + ')', strokeWidth: 3 }
+        const arrow = direction && 'url(#' + focus.prefix + direction + ')'
+
+        const lane = bundled ? 0 : peers.indexOf(e) + (back && e.source > e.target ? back.length : 0)
+        const count = peers.length + (back?.length || 0)
+        const spacing = Math.min(28, 64 / Math.max(1, count - 1))
+        const limit = tall && m.nodes.length > 4 ? 10 : 16
+        const shortLabel = e.label.length > limit ? e.label.slice(0, limit - 1) + '…' : e.label
+        return {
+          ...e,
+          type: 'stream',
+          data: {
+            ...active,
+            reverse: !focus && reverse,
+            hot: !focus && hot,
+            arrow,
+            observed: Boolean(e.proof),
+            tall,
+            boxes,
+            busRoute: bundled && busRoute(buses, bounds, e.source, e.target),
+            shift: bundled ? 0 : (lane - (count - 1) / 2) * spacing,
+          },
+          id: edgeKey(e),
+          selected,
+          selectable: !e.entry,
+          focusable: !bundled,
+          ariaRole: e.entry ? 'button' : undefined,
+          domAttributes: e.entry
+            ? { 'aria-haspopup': 'dialog', 'aria-describedby': undefined }
+            : undefined,
+          className: [e.entry && 'entryLink', focus && !direction ? 'fadedLink' : idleClass]
+            .filter(Boolean)
+            .join(' '),
+          ariaLabel: e.ariaLabel || e.source + ' → ' + e.target + ' ' + e.label,
+          interactionWidth: 30,
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            width: 18,
+            height: 18,
+            color: e.entry || selected ? 'var(--accent)' : '#87949f',
+          },
+          style: {
+            strokeWidth: 1.75,
+            strokeDasharray: e.proof || e.estimated ? '7 5' : undefined,
+            stroke: e.entry || e.proof || e.fn || selected ? 'var(--accent)' : '#87949f',
+            ...emphasis,
+          },
+          label: bundled && hot ? '' : shortLabel,
+          labelStyle: { fontSize: 14, fontWeight: 500, fill: 'var(--muted)' },
+          labelBgStyle: { fill: 'var(--paper)' },
+          labelBgPadding: [6, 4],
+        }
+      })
+      .filter(Boolean)
+  }, [m, neighborhood, sel, active, tall, buses, bounds, focus])
+  const follow = active?.follow && (active.writing || tall || m.nodes.length > 10)
+  const focusIds = active?.writing ? writingNeighborhood(m, active.writing, tall) : active?.ids
+  const focusKey = follow ? JSON.stringify([...new Set(focusIds)]) : ''
+  const viewportOptions = useMemo(() => {
+    const padding = tall ? 0.09 : 0.12
+    if (destination && !follow) {
+      return { nodes: [destination], padding, maxZoom: 1.1 }
+    }
+    if (!focusKey) return { padding, maxZoom: 1.2 }
+    return {
+      nodes: JSON.parse(focusKey).map((id) => ({ id })),
+      padding: { left: '60px', right: '16px', y: '18px' },
+      maxZoom: active?.writing ? 0.96 : 1.2,
+    }
+  }, [focusKey, tall, active?.writing, destination, follow])
+  const fit = (automatic = false) => {
+    const options = automatic === true ? viewportOptions : { padding: 0.12, maxZoom: 1.2 }
+    const tools = graph.current?.querySelector('.mapTools')
+    let padding = options.padding
+    if (tools) {
+      const chat = graph.current.querySelector('.requestSlot')
+      const clearance = buses.size ? 52 : 20
+      // Отступ нужен только при вписывании. Перетаскивать схему можно по всей площади.
+      padding = {
+        x: '16px',
+        top: tools.offsetTop + tools.offsetHeight + 12 + 'px',
+        bottom: (chat?.offsetHeight ?? 0) + clearance + 'px',
+      }
+    }
+    flow?.fitView({
+      ...options,
+      padding,
+      duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180,
+    })
+  }
+  useEffect(() => {
+    if (pinned) return
+    const t = setTimeout(() => fit(true), 70)
+    return () => clearTimeout(t)
+  }, [flow, epoch, tall, focusKey, pinned, destination])
+  useEffect(() => {
+    if (!flow || pinned) return
+    let timer
+    const observer = new ResizeObserver(() => {
+      clearTimeout(timer)
+      timer = setTimeout(() => fit(true), 130)
+    })
+    const host = graph.current
+    if (host) observer.observe(host)
+    const chat = host?.querySelector('.requestSlot')
+    if (chat) observer.observe(chat)
+    const tools = host?.querySelector('.mapTools')
+    if (tools) observer.observe(tools)
+    return () => {
+      clearTimeout(timer)
+      observer.disconnect()
+    }
+  }, [flow, tall, focusKey, pinned, destination])
+  function move(changes) {
+    setNodes((old) => applyNodeChanges(changes, old))
+    const done = changes.filter((c) => c.type === 'position' && !c.dragging && c.position)
+    if (!locked && done.length)
+      edit({
+        ...m,
+        nodes: m.nodes.map((n) => {
+          const c = done.find((c) => c.id === n.id)
+          return c ? { ...n, ...original(c.position, tall) } : n
+        }),
+      })
+  }
+  function visit(id) {
+    const person = peopleBlocks.find((block) => block.id === id)
+    const entry = entries.find((edge) => edgeKey(edge) === id)
+    if (person || entry) onPerson(person?.id || entry.source)
+    else pick(id)
+  }
+  const legend = <DirectionKey focus={focus} />
+  const showBusMenu = children && buses.size > 0 && (percent < 20 || m.nodes.length >= 80)
+  const scaleTools = (
+    <div className="zoom tools" role="group" aria-label="Масштаб">
+      <Tool label="Уменьшить" icon={Minus} onClick={() => flow?.zoomOut()} />
+      <button title="Масштаб 100%" onClick={() => flow?.zoomTo(1)}>
+        {percent}%
+      </button>
+      <Tool label="Увеличить" icon={Plus} onClick={() => flow?.zoomIn()} />
+      <Tool icon={Scan} label="Вписать в окно" onClick={fit} />
+      {showBusMenu && <div ref={mountMenu} className="busMenu" />}
+    </div>
+  )
+  return (
+    <div
+      ref={graph}
+      className="graph"
+      {...handlers}
+      data-overview={percent < 68 || undefined}
+      onKeyDownCapture={(e) => {
+        const id = e.target.dataset.id
+        const opensDialog = id && e.target.getAttribute('aria-haspopup') === 'dialog'
+        if (opensDialog && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault()
+          e.stopPropagation()
+          visit(id)
+        } else if (e.key === 'Enter' && id) {
+          pick(id)
+        }
+      }}
+    >
+      <ReactFlow
+        nodes={displayNodes}
+        edges={edges}
+        nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
+        onInit={init}
+        minZoom={children ? 0.01 : 0.08}
+        maxZoom={2.2}
+        deleteKeyCode={null}
+        fitView
+        fitViewOptions={viewportOptions}
+        onMove={(_, v) => zoom(Math.round(v.zoom * 100))}
+        elevateEdgesOnSelect
+        nodesDraggable={!locked}
+        nodesConnectable={!locked}
+        onNodesChange={move}
+        onConnect={wire}
+        multiSelectionKeyCode={null}
+        onNodeClick={(_, n) => visit(n.id)}
+        onEdgeClick={(_, e) => visit(e.id)}
+        onPaneClick={() => pick('')}
+      >
+        <ViewportPortal>
+          <DirectionPaths focus={focus} buses={buses} boxes={bounds} />
+          <BusLayer
+            menu={busMenu}
+            groups={connections}
+            boxes={bounds}
+            nodes={m.nodes}
+            moveTo={({ x, y, scale }) => flow?.setViewport({ x, y, zoom: scale })}
+            choose={chooseLink ?? (locked ? undefined : (edge) => () => pick(edgeKey(edge)))}
+          />
+        </ViewportPortal>
+      </ReactFlow>
+      {!children && legend}
+      {children ? children(scaleTools, legend) : scaleTools}
+    </div>
+  )
+}

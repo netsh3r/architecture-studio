@@ -3,23 +3,30 @@ import { readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { build } from 'esbuild'
-import { validate } from './model.mjs'
-import { schemaCatalog } from './schema.mjs'
-import { syntaxTokens } from './syntax.mjs'
-import { schedule } from './watch.mjs'
-import { pretty } from './scaffold.mjs'
-import { modelOptions, suggest } from './assistant.mjs'
-import { demoRequest } from './demo.mjs'
-import { codeIndex, markLine, openCode } from './index-code.mjs'
-import { subscribe, editorState, confirmLine, follow } from './editor-link.mjs'
-import { analysisContext, analysisDocument, projectAnalysis } from './analysis.mjs'
-import { byId, openProject, pickFolder, projectApi, projectEditor, refresh } from './projects.mjs'
+import { validate } from './src/shared/model.mjs'
+import { schemaCatalog } from './src/shared/schema.mjs'
+import { syntaxTokens } from './src/server/syntax.mjs'
+import { schedule } from './src/server/watch.mjs'
+import { pretty } from './src/shared/scaffold.mjs'
+import { modelOptions, suggest } from './src/server/assistant.mjs'
+import { demoRequest } from './src/server/demo.mjs'
+import { codeIndex, markLine, openCode } from './src/server/index-code.mjs'
+import { subscribe, editorState, confirmLine, follow } from './src/server/editor-link.mjs'
+import { analysisContext, analysisDocument, projectAnalysis } from './src/server/analysis.mjs'
+import {
+  byId,
+  openProject,
+  pickFolder,
+  projectApi,
+  projectEditor,
+  refresh,
+} from './src/server/projects.mjs'
 const root = fileURLToPath(new URL('.', import.meta.url))
 const file = process.env.STUDIO_MODEL || root + 'architecture.json'
 const port = Number(process.env.PORT || 4317),
   host = '127.0.0.1:' + port
 const bundle = await build({
-  entryPoints: [root + 'app.jsx'],
+  entryPoints: [root + 'src/ui/app.jsx'],
   outdir: root + 'dist',
   bundle: true,
   write: false,

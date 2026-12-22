@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { stopBefore } from '../pause.mjs'
+import { stopBefore } from '../src/server/pause.mjs'
 const db = new DatabaseSync(
   process.env.KONTUR_DATABASE || new URL('../.studio-data/orders.sqlite', import.meta.url),
 )

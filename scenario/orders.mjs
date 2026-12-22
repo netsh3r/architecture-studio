@@ -2,7 +2,7 @@ import { privateDecrypt } from 'node:crypto'
 import { workerData, parentPort } from 'node:worker_threads'
 import { findProduct, saveEvent } from './db.mjs'
 import { publish } from './events.mjs'
-import { stopBefore } from '../pause.mjs'
+import { stopBefore } from '../src/server/pause.mjs'
 export function decryptOrder(box, key) {
   return JSON.parse(privateDecrypt({ key, oaepHash: 'sha256' }, Buffer.from(box, 'base64')).toString())
 }
