@@ -69,6 +69,8 @@ test('Индекс, окружение, выбор файлов и ссылки 
   assert.deepEqual(compose.lines[3], [4, '- storage'])
   assert.doesNotMatch(JSON.stringify(compose), /LOCAL/)
   assert.equal(new Set(report.samples.map((item) => item.kind)).size, 4)
+  const sqlSamples = report.samples.filter((item) => item.file === 'schema.sql')
+  assert.deepEqual(sqlSamples.map((sample) => sample.kind), ['database'])
   const http = report.links.find((edge) => edge.label === 'HTTP')
   assert.deepEqual(http.location, { file: 'web.js', line: 2 })
   const endpoint = report.samples.find((sample) => sample.file === 'server.js')
@@ -94,6 +96,27 @@ test('Индекс, окружение, выбор файлов и ссылки 
   assert.deepEqual(saved.nodes[0].sources, [{ file: ref.file, line: 2 }])
   const invalid = { ...ref, line: 1 }
   assert.throws(() => attachSources(index.model, [invalid], context.samples), /строку/)
+})
+
+test('Параметр отмены C# не скрывает вызов и не открывает строки с токенами', async (t) => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'kontur-csharp-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const source = [
+    'class AccountsController {',
+    '    public async Task<int> GetAccountsAsync(CancellationToken cancellationToken)',
+    '    {',
+    '        var list = await service.List(userId, cancellationToken);',
+    '        var other = await service.List(accessToken, cancellationToken);',
+    '        var literal = await service.List("example", cancellationToken);',
+    '        return list.Count;',
+    '    }',
+    '}',
+  ].join('\n')
+  await writeFile(join(root, 'AccountsController.cs'), source)
+  const report = projectAnalysis(await scan(root), 'AccountsController.GetAccountsAsync')
+  const visible = JSON.stringify(report.samples)
+  assert.match(visible, /List\(userId, cancellationToken\)/)
+  assert.doesNotMatch(visible, /accessToken|example/)
 })
 
 test('Направление и операция важны при проверке связи', () => {

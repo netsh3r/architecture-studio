@@ -71,7 +71,19 @@ export function Composer(props) {
   )
 }
 
-function RequestForm({ m, preview, proposal, accept, cancel, report, container, detail, evidence }) {
+function RequestForm({
+  m,
+  preview,
+  proposal,
+  accept,
+  cancel,
+  report,
+  container,
+  detail,
+  evidence,
+  rebuild,
+  player,
+}) {
   const [mode, choose] = useState('codex'),
     [text, type] = useState(''),
     [job, busy] = useState(null),
@@ -80,13 +92,8 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
   const [catalog, list] = useState([])
   const [engine, setEngine] = useState(localStorage.konturEngine || '')
   const [effort, setEffort] = useState(localStorage.konturEffort || '')
-  const analysisKey = 'kontur.analyze.' + projectId
   const canAnalyze = projectId && !container && ai
-  const initialPanel = canAnalyze && sessionStorage.getItem(analysisKey) ? 'analysis' : ''
-  const [panel, show] = useState(initialPanel)
-  useEffect(() => {
-    if (panel === 'analysis') sessionStorage.removeItem(analysisKey)
-  }, [panel, analysisKey])
+  const [panel, show] = useState('')
   const [reason, comment] = useState('')
   const [failure, warn] = useState('')
   useEffect(() => {
@@ -128,6 +135,15 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
     warn('')
     const task = new AbortController()
     busy(task)
+    const explain = analysis && player && !proposal
+    if (explain) {
+      show('')
+      player.start({
+        title: 'Codex анализирует архитектуру',
+        detail: 'Выбрано файлов · ' + analysis.files.length,
+        controller: task,
+      })
+    }
     try {
       if (!ai && !proposal) {
         return preview(chain(m, text), m)
@@ -152,10 +168,15 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
       if (task.signal.aborted) return
       const author = selected?.name || 'Codex'
       preview(model, m, { ...review, author, feedback, prompt, analysis })
+      if (explain) player.start({ play: true, readings: review.readings })
       show('')
       comment('')
     } catch (e) {
       if (task.signal.aborted) return
+      if (explain) {
+        player.finish()
+        show('analysis')
+      }
       if (proposal || analysis) warn(e.message)
       else report(e.message)
     } finally {
@@ -248,9 +269,16 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
           </button>
         )}
         {canAnalyze && !job ? (
-          <button type="button" onClick={() => show('analysis')}>
-            Анализ проекта
-          </button>
+          <>
+            {rebuild && (
+              <button type="button" onClick={rebuild}>
+                Анализ архитектуры
+              </button>
+            )}
+            <button type="button" title="Анализ проекта в Codex" onClick={() => show('analysis')}>
+              С ИИ
+            </button>
+          </>
         ) : (
           <small aria-live="polite">{status}</small>
         )}
@@ -273,6 +301,8 @@ function RequestForm({ m, preview, proposal, accept, cancel, report, container, 
       {panel === 'analysis' && (
         <AnalysisSheet
           model={m}
+          engine={selected?.id}
+          effort={depth}
           initialFocus={text.trim()}
           evidence={evidence}
           picker={picker}

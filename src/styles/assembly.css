@@ -1,0 +1,76 @@
+body:has(> .assembly[open]) dialog:not(.assembly):not(:has(.projectPicker)),
+body:has(> .assembly[open]) dialog:not(.assembly)::backdrop {
+  opacity: 0;
+}
+dialog.assembly {
+  inset: auto;
+  margin: 0;
+  padding: 12px 16px;
+  max-width: calc(100vw - 16px);
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--control);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.assembly::backdrop {
+  background: transparent;
+}
+.assembly[open] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.assembly [role='status'] {
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.assembly :is(button, select) {
+  min-height: 36px;
+  padding-inline: 8px;
+}
+.assembly select {
+  width: 70px;
+}
+.graph .pendingBuild,
+.app:has(.assembly[open]) :is(.mapTools, .requestSlot, .reviewBar) {
+  opacity: 0 !important;
+}
+.graph .buildingNow .block {
+  border-color: var(--accent);
+  outline: 3px solid color-mix(in srgb, var(--accent) 25%, transparent);
+}
+.graph .buildingNow .react-flow__edge-path {
+  stroke: var(--accent) !important;
+  stroke-width: 3px !important;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .buildingNow .block,
+  .react-flow__edge.buildingNow {
+    animation: buildArrival 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  @keyframes buildArrival {
+    from {
+      opacity: 0;
+      transform: translateY(5px);
+    }
+  }
+}
+@media (max-width: 860px) {
+  .assembly[open] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .assembly .row {
+    justify-content: space-between;
+    gap: 2px;
+  }
+  .assembly :is(button, select) {
+    min-height: 44px;
+  }
+  .composer .row {
+    flex-wrap: wrap;
+  }
+}

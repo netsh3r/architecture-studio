@@ -20,7 +20,7 @@ export function symbolCatalog(functions) {
   return { items: [...types.values(), ...methods], types: types.size, methods: methods.length }
 }
 
-function codeIndex(functions) {
+export function codeIndex(functions) {
   const classes = new Map()
   const owners = new Map()
   const typed = new Set(functions.filter((fn) => fn.types?.length).map((fn) => fn.file))
@@ -123,6 +123,12 @@ function codeGraph(part, functions, model) {
     }
     for (const id of fn.calls) connect(source, owners.get(id), 'Вызывает', true)
   }
+  typeUses(classes, (from, to) => connect(from.id, to.id, 'Использует', true))
+  const links = [...edges.values()].flatMap((operations) => [...operations.values()])
+  return { nodes: [...nodes.values()], edges: links }
+}
+
+export function typeUses(classes, visit) {
   const names = Map.groupBy(classes.values(), (group) => group.name)
   for (const group of classes.values()) {
     for (const name of group.references) {
@@ -131,11 +137,9 @@ function codeGraph(part, functions, model) {
       )
       const local = matches.filter((other) => other.file === group.file)
       const candidates = local.length ? local : matches
-      if (candidates.length === 1) connect(group.id, candidates[0].id, 'Использует', true)
+      if (candidates.length === 1 && candidates[0] !== group) visit(group, candidates[0])
     }
   }
-  const links = [...edges.values()].flatMap((operations) => [...operations.values()])
-  return { nodes: [...nodes.values()], edges: links }
 }
 
 function conceptGraph(part, scene, legacy) {

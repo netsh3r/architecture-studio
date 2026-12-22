@@ -1,0 +1,157 @@
+.reviewStage {
+  position: absolute;
+  inset: 48px 0 0;
+  overflow: hidden;
+}
+.reviewBar {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  padding: 0 12px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 13px;
+}
+.reviewBar button {
+  flex: none;
+  gap: 5px;
+}
+.reviewBar :is(.approve, [aria-pressed='true']) {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--paper));
+}
+.reviewBar b {
+  font-variant-numeric: tabular-nums;
+}
+[data-state='conflict'] {
+  --review-color: var(--red);
+}
+[data-state='unknown'] {
+  --review-color: light-dark(#945000, #ffc976);
+}
+[data-state='new'] {
+  --review-color: light-dark(#175bbe, #93c1ff);
+}
+[data-state='inferred'] {
+  --review-color: light-dark(#7248a5, #cfafff);
+}
+[data-state] > svg.lucide:first-child,
+.edgeCaption[data-state] {
+  color: var(--review-color, var(--muted));
+}
+.plotLink[data-state]:not([data-direction]) {
+  stroke: var(--review-color, var(--muted));
+}
+.plotLink:is([data-state='inferred'], [data-state='planned'], [data-state='unknown']) {
+  stroke-dasharray: 6 5;
+}
+.edgeCaption[data-state],
+.auditEdge {
+  cursor: pointer;
+}
+.reviewMark {
+  position: absolute;
+  inset: -10px -8px auto auto;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  color: var(--review-color, var(--muted));
+  cursor: pointer;
+  font-size: 13px;
+}
+.reviewMark[data-alert] {
+  background: color-mix(in srgb, currentColor 12%, var(--paper));
+  border-color: currentColor;
+}
+:is(.entity, .block):has(> [data-state='unknown']) {
+  border-color: light-dark(#945000, #ffc976);
+}
+.reviewMark.inline {
+  position: static;
+  margin-left: auto;
+  border: none;
+  background: transparent;
+}
+:is(.entity, .block, .line):has(> [data-dim]),
+.plotLink[data-dim] {
+  opacity: 0.32;
+}
+:is(.entity, .block):has(> [data-state='conflict']) {
+  border-color: var(--red);
+}
+.reviewPanel {
+  position: absolute;
+  inset: 48px 0 0 auto;
+  z-index: 45;
+  width: min(386px, 100%);
+  overflow: auto;
+  padding: 0 20px 24px;
+  background: var(--paper);
+  border-left: 1px solid var(--control);
+  overflow-wrap: anywhere;
+}
+.reviewPanel > .row {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 12px 0;
+  background: var(--paper);
+}
+.reviewPanel :is(p, h3, details, form, input, fieldset) {
+  margin-bottom: 12px;
+}
+.reviewPanel input {
+  width: 100%;
+}
+.reviewPanel .reviewRow {
+  width: 100%;
+  padding: 9px 5px;
+  text-align: left;
+  white-space: normal;
+}
+.reviewRow > span {
+  flex: 1;
+  min-width: 0;
+}
+.reviewRow small {
+  display: block;
+}
+.reviewDecisions {
+  display: grid;
+  min-width: 0;
+  padding: 8px 0;
+  border: none;
+}
+.reviewPanel summary {
+  cursor: pointer;
+  padding: 10px 0;
+  color: var(--accent);
+}
+.proofList pre {
+  overflow: auto;
+  padding: 12px;
+  background: var(--bg);
+}
+.proofList [data-hit='true'] {
+  color: var(--accent);
+  background: var(--hover);
+}
+@media (max-width: 768px) {
+  :is(.reviewPanel, .reviewBar) button {
+    min-height: 44px;
+  }
+  .reviewPanel :is(input, select) {
+    font-size: 16px;
+  }
+}

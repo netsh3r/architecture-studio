@@ -26,20 +26,32 @@ function methodName(signature) {
   return signature.split('(')[0].trim()
 }
 
+export function assignedFunctions(functions, moves) {
+  if (!moves?.length) return functions
+  const overrides = new Map(moves.map((item) => [item.file, item]))
+  return functions.map((fn) => {
+    const move = overrides.get(fn.file)
+    if (!move || move.unit !== fn.unit) return fn
+    return { ...fn, origin: move.origin, assigned: true }
+  })
+}
+
 export function components(unit, functions, c4, pinned = new Set()) {
   const own = functions.filter((f) => f.unit === unit && f.id !== 'orders.stopBefore')
   const specs = c4?.components.filter((p) => p.unit === unit) || []
   if (specs.length) {
     const mapped = new Set(specs.flatMap((part) => part.functions.map(methodName)))
-    const remaining = own.filter((fn) => !mapped.has(fn.name))
-    const pinned = new Set(specs.map((part) => part.origin).filter(Boolean))
-    const inferred = components(unit, remaining, undefined, pinned)
+    const remaining = own.filter((fn) => fn.assigned || !mapped.has(fn.name))
+    const bindings = new Set(pinned)
+    for (const part of specs) if (part.origin) bindings.add(part.origin)
+    const inferred = components(unit, remaining, undefined, bindings)
     const groupsById = new Map(inferred.map((part) => [part.id, part]))
     const planned = specs.map((part) => {
-      const group = groupsById.get(part.origin)
-      groupsById.delete(part.origin)
+      const binding = part.origin || '@part:' + part.id
+      const group = groupsById.get(binding)
+      groupsById.delete(binding)
       const methods = new Set(part.functions.map(methodName))
-      const assigned = own.filter((fn) => methods.has(fn.name))
+      const assigned = own.filter((fn) => !fn.assigned && methods.has(fn.name))
       return {
         ...part,
         id: '@part:' + part.id,
@@ -51,17 +63,21 @@ export function components(unit, functions, c4, pinned = new Set()) {
   if (own[0]?.file) {
     const grouped = Map.groupBy(own, (fn) => {
       const previous = componentOrigin(fn.file)
-      return pinned.has(previous) ? previous : fn.origin || previous
+      if (fn.assigned) return fn.origin
+      if (pinned.has(previous)) return previous
+      if (pinned.has(fn.previousOrigin)) return fn.previousOrigin
+      return fn.origin || previous
     })
     return [...grouped].map(([id, members]) => {
       const file = id.slice(6)
       const count = new Set(members.map((fn) => fn.file)).size
       const title = file.split('/').pop()
-      const name = count > 1 ? title.replace(/\.[cm]?[jt]sx?$/, '') : title
+      const name = title.replace(/\.[cm]?[jt]sx?$/, '')
+      const methods = members.filter((fn) => !fn.module).length
       return {
         id,
         name,
-        description: file + ' · файлов ' + count + ' · элементов кода ' + members.length,
+        description: name + ' · файлов ' + count + ' · функций и методов ' + methods,
         members,
       }
     })
@@ -186,7 +202,10 @@ export function architectureView(m, functions, level, unit) {
       )
   } else if (unit) {
     const functionNames = new Map(functions.map((fn) => [fn.id, fn.name]))
-    const parts = components(unit, functions, m.c4)
+    const hidden = (m.exclusions || [])
+      .filter((item) => item.unit === unit && item.key.startsWith('node:'))
+      .map((item) => item.key.slice(5))
+    const parts = components(unit, functions, m.c4, new Set(hidden))
     const partByFunction = new Map()
     for (const part of parts) {
       for (const fn of part.members) partByFunction.set(fn.id, part.id)

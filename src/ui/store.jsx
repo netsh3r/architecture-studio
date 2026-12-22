@@ -4,16 +4,30 @@ import { reconcile } from '../shared/reconcile.mjs'
 import { rememberRemoval } from '../shared/exclusions.mjs'
 export const projectId = location.hash.match(/^#project=([a-f0-9]{20})$/)?.[1]
 window.addEventListener('hashchange', () => location.reload())
-export async function request(url, body, signal) {
+export async function request(url, body, signal, progress) {
   const res = await fetch(url, {
     method: body ? 'POST' : 'GET',
     headers: {
       ...(body ? { 'Content-Type': 'application/json' } : {}),
       ...(projectId && url !== '/projects' ? { 'X-Kontur-Project': projectId } : {}),
     },
-    body: body ? JSON.stringify(body) : undefined,
+    body: body ? JSON.stringify({ ...body, progress: progress && true }) : undefined,
     signal,
   })
+  if (progress && res.headers.get('Content-Type')?.includes('ndjson')) {
+    let tail = ''
+    for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
+      const lines = (tail + chunk).split('\n')
+      tail = lines.pop()
+      for (const line of lines) {
+        const event = JSON.parse(line)
+        if (event.error) throw Error(event.error)
+        if (event.result) return event.result
+        progress(event)
+      }
+    }
+    throw Error('Связь с анализатором прервалась. Повторите анализ.')
+  }
   const data = await res.json()
   if (!res.ok) throw Object.assign(Error(data.error || 'Ошибка сервера'), { status: res.status })
   return data

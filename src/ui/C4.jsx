@@ -23,6 +23,7 @@ import { ReplayButton, Writing } from './code/Replay.jsx'
 import { writingBlock } from '../shared/writing.mjs'
 import { projectId } from './store.jsx'
 import { architectureView, components, indexedModel } from '../diagram/c4.mjs'
+import { Mark, Review } from './Review.jsx'
 import { symbolCatalog } from '../diagram/classes.mjs'
 import { SheetDialog } from './SheetDialog.jsx'
 import { ScenariosButton } from './Scenarios.jsx'
@@ -140,6 +141,7 @@ export function C4Side({ c, go, close }) {
           >
             <ChevronRight />
             {n.name}
+            <Mark id={n.id} inline />
           </button>
         ) : (
           <p key={n.id} className="scopeLabel">
@@ -151,6 +153,7 @@ export function C4Side({ c, go, close }) {
       {c.view.edges.map((e, i) => (
         <div className="scopeLabel" key={i}>
           {name(e.source)} → {name(e.target)}
+          <Mark id={e} inline />
           <small>{e.label}</small>
         </div>
       ))}
@@ -222,6 +225,7 @@ function ComponentLinks({ view, node, name, focus }) {
       {outgoing.map((edge, index) => (
         <div key={index} data-direction={directionOf(edge, focus)}>
           {edge.label} → {name(edge.target)}
+          <Mark id={edge} inline />
         </div>
       ))}
     </details>
@@ -256,6 +260,7 @@ function Compact({ view, drill, writing, groups, focus }) {
           {n.open ? (
             <button onClick={() => drill(n)}>
               {n.name}
+              <Mark id={n.id} inline />
               <ChevronRight />
             </button>
           ) : (
@@ -327,6 +332,7 @@ function useRouteScroll(viewport, pinned, pannable) {
 }
 
 export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
+  const audit = React.useContext(Review)
   const writing = writingBlock(view.nodes, React.useContext(Writing))
   const database = view.tables
   const ref = useRef(),
@@ -434,6 +440,7 @@ export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
                   </marker>
                 </defs>
                 {d.links.map((e, i) => {
+                  const badge = audit?.mark(e)
                   const direction = directionOf(e, focus)
                   const marker = direction ? focus.prefix + direction : 'tip'
                   const line =
@@ -441,6 +448,8 @@ export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
                   return (
                     <path
                       className="plotLink"
+                      data-state={badge?.current.status}
+                      data-dim={badge?.dim || undefined}
                       key={i}
                       data-direction={direction}
                       d={line}
@@ -460,6 +469,8 @@ export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
                 d.links.map((e, i) => (
                   <span
                     className="edgeCaption"
+                    data-state={audit?.mark(e)?.current.status}
+                    onClick={() => audit?.mark(e) && audit.inspect(e, audit.mark(e).current)}
                     data-direction={directionOf(e, focus)}
                     key={i}
                     title={e.label}
@@ -504,6 +515,7 @@ export function Drawing({ view, drill, toolSlot, listOnly = false, toggle }) {
                           {!!n.open && <ChevronRight />}
                         </span>
                         <small>{n.role}</small>
+                        <Mark id={n.id} />
                         {n.fields ? <FieldPreview node={n} /> : <span>{n.description}</span>}
                       </>
                     )}

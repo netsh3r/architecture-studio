@@ -29,6 +29,7 @@ import {
 import { kinds } from '../shared/model.mjs'
 import { edgeKey } from '../shared/graph.mjs'
 import { routeLink } from '../diagram/routing.mjs'
+import { Mark, Review } from './Review.jsx'
 const icons = {
   part: Component,
   client: PanelsTopLeft,
@@ -68,6 +69,7 @@ function Block({ data: { n, tall, language } }) {
     <div className={style} title={n.name + ' · ' + (n.tech || kinds[n.kind] || 'Компонент')}>
       <Handle type="target" position={tall ? Position.Top : Position.Left} />
       <Badge kind={n.kind} />
+      <Mark id={n.id} />
       <div>
         <strong>{n.name}</strong>
         <small>{language || n.tech || kinds[n.kind]}</small>
@@ -101,6 +103,11 @@ function boundaryNode(name, parts) {
   }
 }
 function Link(p) {
+  const audit = React.useContext(Review)
+  const badge = audit?.mark(p.id)
+  const state = badge?.current.status
+  const dashed = ['inferred', 'planned', 'unknown'].includes(state)
+  const tint = { conflict: 'var(--red)', new: 'var(--accent)' }[state]
   const { hot, reverse, playing, speed, step } = p.data
   const [path, x, y] = p.data.busRoute || routeLink(p)
   const gap = Math.abs(p.targetX - p.sourceX)
@@ -110,7 +117,12 @@ function Link(p) {
   const label = text.length > limit ? text.slice(0, limit - 1) + '…' : text
   const packets = p.data.streams?.filter((stream) => stream.line === p.id) || [{}]
   const color = packets[0]?.color || 'var(--accent)'
-  const style = hot ? { ...p.style, stroke: color, strokeWidth: 3 } : p.style
+  const style = {
+    ...p.style,
+    opacity: badge?.dim ? 0.24 : undefined,
+    strokeDasharray: dashed ? '6 5' : p.style.strokeDasharray,
+    stroke: hot ? color : tint || p.style.stroke,
+  }
   return (
     <>
       <BaseEdge
@@ -129,6 +141,11 @@ function Link(p) {
         labelY={y}
         style={style}
       />
+      {badge && state !== 'code' && (
+        <foreignObject className="auditEdge" x={x - 13} y={y - 38} width="26" height="26">
+          <Mark id={p.id} inline />
+        </foreignObject>
+      )}
       {hot &&
         speed &&
         packets.map((packet, index) => (
@@ -256,6 +273,8 @@ function blockClass(node, active, problem) {
 
 export function Canvas({
   m: model,
+  plainLinks,
+  assembly,
   sel,
   pick,
   edit,
@@ -271,6 +290,12 @@ export function Canvas({
   children,
 }) {
   const graph = React.useRef(null)
+  const current = assembly?.steps[assembly.index]?.id
+  const revealed = assembly?.visible
+  function phase(id) {
+    if (revealed && !revealed.has(id)) return 'pendingBuild'
+    return current === id ? 'buildingNow' : ''
+  }
   const [busMenu, mountMenu] = useState(null)
   const pinned = !!React.useContext(BusDock)?.selection?.pinned
   const [flow, init] = useState(null),
@@ -325,16 +350,19 @@ export function Canvas({
       style: {
         '--arrival': active?.streams?.find((stream) => stream.frame.node.id === n.id)?.color,
       },
-      className: blockClass(n, active, problem),
+      className: blockClass(n, active, problem) + ' ' + phase(n.id),
       ariaLabel: n.name + ', ' + (kinds[n.kind] || 'Компонент'),
     }))
     if (!m.boundary) return [...blocks, ...peopleBlocks]
     const parts = blocks.filter((block) => !block.data.n.context || block.id === '@empty')
     return [boundaryNode(m.boundary, parts), ...blocks]
-  }, [m, tall, sel, active, locked, problem, destination, peopleBlocks])
+  }, [m, tall, sel, active, locked, problem, destination, peopleBlocks, revealed, current])
   const [nodes, setNodes] = useState(data)
   React.useLayoutEffect(() => setNodes(data), [data])
-  const connections = useMemo(() => connectionBuses(m), [m])
+  const connections = useMemo(() => {
+    if (plainLinks) return { buses: new Map() }
+    return connectionBuses(m)
+  }, [m, plainLinks])
   const { buses } = connections
   const neighborhood = useMemo(() => {
     if (!entries.length) return m
@@ -383,7 +411,7 @@ export function Canvas({
           e === chosen ||
           active?.lines?.includes(edgeKey(e)) ||
           (active?.fn && (active.fn === e.fn || e.callers?.includes(active.fn)))
-        const bundled = !e.entry && (buses.has(e.source) || buses.has(e.target))
+        const bundled = !revealed && !e.entry && (buses.has(e.source) || buses.has(e.target))
         const reveal = hot || selected
         const direction = directionOf(e, focus)
         if (bundled && (focus || !reveal)) return null
@@ -418,7 +446,11 @@ export function Canvas({
           domAttributes: e.entry
             ? { 'aria-haspopup': 'dialog', 'aria-describedby': undefined }
             : undefined,
-          className: [e.entry && 'entryLink', focus && !direction ? 'fadedLink' : idleClass]
+          className: [
+            phase(e.entry ? e.target : edgeKey(e)),
+            e.entry && 'entryLink',
+            focus && !direction ? 'fadedLink' : idleClass,
+          ]
             .filter(Boolean)
             .join(' '),
           ariaLabel: e.ariaLabel || e.source + ' → ' + e.target + ' ' + e.label,
@@ -442,7 +474,7 @@ export function Canvas({
         }
       })
       .filter(Boolean)
-  }, [m, neighborhood, sel, active, tall, buses, bounds, focus])
+  }, [m, neighborhood, sel, active, tall, buses, bounds, focus, revealed, current])
   const follow = active?.follow && (active.writing || tall || m.nodes.length > 10)
   const focusIds = active?.writing ? writingNeighborhood(m, active.writing, tall) : active?.ids
   const focusKey = follow ? JSON.stringify([...new Set(focusIds)]) : ''
@@ -574,14 +606,16 @@ export function Canvas({
       >
         <ViewportPortal>
           <DirectionPaths focus={focus} buses={buses} boxes={bounds} />
-          <BusLayer
-            menu={busMenu}
-            groups={connections}
-            boxes={bounds}
-            nodes={m.nodes}
-            moveTo={({ x, y, scale }) => flow?.setViewport({ x, y, zoom: scale })}
-            choose={chooseLink ?? (locked ? undefined : (edge) => () => pick(edgeKey(edge)))}
-          />
+          {!assembly && !plainLinks && (
+            <BusLayer
+              menu={busMenu}
+              groups={connections}
+              boxes={bounds}
+              nodes={m.nodes}
+              moveTo={({ x, y, scale }) => flow?.setViewport({ x, y, zoom: scale })}
+              choose={chooseLink ?? (locked ? undefined : (edge) => () => pick(edgeKey(edge)))}
+            />
+          )}
         </ViewportPortal>
       </ReactFlow>
       {!children && legend}

@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { scan, digest } from './repository.mjs'
 import { withObservations } from './facts.mjs'
 import { reviewModel } from './levels.mjs'
+import { auditProject } from './audit.mjs'
 import { mergeAnalysis } from './analysis.mjs'
 import { rememberRemoval, visibleGraph } from '../shared/exclusions.mjs'
 import { edgeKey } from '../shared/graph.mjs'
@@ -58,10 +59,10 @@ function latestChange(previous, index) {
   return latest
 }
 
-export async function refresh(p, force = false) {
+export async function refresh(p, force = false, progress) {
   const scanInterval = p.watch ? 2000 : 5000
   if (!force && p.index && Date.now() - p.at < scanInterval) return p.index
-  p.pending ??= scan(p.root, p.index)
+  p.pending ??= scan(p.root, p.index, progress)
     .then((index) => {
       if (p.index !== index) {
         index.edit = latestChange(p.index, index)
@@ -152,7 +153,7 @@ function refreshPreview(file, index) {
   return validate(retainScenarios({ ...result, title: proposed.title }))
 }
 
-export async function openProject(folder) {
+export async function openProject(folder, progress) {
   const path = String(folder || '')
     .trim()
     .replace(/^~\//, homedir() + '/')
@@ -169,7 +170,7 @@ export async function openProject(folder) {
   const pending = opening.get(id)
   if (pending) return pending
 
-  const task = loadProject(root, id)
+  const task = loadProject(root, id, progress)
   opening.set(id, task)
   try {
     return await task
@@ -178,11 +179,11 @@ export async function openProject(folder) {
   }
 }
 
-async function loadProject(root, id) {
+async function loadProject(root, id, progress) {
   const dir = join(db, id)
   const p = projects.get(id) || { root, id, file: join(dir, 'architecture.json') }
   await mkdir(dir, { recursive: true, mode: 0o700 })
-  const index = await refresh(p, true)
+  const index = await refresh(p, true, progress)
   await writeNew(join(dir, 'root.json'), JSON.stringify(root))
   projects.set(id, p)
   return { id, root, name: basename(root), count: index.files.length }
@@ -371,7 +372,15 @@ function liveSymbol(fn) {
   return { ...fn, source: '', deferred: true }
 }
 
-export async function projectApi(p, url, body) {
+export async function projectApi(p, url, body, progress) {
+  if (url === '/audit') {
+    const index = await refresh(p, true)
+    const path = join(dirname(p.file), 'architecture-review.json')
+    const saved = validate(JSON.parse(readFileSync(p.file, 'utf8')))
+    return auditProject(index, saved, cachedText(path), body || {}, (text) =>
+      replaceSnapshot(path, text),
+    )
+  }
   if (url === '/reveal') return revealStep(p, body)
   if (url === '/recording') return readFrames(p, body)
   if (url === '/generate') return createComponent(p, body)
@@ -389,7 +398,7 @@ export async function projectApi(p, url, body) {
     const notes = body.explain ? await followNotes(p, body.file) : undefined
     return { text: entry.text, notes }
   }
-  const idx = await refresh(p, url === '/refresh' || url === '/facts')
+  const idx = await refresh(p, url === '/refresh' || url === '/facts', progress)
   if (url === '/facts') {
     const { facts } = idx
     if (body?.type !== 'IMPORTS') {

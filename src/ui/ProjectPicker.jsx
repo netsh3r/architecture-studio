@@ -1,4 +1,6 @@
 import React, { useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Assembly } from './Assembly.jsx'
 import { FolderOpen, History, Waypoints } from 'lucide-react'
 import { projectId, request } from './store.jsx'
 
@@ -19,22 +21,27 @@ export function ProjectPicker() {
         if (!folder) return
         setPath(folder)
       }
-      setProgress('Определяю языки и связи…')
-      const project = await request('/projects', { folder })
+      const controller = new AbortController()
+      const update = (step) => setProgress({ ...step, controller })
+      update({ title: 'Проверяю папки', detail: folder })
+      const project = await request('/projects', { folder }, controller.signal, update)
+      if (controller.signal.aborted) return
       const others = recent.filter((item) => item.id !== project.id)
-      if (!recent.some((item) => item.id === project.id)) {
-        sessionStorage.setItem('kontur.analyze.' + project.id, '1')
-      }
+      sessionStorage.setItem('kontur.analyze.' + project.id, '1')
       localStorage.setItem(recentKey, JSON.stringify([project, ...others.slice(0, 5)]))
       if (project.id === projectId) location.reload()
       else location.hash = 'project=' + project.id
     } catch (reason) {
-      setError(reason.message)
+      if (reason.name !== 'AbortError') setError(reason.message)
     } finally {
       setProgress('')
     }
   }
 
+  if (progress?.controller) {
+    const player = { steps: [], job: progress, finish: () => setProgress('') }
+    return createPortal(<Assembly player={player} />, document.body)
+  }
   return (
     <fieldset className="projectPicker" disabled={!!progress}>
       <button className="primary" onClick={() => openFolder()}>
@@ -56,7 +63,7 @@ export function ProjectPicker() {
         </label>
         <button disabled={!path.trim()}>Открыть</button>
       </form>
-      {progress && <p role="status">{progress}</p>}
+      {typeof progress === 'string' && progress && <p role="status">{progress}</p>}
       {error && (
         <p role="alert" className="danger">
           {error}

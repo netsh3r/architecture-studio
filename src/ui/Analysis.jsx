@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { edgeKey } from '../shared/graph.mjs'
 import { SheetDialog } from './SheetDialog.jsx'
+import { LiveReview } from './LiveReview.jsx'
 import { request } from './store.jsx'
 
 function Materials({ report, setReport, files, choose, fail }) {
@@ -31,6 +32,12 @@ function Materials({ report, setReport, files, choose, fail }) {
   return (
     <details className="materials">
       <summary>Проверить фрагменты · выбрано файлов {files.length}</summary>
+      <button type="button" onClick={() => choose([])}>
+        Снять выбор
+      </button>
+      <button type="button" onClick={() => choose(samples.map(({ file }) => file))}>
+        Выбрать все
+      </button>
       {!!others.length && (
         <select
           aria-label="Добавить документ"
@@ -71,6 +78,8 @@ function Materials({ report, setReport, files, choose, fail }) {
 
 export function AnalysisSheet({
   model,
+  engine,
+  effort,
   evidence,
   picker,
   start,
@@ -80,6 +89,8 @@ export function AnalysisSheet({
   initialFocus,
 }) {
   const [report, setReport] = useState(null)
+  const [live, setLive] = useState('')
+  const [recent, remember] = useState(null)
   const [files, choose] = useState([])
   const [error, fail] = useState('')
   const [question, setQuestion] = useState(initialFocus)
@@ -91,6 +102,9 @@ export function AnalysisSheet({
         if (controller.signal.aborted) return
         choose([...new Set(data.samples.map((item) => item.file))])
         setReport(data)
+        request('/inspection', {}, controller.signal)
+          .then((last) => remember(last?.version === data.version ? last.readings : null))
+          .catch(() => {})
       })
       .catch((reason) => {
         if (!controller.signal.aborted) fail(reason.message)
@@ -110,8 +124,29 @@ export function AnalysisSheet({
     const proxy = lines.some(([, text]) => /proxy_pass/.test(text))
     if (/nginx/i.test(file) || proxy) environment.add('nginx')
   }
+  if (live && report) {
+    return createPortal(
+      <LiveReview
+        SourceLine={SourceLine}
+        model={model}
+        report={report}
+        files={files}
+        engine={engine}
+        effort={effort}
+        saved={live === 'saved' ? recent : null}
+        remember={remember}
+        close={() => setLive('')}
+      />,
+      document.body,
+    )
+  }
   return createPortal(
     <SheetDialog title="Анализ проекта" className="analysisSheet" close={close}>
+      {recent && report && (
+        <button type="button" onClick={() => setLive('saved')}>
+          Последний разбор · {recent.length}
+        </button>
+      )}
       <form className="fields analysisFocus" onSubmit={prepare}>
         <label>
           Какой процесс разобрать
@@ -145,9 +180,27 @@ export function AnalysisSheet({
           </p>
           <h3>3. Карта и сценарии по коду и документам</h3>
           <p>Codex получит ваш запрос, обзор схемы, сводку индекса и выбранные фрагменты.</p>
-          <Materials report={report} setReport={setReport} files={files} choose={choose} fail={fail} />
+          <Materials
+            report={report}
+            setReport={setReport}
+            files={files}
+            choose={choose}
+            fail={fail}
+          />
           {!files.length && <small>Для анализа выберите хотя бы один доступный фрагмент.</small>}
           {picker}
+          <button
+            type="button"
+            className="primary"
+            disabled={busy || !files.length || report.focus !== question.trim()}
+            onClick={() => setLive('new')}
+          >
+            Разобрать вживую · запросов {Math.ceil(files.length / 3)}
+          </button>
+          <small>
+            До трёх файлов за запрос. Codex получит выбранные строки, задачу и названия связанных
+            операций.
+          </small>
           <h3>4. Проверка связей</h3>
           <p>Пунктиром отмечены предположения. Для остальных связей найдена операция в коде.</p>
           <Verification model={model} evidence={evidence} />

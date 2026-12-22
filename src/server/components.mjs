@@ -90,6 +90,89 @@ function controllerCalls(functions, symbols) {
   return callers
 }
 
+const capabilities = [
+  [/^(neighborhood|navigation|entries|menu|sidebar)$/, 'Навигация'],
+  [/^(plans|people|reconcile|assembly)$/, 'Построение модели'],
+  [/^(scaffold|templates|writing|generator)$/, 'Генерация кода'],
+  [/^(filters|exclusions|validation)$/, 'Проверка архитектуры'],
+  [
+    /^(ui|sheet dialog|project picker|level help|explanation|table fields)$/,
+    'Рабочее пространство',
+  ],
+  [/^(state|scope|context)$/, 'Состояние приложения'],
+  [/^(shared|common|utils)$/, 'Общие механизмы'],
+  [/^core$/, 'Ядро приложения'],
+  [/^lib$/, 'Библиотека приложения'],
+  [/^(recorder|extension)$/, 'Запись событий'],
+  [/^(index code|search|catalog)$/, 'Поиск по коду'],
+  [/^(demo|examples?|sandbox)$/, 'Демонстрационная среда'],
+  [/^(model|models|schema|types|contracts?|validation)$/, 'Модель данных'],
+  [/^(layout|workspace|app shell|shell)$/, 'Рабочее пространство'],
+  [/^(code|replay)$/, 'Просмотр кода'],
+  [/^source$/, 'Работа с исходниками'],
+  [/^playback$/, 'Воспроизведение'],
+  [/^flow$/, 'Визуализация потока'],
+  [/^(scenario|scenarios|runner)$/, 'Исполнение сценариев'],
+  [/^(pause|control|lifecycle)$/, 'Управление выполнением'],
+  [/^(tests?|specs?)$/, 'Проверка поведения'],
+  [/^(bridge|adapters?|integration)$/, 'Интеграции'],
+  [/^(mappers?|converters?)$/, 'Преобразование данных'],
+  [/^(services?|domain)$/, 'Прикладная логика'],
+  [/^(server|router|routes?|http|endpoints?|handlers?|controllers?)$/, 'Приём запросов'],
+  [/^(storage|store|database|data|db|queries|persistence)$/, 'Хранение данных'],
+  [/^(auth|permissions|login|sessions?|identity)$/, 'Управление доступом'],
+  [/^(clients?|gateway|transport|sockets?|network)$/, 'Обмен данными'],
+  [/^(workers?|queue|jobs?|scheduler)$/, 'Фоновые задачи'],
+  [/^(analysis|parser|parse|discovery|syntax|languages)$/, 'Анализ исходников'],
+  [/^(audit|facts|levels|review|evidence)$/, 'Проверка архитектуры'],
+  [/^(projects?|workspace|paths|watch|files?)$/, 'Управление проектами'],
+  [/^(debug|terminal|recordings?|suites|trace|follow|editor link)$/, 'Выполнение и отладка'],
+  [/^(canvas|composer|inspector|inside|dialog|component view|details|c4)$/, 'Редактор архитектуры'],
+  [/^(diagram|graph|layout|buses|routing|connection bus|bus trace)$/, 'Отображение связей'],
+  [/^(assistant|model picker|prompts?)$/, 'Помощник по архитектуре'],
+  [/^(styles?|themes?|assets)$/, 'Оформление'],
+  [/^(settings?|config|configuration)$/, 'Настройки'],
+]
+
+function capability(file, role, symbols = [], fallback = true) {
+  if (symbols.some((fn) => fn.name === 'buildIndex')) return 'Индексация проекта'
+  if (/nginx.*conf/i.test(file)) return 'Маршрутизация запросов'
+  if (role === 'worker' && /recorder/i.test(file)) return 'Запись событий'
+  if (role === 'extension') return 'Интеграция с редактором'
+  const name = basename(file, extname(file))
+  const words = name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_.]+/g, ' ')
+  const key = words.toLowerCase().replace(/ tests?$/, '')
+  if (key === 'scenarios' && /\.[jt]sx$/.test(file)) return 'Просмотр сценариев'
+  if (/\.(css|scss|less)$/.test(file)) return 'Оформление'
+  const category = capabilities.find(([pattern]) => pattern.test(key))
+  if (category) return category[1]
+  if (key === 'repository') return 'Хранение данных'
+  if (!fallback) return
+  if (/^(app|index|main|program|bootstrap)$/.test(key)) {
+    if (role === 'web' || role === 'mobile') return 'Оболочка приложения'
+    if (role === 'api') return 'Запуск сервера'
+    return 'Запуск процесса'
+  }
+  const domain = name.replace(/(Controller|Service|Repository|ViewModel|Store|Router|Page)$/, '')
+  const title = domain.replace(/([a-z])([A-Z])/g, '$1 $2')
+  const readable = title.replace(/[-_.]+/g, ' ').trim() || 'Логика приложения'
+  return readable[0].toUpperCase() + readable.slice(1)
+}
+
+function inheritedRoles(members, index, declarations, role) {
+  const owners = new Map()
+  for (const { file } of members) {
+    const name = capability(file, role, declarations.get(file), false)
+    if (!name) continue
+    for (const { target } of index.get(file).imports) {
+      if (!target || dirname(target) !== dirname(file)) continue
+      if (!owners.has(target)) owners.set(target, new Set())
+      owners.get(target).add(name)
+    }
+  }
+  return owners
+}
+
 function moduleRoots(files, index) {
   const paths = new Set(files.map((item) => item.file))
   const roots = new Map()
@@ -137,6 +220,8 @@ function moduleRoots(files, index) {
 }
 
 export function assignComponents(files, functions, discovery) {
+  const declarations = Map.groupBy(functions, (fn) => fn.file)
+  const previous = new Map()
   const symbols = new Map(functions.map((fn) => [fn.id, fn]))
   const callers = controllerCalls(functions, symbols)
   const units = Map.groupBy(files, (item) => item.unit)
@@ -149,6 +234,7 @@ export function assignComponents(files, functions, discovery) {
     if (!unit) continue
     const domains = domainGroups(members)
     const roots = moduleRoots(members, discovery.files)
+    const importedBy = inheritedRoles(members, discovery.files, declarations, roles.get(unit))
     const dart = members.filter(({ file }) => file.endsWith('.dart'))
     const prefixes = Map.groupBy(dart, ({ file }) => {
       return dirname(file) + '/' + basename(file).split('_')[0]
@@ -167,9 +253,26 @@ export function assignComponents(files, functions, discovery) {
       if (domain) {
         item.origin = '@part:domain/' + domain
         item.basis = 'domain'
+      } else {
+        previous.set(file, item.origin)
+        const role = roles.get(unit)
+        const generic = /^(ui|shared|common|lib|utils|src)$/.test(basename(dirname(file)))
+        const anchor = entry || (generic ? file : item.origin.slice(6))
+        const local = generic && capability(file, role, declarations.get(file), false)
+        const consumers = generic && importedBy.get(file)
+        const inherited = consumers?.size === 1 && [...consumers][0]
+        const fallback = generic && !entry ? dirname(file) : anchor
+        const name = local || inherited || capability(fallback, role, declarations.get(fallback))
+        const scope = generic ? dirname(dirname(file)) : dirname(anchor)
+        item.origin = '@part:role/' + scope + '/' + name
+        if (local || (!inherited && !entry)) item.basis = 'role'
+        if (inherited && !local) item.basis = 'imports'
       }
       origins.set(file, item.origin)
     }
   }
-  for (const fn of functions) fn.origin = origins.get(fn.file)
+  for (const fn of functions) {
+    fn.previousOrigin = previous.get(fn.file)
+    fn.origin = origins.get(fn.file)
+  }
 }

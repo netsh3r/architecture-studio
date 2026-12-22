@@ -57,6 +57,8 @@ import { ProjectFiles, ProjectPane, useWorkspace } from './Workspace.jsx'
 import { ProjectDebug } from './flow/ProjectDebug.jsx'
 import { Rail, useLive } from './code/Live.jsx'
 import { Explorer, useC4, C4Side } from './C4.jsx'
+import { ReviewScope, ReviewSurface, useAudit, Mark } from './Review.jsx'
+import { Assembly, useAssembly } from './Assembly.jsx'
 import { Lab, useLab, LabSide } from './flow/Lab.jsx'
 import { Timeline, useRun } from './flow/Runner.jsx'
 import { StepRail } from './flow/Stepper.jsx'
@@ -111,7 +113,9 @@ function WorkingSheet({ reader, bus, canLocate, locate, children }) {
   return (
     <Writing.Provider value={marker}>
       <main ref={sheet} className="sheet" inert={!!reader?.expanded}>
-        <BusDock.Provider value={bus}>{children}</BusDock.Provider>
+        <BusDock.Provider value={bus}>
+          <ReviewSurface>{children}</ReviewSurface>
+        </BusDock.Provider>
       </main>
     </Writing.Provider>
   )
@@ -128,7 +132,9 @@ function App() {
   const [side, drawer] = useState(false)
   const [from, start] = useState('')
 
-  const live = useLive(s.model)
+  const raw = useLive(s.model)
+  const audit = useAudit(raw, s)
+  const live = { ...raw, functions: audit.functions }
   const run = useRun(s.model, tab === 'flow', Boolean(projectId))
   const [proof, selectProof] = useState(null)
   const observed = useMemo(
@@ -151,6 +157,13 @@ function App() {
     [live.version, live.functions],
   )
   const view = proposal ? proposal.next : observed.model
+  const buildKey = 'kontur.analyze.' + projectId
+  const initial = sessionStorage.getItem(buildKey) && !proposal ? { play: true } : null
+  const player = useAssembly(view, live, initial)
+  useEffect(() => {
+    sessionStorage.removeItem(buildKey)
+    if (s.error || live.error) player.finish()
+  }, [buildKey, s.error, live.error])
   const people = useMemo(() => {
     if (!view) return []
     return architecturePeople(view).filter(({ entries }) => entries.length)
@@ -217,12 +230,23 @@ function App() {
   }
 
   async function refreshMap() {
+    if (player.job || proposal || s.dirty) return
+    const controller = new AbortController()
+    switchTo('map')
+    pick('')
+    const progress = (step) => player.start({ ...step, controller })
+    progress({ title: 'Проверяю папки проекта' })
     try {
       const base = s.model
-      const result = await request('/refresh', {})
-      const refreshed = base.plans ? { ...result.model, plans: base.plans } : result.model
+      const result = await request('/refresh', {}, controller.signal, progress)
+      if (controller.signal.aborted) return
+      const refreshed = { ...result.model, title: base.title }
+      if (base.plans) refreshed.plans = base.plans
       preview(retainScenarios(refreshed, base.scenarios), base)
+      player.start({ play: true })
     } catch (error) {
+      if (controller.signal.aborted) return
+      player.finish()
       report(error.message)
     }
   }
@@ -242,6 +266,7 @@ function App() {
     }
   }
   const keys = (e) => {
+    if (player.job) return
     if (document.querySelector('dialog[open]')) return
     if (e.key === 'Escape') {
       if (bus.selection?.pinned) return bus.pin(null)
@@ -288,6 +313,9 @@ function App() {
   const inside = map && (proposal ? previewUnit : selectedUnit)
   const resource = isResource(inside) ? inside : null
   const details = tab === 'c4' ? c4.detail : resource
+  const reviewing = !!projectId && !proposal && (map || (tab === 'c4' && c4.level > 1))
+  const reviewUnit = map ? inside : c4.current
+  const scoped = map || c4.level >= 3
   const watching = !!reader.fn && (map || tab === 'c4')
   const docked = watching || !!bus.selection
   const owner = view.nodes.find((node) => node.id === reader.fn?.unit)
@@ -395,7 +423,15 @@ function App() {
     show('link')
   }
   return (
-    <div ref={bus.host} className={docked ? 'app watching' : 'app'}>
+    <ReviewScope
+      host={bus.host}
+      className={docked ? 'app watching' : 'app'}
+      audit={audit}
+      enabled={reviewing}
+      unit={scoped ? reviewUnit?.id : undefined}
+      part={details?.id}
+    >
+      {player.job && <Assembly player={player} />}
       <header>
         <h1 className="srOnly">
           {m.title} · {tabs.find((t) => t[0] === tab)[1]}
@@ -517,6 +553,7 @@ function App() {
               >
                 <Badge kind={n.kind} />
                 <span>{n.name}</span>
+                <Mark id={n.id} inline />
               </button>
             ))}
             <h2 className="section">
@@ -547,6 +584,7 @@ function App() {
                     {name(e.source)} → {name(e.target)}
                     {e.label ? ' · ' + e.label : ''}
                   </span>
+                  <Mark id={e} inline />
                 </button>
               )
             })}
@@ -616,9 +654,12 @@ function App() {
           />
         ) : map ? (
           <Playback
+            assembly={player.job?.play ? player : null}
             active={live.flash}
             composer={
               <Composer
+                rebuild={refreshMap}
+                player={player}
                 m={s.model}
                 evidence={evidence}
                 preview={preview}
@@ -632,7 +673,7 @@ function App() {
             m={layer === view.edges ? view : { ...view, edges: layer }}
             people={people}
             edit={(next) => change({ ...m, nodes: next.nodes })}
-            locked={!!proposal}
+            locked={!!proposal || !!player.job}
             sel={sel}
             pick={proposal ? () => {} : pickContainer}
             wire={wire}
@@ -771,7 +812,7 @@ function App() {
           <X />
         </button>
       )}
-    </div>
+    </ReviewScope>
   )
 }
 createRoot(document.getElementById('root')).render(<App />)

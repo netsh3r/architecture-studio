@@ -99,14 +99,23 @@ async function readText(path, size) {
   }
 }
 
-export async function scan(root, previous) {
+export async function scan(root, previous, progress) {
+  progress?.('Проверяю папки', basename(root))
   const { files, skipped, excluded } = await listFiles(root)
   const version = digest(JSON.stringify([files, skipped, excluded]))
-  if (previous?.version === version) return previous
+  if (previous?.version === version) {
+    progress?.('Изменений нет', 'Использую проверенный индекс')
+    return previous
+  }
   const entries = new Map(),
     errors = []
   const missing = []
-  for (const { file, stamp, size } of files) {
+  let last = 0
+  for (const [i, { file, stamp, size }] of files.entries()) {
+    if (progress && Date.now() - last > 130) {
+      progress('Проверяю файлы · ' + (i + 1) + ' из ' + files.length, file)
+      last = Date.now()
+    }
     const old = previous?.entries.get(file)
     if (old?.stamp === stamp) {
       if (old.failed) missing.push(file)
@@ -141,7 +150,9 @@ export async function scan(root, previous) {
   }
   if (skipped.length) errors.push('Не удалось прочитать · ' + skipped.join(', '))
   if (missing.length) errors.push('Не удалось разобрать · ' + missing.join(', '))
+  progress?.('Сопоставляю импорты и вызовы', 'Файлов в индексе · ' + entries.size)
   const index = buildIndex(root, entries, version, errors)
+  progress?.('Проверяю границы процессов', 'Связей · ' + index.model.edges.length)
   index.facts.excluded = excluded
   return index
 }

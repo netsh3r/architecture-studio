@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { scan } from '../src/server/repository.mjs'
+import { auditProject } from '../src/server/audit.mjs'
 import { projectApi, refresh } from '../src/server/projects.mjs'
 import { rememberRemoval } from '../src/shared/exclusions.mjs'
 import { architectureView, indexedModel } from '../src/diagram/c4.mjs'
@@ -21,8 +22,11 @@ const expectedUnits = [
   ['extension', /^bridge\/extension\//],
   ['terminal', /^terminal\//],
   ['launcher', /\.command$/],
+  // Сервер сверки и редактор используют одну проекцию архитектуры.
+  ['library', /^src\/diagram\/(c4|classes|details)\.mjs$/],
+  ['library', /^src\/shared\/(people|plans)\.mjs$/],
   ['web', /^(src\/(ui|styles|diagram)\/|scenario\/web\.mjs$)/],
-  ['web', /^src\/shared\/(people|plans|reconcile)\.mjs$/],
+  ['web', /^src\/shared\/reconcile\.mjs$/],
   ['order', /^(scenario\/.*\.mjs|src\/server\/pause\.mjs)$/],
   ['api', /^(server\.mjs|src\/server\/.*|src\/shared\/schema\.mjs)$/],
   ['library', /^src\/shared\/(graph|model|scaffold|templates|writing|exclusions)\.mjs$/],
@@ -94,6 +98,50 @@ function checkLevels({ facts, functions, model }) {
       if (fn.typeName) assert.equal(nodes.get(node.ownerType)?.name, fn.typeName)
     }
   }
+}
+
+function checkAudit(index, file) {
+  let text
+  let report = auditProject(index, index.model, text, {})
+  function run(action, key, extra) {
+    report = auditProject(
+      index,
+      index.model,
+      text,
+      { token: report.token, action, key, ...extra },
+      (next) => {
+        text = next
+      },
+    )
+  }
+  const token = report.token
+  run('approve')
+  assert.throws(() => run('approve', null, { token }), /изменилась/)
+  const part = report.rows.find((row) => row.files?.includes(file))
+  run('confirm', part.key)
+  assert.equal(report.rows.find((row) => row.key === part.key).status, 'confirmed')
+  run('move', part.key, { file, title: 'Проверка' })
+  assert.ok(report.rows.some((row) => row.status === 'new' && row.name === 'Проверка'))
+  const call = index.facts.edges.find((edge) => edge.type === 'CALLS' && edge.file === file)
+  const edges = index.facts.edges.filter(
+    (edge) => edge !== call && edge.projection?.label !== 'HTTP',
+  )
+  index = { ...index, facts: { ...index.facts, edges } }
+  run()
+  const conflicts = report.rows.filter((row) => row.status === 'conflict')
+  assert.ok(conflicts.some((row) => row.level === 2 && row.name.includes('HTTP')))
+  assert.ok(conflicts.some((row) => row.level === 3 && row.key === part.key))
+  assert.ok(
+    conflicts.some(
+      (row) => row.level === 4 && row.refs.includes(JSON.stringify([call.source, call.target])),
+    ),
+  )
+  run('allow', part.key)
+  assert.equal(report.rows.find((row) => row.key === part.key).status, 'allowed')
+  run('reset', part.key)
+  run('accept', part.key)
+  assert.equal(report.revision, 2)
+  assert.ok(report.rows.some((row) => row.level === 4 && row.status === 'conflict'))
 }
 
 function checkGroups(facts, groups) {
@@ -170,8 +218,13 @@ test('Эталон Контура · состав, взаимодействия 
   )
   compare(t, 'Связи', relations, expectedRelations, 1)
   checkLevels(index)
+  const clientParts = architectureView(model, functions, 3, owners.get(anchors.web))
+  const labels = clientParts.nodes.filter((node) => node.inside).map((node) => node.name)
+  assert.equal(new Set(labels).size, labels.length)
+  assert.ok(labels.every((name) => !/\.(mjs|jsx|css)$/.test(name)))
   const repository = 'src/server/repository.mjs'
   const projects = 'src/server/projects.mjs'
+  checkAudit(index, projects)
   checkGroups(facts, [
     [repository, 'src/server/discovery.mjs', 'src/server/languages.mjs', 'src/server/evidence.mjs'],
     [projects, 'src/server/watch.mjs', 'src/server/terminal.mjs'],
@@ -209,6 +262,31 @@ async function sample(t, files) {
   }
   return folder
 }
+
+test('Сборка C3 различает роли в одном каталоге и сообщает об использовании индекса', async (t) => {
+  const folder = await sample(t, {
+    'ui/main.js': ["import './storage.js'", "import './auth.js'"],
+    'ui/storage.js': [
+      "import { encode } from './format.js'",
+      'export function put() { return encode() }',
+    ],
+    'ui/format.js': ['export function encode() { return 1 }'],
+    'ui/auth.js': ['export function login() {}'],
+  })
+  const events = []
+  const progress = (title, detail) => events.push({ title, detail })
+  const index = await scan(folder, undefined, progress)
+  assert.ok(events.some((event) => event.detail.startsWith('ui/')))
+  const unit = index.files.find((item) => item.file === 'ui/storage.js').unit
+  const scene = architectureView(index.model, index.functions, 3, unit)
+  const storage = scene.nodes.find((item) => item.name === 'Хранение данных')
+  assert.ok(storage.members.some((item) => item.file === 'ui/format.js'))
+  assert.ok(scene.nodes.some((item) => item.name === 'Управление доступом'))
+  assert.ok(scene.nodes.every((item) => !item.name.endsWith('.js')))
+  const repeated = await scan(folder, index, progress)
+  assert.equal(repeated, index)
+  assert.match(events.at(-1).title, /Изменений нет/)
+})
 
 test('Swift, мост Node.js и скрипты разделены, общая SQLite одна', async (t) => {
   const folder = await sample(t, {
@@ -498,6 +576,7 @@ if (budgetRoot) {
     const dart = 'budget-mobile/lib/data/'
     const controller = host + 'Controllers/AccountsController.cs'
     const service = host + 'Services/AccountService.cs'
+    checkAudit(index, service)
     const repository = data + 'Repositories/AccountRepository.cs'
     const vault = host + 'Controllers/FinancialVaultController.cs'
     const storage = host + 'FinancialVault/VaultService.cs'

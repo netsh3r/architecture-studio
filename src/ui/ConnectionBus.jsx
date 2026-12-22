@@ -4,6 +4,7 @@ import { ArrowDownLeft, ArrowUpRight, ChevronRight, Pin, Waypoints, X } from 'lu
 import { BusTrace, routeViewport } from './BusTrace.jsx'
 import { busPaths } from '../diagram/buses.mjs'
 import { edgeKey } from '../shared/graph.mjs'
+import { Mark, Review } from './Review.jsx'
 import '../styles/buses.css'
 
 const plural = new Intl.PluralRules('ru')
@@ -25,6 +26,7 @@ export function useBusDock(onOpen) {
 }
 
 export function BusLayer({ groups, boxes, nodes, choose, inlineId, moveTo, menu }) {
+  const audit = useContext(Review)
   const { host, selection, select, close, onOpen } = useContext(BusDock)
   const owner = useId()
   const selected = selection?.owner === owner ? selection : null
@@ -73,7 +75,9 @@ export function BusLayer({ groups, boxes, nodes, choose, inlineId, moveTo, menu 
       {paths.map(({ id, x, y, path }) => {
         const { node, links } = groups.buses.get(id)
         const count = links.length + ' ' + forms[plural.select(links.length)]
-        const title = 'Шина · ' + node.name + ' · ' + count
+        const alerts = links.filter((edge) => audit?.mark(edge)?.issues.length).length
+        const caption = alerts ? '⚠ ' + alerts + ' из ' + links.length : count
+        const title = 'Шина · ' + node.name + ' · ' + caption
         function open(event) {
           const bus = event.currentTarget.closest('.connectionBus')
           const trigger = menu?.querySelector('select') ?? bus.querySelector('button')
@@ -89,7 +93,7 @@ export function BusLayer({ groups, boxes, nodes, choose, inlineId, moveTo, menu 
             )}
             <Marker
               className="busBar nodrag nopan"
-              style={{ left: x, top: y }}
+              style={{ left: x, top: y, color: alerts ? 'var(--red)' : undefined }}
               aria-hidden={menu ? true : undefined}
               aria-label={menu ? undefined : title}
               aria-expanded={menu ? undefined : selected?.id === id}
@@ -98,7 +102,7 @@ export function BusLayer({ groups, boxes, nodes, choose, inlineId, moveTo, menu 
               onClick={open}
             >
               <span>
-                {count}
+                {caption}
                 <ChevronRight aria-hidden />
               </span>
             </Marker>
@@ -240,6 +244,7 @@ function BusDetails({ group, nodes, choose, close, layer, drawing, buses, boxes,
                       onClick={() => togglePin(key, edge)}
                     >
                       <Icon aria-hidden />
+                      <Mark id={edge} inline />
                       <span>
                         <strong>{name}</strong>
                         <small>{edge.estimated ? 'Предположение · ' + label : label}</small>

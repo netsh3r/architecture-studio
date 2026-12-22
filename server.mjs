@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { readdirSync, statSync } from 'node:fs'
 import { readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
@@ -9,6 +10,7 @@ import { syntaxTokens } from './src/server/syntax.mjs'
 import { schedule } from './src/server/watch.mjs'
 import { pretty } from './src/shared/scaffold.mjs'
 import { modelOptions, suggest } from './src/server/assistant.mjs'
+import { inspectBatch } from './src/server/inspection.mjs'
 import { demoRequest } from './src/server/demo.mjs'
 import { codeIndex, markLine, openCode } from './src/server/index-code.mjs'
 import { subscribe, editorState, confirmLine, follow } from './src/server/editor-link.mjs'
@@ -25,6 +27,14 @@ const root = fileURLToPath(new URL('.', import.meta.url))
 const file = process.env.STUDIO_MODEL || root + 'architecture.json'
 const port = Number(process.env.PORT || 4317),
   host = '127.0.0.1:' + port
+const builtAt = Date.now()
+function currentBuild() {
+  if (process.env.STUDIO_PROJECTS || process.env.STUDIO_MODEL) return false
+  const modules = readdirSync(root + 'src', { recursive: true })
+  const paths = ['server.mjs', 'package.json', ...modules.map((path) => 'src/' + path)]
+  return paths.every((path) => statSync(root + path).mtimeMs <= builtAt)
+}
+
 const bundle = await build({
   entryPoints: [root + 'src/ui/app.jsx'],
   outdir: root + 'dist',
@@ -64,6 +74,25 @@ function save({ model }, target = file) {
   renameSync(tmp, target)
   return current(target)
 }
+async function streamBuild(res, project, url, body) {
+  res.setHeader('Content-Type', 'application/x-ndjson')
+  res.setHeader('Cache-Control', 'no-store')
+  function emit(message) {
+    if (!res.destroyed) res.write(JSON.stringify(message) + '\n')
+  }
+  const progress = (title, detail) => emit({ title, detail })
+  try {
+    const result =
+      url === '/projects'
+        ? await openProject(body.folder, progress)
+        : await projectApi(project, url, body, progress)
+    emit({ result })
+  } catch (error) {
+    emit({ error: error.message })
+  }
+  res.end()
+}
+
 let busy = false
 createServer(async (req, res) => {
   res.setHeader(
@@ -76,6 +105,9 @@ createServer(async (req, res) => {
       .end(JSON.stringify(obj))
   try {
     if (req.headers.host !== host) return send({ error: 'Адрес недоступен' }, 403)
+    if (req.method === 'GET' && req.url === '/build-status') {
+      return res.end(currentBuild() ? 'current' : 'outdated')
+    }
     if (assets.has(req.url)) {
       const [type, body] = assets.get(req.url)
       return res
@@ -110,6 +142,9 @@ createServer(async (req, res) => {
       if (raw.length > 1500000) throw Error('Слишком большая модель')
     }
     const body = JSON.parse(raw)
+    if (body.progress && (req.url === '/projects' || (project && req.url === '/refresh'))) {
+      return await streamBuild(res, project, req.url, body)
+    }
     if (req.url === '/syntax') return send(await syntaxTokens(body))
     if (editor && req.url === '/project-editor') return await projectEditor(body, res, send)
     if (req.url === '/projects')
@@ -129,7 +164,13 @@ createServer(async (req, res) => {
       const text = readFileSync(root + file, 'utf8')
       return send(schemaCatalog([{ file, text }], [{ file, unit: 'db' }]))
     }
-    if (project && !['/save', '/suggest'].includes(req.url))
+    if (project && req.url === '/inspection') {
+      const last = project.inspection
+      const savedVersion = current(project.file).version
+      const valid = last?.version === project.index.version && last.savedVersion === savedVersion
+      return send(valid ? last : null)
+    }
+    if (project && !['/save', '/suggest', '/inspect'].includes(req.url))
       return send(await projectApi(project, req.url, body))
     if (editor) {
       if (body.subscribe) return subscribe(body, res)
@@ -153,12 +194,37 @@ createServer(async (req, res) => {
       if (project && body.generated === true) schedule(project, 'Применение схемы')
       return send(result)
     }
-    if (req.url !== '/suggest' || busy)
+    const inspecting = project && req.url === '/inspect'
+    if ((!inspecting && req.url !== '/suggest') || busy)
       return send({ error: 'Запрос недоступен или Codex уже занят' }, 409)
     const job = new AbortController()
     res.once('close', () => job.abort())
     busy = true
     try {
+      if (inspecting) {
+        if (typeof body.run !== 'string' || !/^[a-f0-9-]{36}$/.test(body.run)) {
+          throw Error('Откройте разбор заново.')
+        }
+        const index = await refresh(project, true)
+        const saved = current(project.file)
+        const readings = await inspectBatch(index, saved.model, body, job.signal)
+        const changed = (await refresh(project, true)).version !== index.version
+        if (changed || current(project.file).version !== saved.version) {
+          throw Error('Проект изменился во время разбора. Обновите источники.')
+        }
+        job.signal.throwIfAborted()
+        const last = project.inspection
+        const sameRun = last?.run === body.run && last.savedVersion === saved.version
+        const continuing = sameRun && last.version === index.version
+        const previous = continuing ? last.readings : []
+        project.inspection = {
+          run: body.run,
+          savedVersion: saved.version,
+          version: index.version,
+          readings: [...previous, ...readings],
+        }
+        return send({ readings })
+      }
       let analysis
       if (body.analysis) {
         if (!project || body.container || body.detail) throw Error('Откройте схему проекта на C2.')

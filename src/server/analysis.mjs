@@ -30,7 +30,10 @@ function excerpt(entry, kind, include, limit = kind === 'document' ? 3200 : 1100
   let room = limit
   for (const [i, raw] of entry.text.split('\n').entries()) {
     const text = raw.trim()
-    if (!text || sensitive.test(text) || !include(text, i + 1)) continue
+    // В C# cancellationToken в конце вызова управляет отменой операции.
+    const isCall = entry.file.endsWith('.cs') && /^[\w\s.=]*\([\w\s.,]*\);$/.test(text)
+    const checked = isCall ? text.replace(/\bcancellationToken\);$/, '') : text
+    if (!text || sensitive.test(checked) || !include(text, i + 1)) continue
     const part = text.slice(0, Math.min(360, room))
     lines.push([i + 1, part])
     room -= part.length
@@ -155,6 +158,39 @@ export function analysisDocument(index, file) {
   return excerpt(entry, 'document', () => true)
 }
 
+function boundarySamples(index, samples, evidence) {
+  const files = new Map()
+  for (const sample of samples) {
+    const previous = files.get(sample.file)
+    if (!previous) {
+      files.set(sample.file, sample)
+      continue
+    }
+    // SQL попадает и в каталог таблиц, и в код. У файла должен быть один переключатель.
+    const kind = sample.kind === 'database' ? sample.kind : previous.kind
+    const ordered = previous.kind === 'database' ? [sample, previous] : [previous, sample]
+    const lines = new Map(ordered.flatMap((part) => part.lines))
+    files.set(sample.file, {
+      ...previous,
+      kind,
+      unit: previous.unit || sample.unit,
+      lines: [...lines].sort(([a], [b]) => a - b),
+    })
+  }
+  for (const { file, line } of evidence.values()) {
+    const entry = index.entries.get(file)
+    if (!entry || testSource.test(file) || documentation.test(file)) continue
+    const existing = files.get(file)
+    if (existing?.lines.some(([number]) => number === line)) continue
+    const kind = infrastructure.test(file) ? 'config' : 'code'
+    const extra = excerpt(entry, kind, (_, number) => Math.abs(number - line) <= 2)
+    if (!extra.lines.some(([number]) => number === line)) continue
+    const lines = new Map([...(existing?.lines || []), ...extra.lines])
+    files.set(file, { ...(existing || extra), lines: [...lines].sort(([a], [b]) => a - b) })
+  }
+  return [...files.values()]
+}
+
 export function projectAnalysis(index, focus = '') {
   if (typeof focus !== 'string' || focus.length > 4000) {
     throw Error('Опишите процесс не более чем в 4000 символах.')
@@ -190,6 +226,10 @@ export function projectAnalysis(index, focus = '') {
   const functions = workingFunctions(index)
   const http = collectHttpFailures(index, functions, topic)
   const code = includeFailureSources(index, codeSamples(index, topic, functions), http)
+  const samples = (topic
+    ? [...code, ...documents, ...configs, ...database]
+    : [...documents, ...configs, ...database, ...code]
+  ).filter((sample) => sample.lines.length)
   return {
     version: index.version,
     focus: topic,
@@ -201,10 +241,7 @@ export function projectAnalysis(index, focus = '') {
     errors: index.errors.length,
     links: edges.map((edge) => ({ ...edge, location: evidence.get(edgeKey(edge)) })),
     httpFailures: visibleHttpFailures(http, code, index),
-    samples: (topic
-      ? [...code, ...documents, ...configs, ...database]
-      : [...documents, ...configs, ...database, ...code]
-    ).filter((sample) => sample.lines.length),
+    samples: boundarySamples(index, samples, evidence),
   }
 }
 

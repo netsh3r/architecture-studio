@@ -1,0 +1,126 @@
+dialog.liveReview {
+  width: min(1380px, 96vw);
+}
+.liveReview .dialogBody {
+  height: 89dvh;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto auto minmax(0, 1fr);
+}
+.inspectionProgress {
+  min-height: 36px;
+  gap: 12px;
+}
+.inspectionProgress progress {
+  flex: 1;
+  min-width: 0;
+  height: 6px;
+  accent-color: var(--accent);
+}
+.inspectionLevels {
+  display: flex;
+  background: var(--hover);
+  padding: 3px;
+  border-radius: 10px;
+}
+.inspectionLevels button {
+  flex: 1;
+}
+.inspectionLevels [aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+.inspectionChoice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.inspectionChoice select {
+  width: min(440px, 60%);
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.inspectionChoice small {
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .inspectionMap :is(.block, .react-flow__edge-path) {
+    animation: buildArrival 220ms ease-out;
+  }
+}
+.inspectionSplit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(300px, 27vw, 370px);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 18px;
+}
+.inspectionMap {
+  position: relative;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(var(--dot) 0.8px, transparent 1px) 0 0/20px 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.inspectionMap .graph {
+  bottom: 58px;
+}
+.inspectionMap .graph > .zoom {
+  bottom: -50px;
+}
+.inspectionMap [data-id^='code-'] .block {
+  padding: 8px 12px;
+}
+.inspectionMap [data-id^='code-'] .badge {
+  display: none;
+}
+.inspectionMap [data-id^='code-'] .block small {
+  display: block;
+  font-size: 13px;
+}
+.inspectionMap [data-id^='code-'] .block strong {
+  font-size: 16px;
+  text-wrap: balance;
+}
+.liveReview button {
+  min-height: 38px;
+}
+.inspectionLog {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-gutter: stable;
+}
+.inspectionLog [role='status'] {
+  color: var(--accent);
+  margin-bottom: 8px;
+}
+.inspectionLog article {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.inspectionLog [data-active='true'] {
+  background: var(--hover);
+}
+.inspectionLog p {
+  margin: 5px 0 10px;
+}
+@media (max-width: 860px) {
+  .inspectionSplit {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+  }
+}
+@media (max-width: 520px) {
+  .liveReview .dialogBody {
+    padding: 12px;
+    gap: 8px;
+  }
+  .inspectionProgress {
+    font-size: 13px;
+    gap: 4px;
+  }
+  .inspectionLevels span {
+    display: none;
+  }
+}
