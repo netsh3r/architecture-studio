@@ -1,170 +1,298 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { Pause, Play, SkipBack, SkipForward } from 'lucide-react'
-import { edgeKey, operationEvidence } from '../shared/graph.mjs'
-import { architectureView } from '../diagram/c4.mjs'
+import { codeFrame, reviewPlan, walkFrame } from '../diagram/walk.mjs'
+import { edgeKey } from '../shared/graph.mjs'
+import { Canvas, Tool } from './Canvas.jsx'
+import { Review } from './Review.jsx'
+import { SheetDialog } from './SheetDialog.jsx'
+import { useSourceFile } from './Workspace.jsx'
+import { TrialButton } from './flow/Trial.jsx'
 import '../styles/assembly.css'
 
-export function sequence(model, functions, readings = []) {
-  const nodes = new Map(model.nodes.map((node) => [node.id, node]))
-  const groups = Map.groupBy(functions, (fn) => fn.unit)
-  const owners = new Map(functions.map((fn) => [fn.file, fn.unit]))
-  const explanations = Map.groupBy(readings, (reading) => owners.get(reading.file))
-  const proof = operationEvidence(functions)
-  const clients = model.nodes.filter((node) => ['client', 'mobile', 'native'].includes(node.kind))
-  const queue = clients.map((node) => node.id)
-  const visited = new Set()
-  const pending = new Set(model.edges)
-  const steps = []
-  while (visited.size < nodes.size) {
-    const id = queue.shift() || model.nodes.find((node) => !visited.has(node.id)).id
-    if (visited.has(id) || !nodes.has(id)) continue
-    visited.add(id)
-    const symbols = groups.get(id) || []
-    const main = symbols.find((fn) => /(^|\/)(main|program|app|server|index)\./i.test(fn.file))
-    const entry = main || symbols.find((fn) => fn.operations?.length) || symbols[0]
-    const scene = architectureView(model, functions, 3, id)
-    const roles = scene.nodes.filter((node) => node.inside)
-    const labels = roles.slice(0, 3).map((part) => part.name)
-    const parts = labels.join(' · ') + (roles.length > 3 ? ' и ещё ' + (roles.length - 3) : '')
-    const names = symbols.filter((fn) => fn.file === entry?.file && !fn.module).slice(0, 3)
-    const declarations = names.map((fn) => fn.name).join(', ')
-    const detail = declarations ? 'Определяет ' + declarations : nodes.get(id).description
-    steps.push({ id, title: nodes.get(id).name, file: entry?.file, detail, parts })
-    for (const reading of explanations.get(id) || []) {
-      steps.push({ ...reading, id, title: 'Пояснение Codex · строка ' + reading.line })
-    }
-    for (const edge of pending) {
-      if (edge.source === id) queue.push(edge.target)
-      if (!visited.has(edge.source) || !visited.has(edge.target)) continue
-      pending.delete(edge)
-      const key = edgeKey(edge)
-      const location = proof.get(key)
-      const title = nodes.get(edge.source).name + ' → ' + nodes.get(edge.target).name
-      const detail = location
-        ? edge.label + ' · строка ' + location.line
-        : edge.label + ' · связь из модели'
-      steps.push({ id: key, title, detail, file: location?.file })
-    }
-  }
-  for (const reading of readings.filter((item) => !nodes.has(owners.get(item.file)))) {
-    steps.push({ ...reading, title: 'Пояснение Codex · строка ' + reading.line })
-  }
-  steps.push({
-    title: 'Схема собрана',
-    detail: 'Блоков ' + nodes.size + ' · связей ' + model.edges.length,
-  })
-  return steps
-}
+const levels = ['Контейнеры', 'Компоненты', 'Код']
 
 export function useAssembly(model, live, initial) {
   const [job, start] = useState(initial)
-  const [index, seek] = useState(0)
-  const [paused, pause] = useState(false)
-  const [speed, setSpeed] = useState(Number(localStorage.buildSpeed) || 1)
-  const steps = useMemo(() => {
-    if (!job?.play || !model || !live.version) return []
-    return sequence(model, live.functions, job.readings)
-  }, [job, model, live.functions, live.version])
-  const last = index >= steps.length - 1
+  const [setup, configure] = useState(false)
   function finish() {
     start(null)
-    seek(0)
-    pause(false)
   }
-  useEffect(() => {
-    if (!job?.play || steps.length) return
-    const timer = setTimeout(finish, 30000)
-    return () => clearTimeout(timer)
-  }, [job, steps.length])
-  useEffect(() => {
-    if (!steps.length || paused) return
-    const duration = steps[index]?.detail?.length > 65 ? 3200 : 1250
-    const timer = setTimeout(() => {
-      if (last) finish()
-      else seek(index + 1)
-    }, duration / speed)
-    return () => clearTimeout(timer)
-  }, [index, last, steps, paused, speed])
-  function move(delta) {
-    pause(true)
-    seek(Math.max(0, Math.min(steps.length - 1, index + delta)))
-  }
-  function tempo(value) {
-    setSpeed(Number(value))
-    localStorage.buildSpeed = value
-  }
-  const visible = new Set(steps.slice(0, index + 1).map((step) => step.id))
-  return { job, start, steps, index, visible, paused, pause, last, speed, move, tempo, finish }
+  return { job, start, finish, setup, configure, model, live }
 }
 
 export function Assembly({ player }) {
-  const { job, steps, index, paused, pause, move, speed, tempo, last } = player
-  const ref = useRef()
-  const step = steps[index] || job
-  useLayoutEffect(() => {
-    const dialog = ref.current
-    dialog.showModal()
-    function align() {
-      const box = document.querySelector('.sheet')?.getBoundingClientRect()
-      if (!box) return
-      dialog.style.width = Math.min(780, box.width - 16) + 'px'
-      dialog.style.left = box.left + (box.width - dialog.offsetWidth) / 2 + 'px'
-      dialog.style.top = box.top + 8 + 'px'
-    }
-    align()
-    window.addEventListener('resize', align)
-    return () => {
-      window.removeEventListener('resize', align)
-      dialog.close()
-    }
-  }, [])
-  function stop(event) {
-    event.preventDefault()
+  const { job, live, finish } = player
+  const current = !job.version || job.version === live?.version
+  if (job.play && live?.version && current) {
+    return <Walk player={player} />
+  }
+  function stop() {
     job.controller?.abort()
-    player.finish()
+    finish()
   }
   return (
-    <dialog className="assembly" ref={ref} aria-label="Сборка архитектуры" onCancel={stop}>
-      <div role="status">
-        <strong>{step.title || 'Собираю архитектуру'}</strong>
-        {step.parts && <small>Компоненты C3 · {step.parts}</small>}
-        {step.file && <small>{step.file}</small>}
-        <span>{step.detail}</span>
+    <SheetDialog title="Анализ архитектуры" className="analysisTour" close={stop}>
+      <div className="inspectionSplit">
+        <div className="inspectionMap">
+          <p>Собираю данные для схемы</p>
+        </div>
+        <section className="inspectionLog" role="status">
+          <h2>{job.title || 'Сверяю версию исходников'}</h2>
+          <p>{job.detail}</p>
+          {job.files && (
+            <>
+              <p>
+                Codex готовит одно предложение по выбранным фрагментам. Схема появится после ответа.
+              </p>
+              {job.files.map((file) => (
+                <p key={file}>{file}</p>
+              ))}
+            </>
+          )}
+          {!current && (
+            <p>Жду обновления индекса. Если код снова изменился, запустите анализ заново.</p>
+          )}
+          <button onClick={stop}>Остановить</button>
+        </section>
       </div>
-      <div className="row">
-        {steps.length > 0 && (
-          <>
-            <small>
-              {index + 1} / {steps.length}
-            </small>
-            <button disabled={!index} aria-label="Предыдущий шаг" onClick={() => move(-1)}>
-              <SkipBack />
-            </button>
+    </SheetDialog>
+  )
+}
+
+export function Speed({ speed, setSpeed }) {
+  function tempo(event) {
+    localStorage.buildSpeed = event.target.value
+    setSpeed(Number(event.target.value))
+  }
+  return (
+    <select aria-label="Скорость сборки" value={speed} onChange={tempo}>
+      {[0.5, 1, 1.5, 2, 4].map((rate) => (
+        <option key={rate} value={rate}>
+          {rate}×
+        </option>
+      ))}
+    </select>
+  )
+}
+
+function Walk({ player }) {
+  const { job, live, finish } = player
+  const model = job.model || player.model
+  const plan = useMemo(() => reviewPlan(model, live.functions), [model, live.functions])
+  const [position, seek] = useState(0)
+  const [picked, select] = useState(null)
+  const [drill, openMethod] = useState(null)
+  const log = React.useRef()
+  React.useLayoutEffect(() => {
+    log.current.scrollTop = 0
+  }, [position, picked])
+  const [paused, pause] = useState(false)
+  const [speed, setSpeed] = useState(Number(localStorage.buildSpeed) || 1)
+  const index = Math.floor(position / 3)
+  const step = plan[index]
+  const level = 'C' + (2 + (position % 3))
+  const frame = useMemo(() => {
+    if (level === 'C4' && drill && paused) {
+      const location = { file: drill.file, line: drill.line }
+      return { ...codeFrame(model, live.functions, { fn: drill, ref: location }), fn: drill }
+    }
+    return walkFrame(model, live, plan, index, level)
+  }, [model, live.functions, plan, index, level, drill, paused])
+  const shown = paused && picked?.position === position ? picked : frame
+  const method = shown?.module ? null : shown?.fn || step?.fn
+  const ref = shown?.ref || step?.ref
+  const source = useSourceFile(ref?.file, live.version)
+  const excerpt = source.split('\n')[ref?.line - 1]
+  const review = React.useContext(Review)
+  const badge = step && review?.mark(step.edge || step.unit)
+  const status = badge?.own || badge?.current
+  const reading = job.readings?.find((item) => item.file === ref?.file)
+  const atEnd = !step?.fn || level === 'C4'
+  const next = atEnd ? (index + 1) * 3 : position + 1
+  useEffect(() => {
+    if (paused || !step) return
+    const timer = setTimeout(() => seek(next), 3400 / speed)
+    return () => clearTimeout(timer)
+  }, [step, paused, next, speed])
+  function move(value) {
+    pause(true)
+    select(null)
+    openMethod(null)
+    seek(Math.max(0, Math.min(value, plan.length * 3)))
+  }
+  function back() {
+    const previous = plan[index - 1]
+    const skip = position % 3 === 0 && !previous?.fn
+    move(position - (skip ? 3 : 1))
+  }
+  function chooseFiles() {
+    finish()
+    player.configure(true)
+  }
+
+  function openCode(members, file) {
+    const matches = file ? members.filter((fn) => fn.file === file) : members
+    const caller = matches.find((fn) => !fn.module && fn.operations?.some((op) => op.next))
+    const method = caller || matches.find((fn) => !fn.module) || matches[0]
+    if (!method) return
+    move(next)
+    openMethod(method)
+  }
+
+  function inspect(id) {
+    pause(true)
+    if (level === 'C2') {
+      const link = plan.findIndex((item) => item.edge && edgeKey(item.edge) === id)
+      const unit = plan.findIndex((item) => item.unit === id || item.fn?.unit === id)
+      const peer = plan.findIndex((item) => item.peer === id)
+      const match = [link, unit, peer].find((offset) => offset >= 0)
+      if (match >= 0) move(match * 3)
+      return
+    }
+    if (level === 'C3') {
+      const part = frame.graph.nodes.find((node) => node.id === id)
+      if (part?.members?.some((fn) => fn.id === step.fn.id)) {
+        move(next)
+      } else if (part?.members) {
+        openCode(part.members)
+      }
+      return
+    }
+    const link = frame.links.get(id)
+    const fn = live.functions.find((item) => item.id === id)
+    if (fn) {
+      select({
+        selected: id,
+        position,
+        fn,
+        title: fn.name,
+        detail: fn.endpoint || fn.name + '(' + (fn.params || '') + ')',
+        ref: { file: fn.file, line: fn.line },
+      })
+    } else select(link ? { ...link, selected: id, position } : null)
+  }
+  const audit = level === 'C2' && review ? { ...review, inspect } : null
+
+  const mode = job.readings ? 'Предложение Codex' : 'Локальный анализ'
+  return (
+    <SheetDialog title={mode + ' · ' + model.title} className="analysisTour" close={finish}>
+      <div className="inspectionSplit">
+        <div className="tourStage">
+          <div className="inspectionLevels" role="group" aria-label="Уровень архитектуры">
+            {levels.map((name, offset) => (
+              <button
+                key={name}
+                aria-pressed={position % 3 === offset}
+                disabled={offset > 0 && !step?.fn}
+                onClick={() => move(index * 3 + offset)}
+              >
+                C{offset + 2} <span>{name}</span>
+              </button>
+            ))}
+          </div>
+          <div className="inspectionMap">
+            <Review.Provider value={audit}>
+              {frame?.graph.nodes.length ? (
+                <Canvas
+                  m={frame.graph}
+                  epoch={position}
+                  locked
+                  plainLinks
+                  sel={shown.selected}
+                  pick={inspect}
+                />
+              ) : (
+                <p>Нет доступных блоков этого уровня</p>
+              )}
+            </Review.Provider>
+          </div>
+        </div>
+        <section ref={log} className="inspectionLog tourLog" aria-label="Ход анализа">
+          <div className="tourControls">
+            <strong>
+              {Math.min(index + 1, plan.length)} / {plan.length}
+            </strong>
+            <Tool icon={SkipBack} label="Предыдущий шаг" disabled={!position} onClick={back} />
             <button
-              className="primary"
+              disabled={!step}
               aria-label={paused ? 'Продолжить' : 'Пауза'}
               onClick={() => pause(!paused)}
             >
               {paused ? <Play /> : <Pause />}
             </button>
-            <button disabled={last} aria-label="Следующий шаг" onClick={() => move(1)}>
-              <SkipForward />
+            <Tool
+              icon={SkipForward}
+              label="Следующий шаг"
+              disabled={!step}
+              onClick={() => move(next)}
+            />
+            <Speed speed={speed} setSpeed={setSpeed} />
+          </div>
+          {!job.readings && (
+            <button className="primary" onClick={chooseFiles}>
+              Выбрать файлы для Codex
             </button>
-            <select
-              aria-label="Скорость сборки"
-              value={speed}
-              onChange={(event) => tempo(event.target.value)}
-            >
-              {[0.5, 1, 1.5, 2, 4].map((rate) => (
-                <option key={rate} value={rate}>
-                  {rate}×
-                </option>
+          )}
+          <div role="status">
+            <h2>
+              {level} · {shown?.title || step?.title}
+            </h2>
+            <p>{shown?.detail || 'Компонент скрыт или не определён.'}</p>
+            {job.reused && (
+              <small>Файлы не изменились. Показываю связи из проверенного индекса.</small>
+            )}
+            {live.errors.map((error) => (
+              <p className="danger" key={error}>
+                {error}
+              </p>
+            ))}
+            {level === 'C2' && status && (
+              <small>{status.status === 'conflict' ? 'Расхождение с планом' : status.reason}</small>
+            )}
+            {reading && <p>Codex · {reading.detail}</p>}
+          </div>
+          {ref && (
+            <>
+              <strong>
+                {ref.file} · {ref.line}
+              </strong>
+              <pre>{excerpt?.trim() || 'Строка недоступна'}</pre>
+            </>
+          )}
+          {shown?.registration && (
+            <p>
+              Реализация {shown.registration.name} зарегистрирована в {shown.registration.file} ·{' '}
+              {shown.registration.line}
+            </p>
+          )}
+          {frame?.files && (
+            <details onToggle={(event) => event.currentTarget.open && pause(true)}>
+              <summary>Файлы компонента · {frame.files.length}</summary>
+              {frame.files.map((file) => (
+                <button key={file} onClick={() => openCode(frame.members, file)}>
+                  {file}
+                </button>
               ))}
-            </select>
-          </>
-        )}
-        <button onClick={stop}>{job.play ? 'К итогу' : 'Остановить'}</button>
+            </details>
+          )}
+          {method && !method.module && (
+            <TrialButton model={model} live={live} initial={method.id} onOpen={() => pause(true)} />
+          )}
+          {step && <button onClick={() => move(plan.length * 3)}>К итогу</button>}
+          {job.preview && <button onClick={job.preview}>К предпросмотру изменений</button>}
+          <h3>Маршрут по индексу · файлов {live.files.length}</h3>
+          {plan.map((item, i) => (
+            <button
+              key={i}
+              aria-current={index === i ? 'step' : 'false'}
+              onClick={() => move(i * 3)}
+            >
+              {item.title}
+              {item.edge?.label && ' · ' + item.edge.label}
+            </button>
+          ))}
+        </section>
       </div>
-    </dialog>
+    </SheetDialog>
   )
 }

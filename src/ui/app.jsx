@@ -231,6 +231,7 @@ function App() {
 
   async function refreshMap() {
     if (player.job || proposal || s.dirty) return
+    bus.select(null)
     const controller = new AbortController()
     switchTo('map')
     pick('')
@@ -242,8 +243,16 @@ function App() {
       if (controller.signal.aborted) return
       const refreshed = { ...result.model, title: base.title }
       if (base.plans) refreshed.plans = base.plans
-      preview(retainScenarios(refreshed, base.scenarios), base)
-      player.start({ play: true })
+      player.start({
+        play: true,
+        version: result.version,
+        reused: result.reused,
+        model: refreshed,
+        preview() {
+          player.finish()
+          preview(retainScenarios(refreshed, base.scenarios), base)
+        },
+      })
     } catch (error) {
       if (controller.signal.aborted) return
       player.finish()
@@ -654,7 +663,6 @@ function App() {
           />
         ) : map ? (
           <Playback
-            assembly={player.job?.play ? player : null}
             active={live.flash}
             composer={
               <Composer

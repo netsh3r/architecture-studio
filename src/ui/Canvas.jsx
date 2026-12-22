@@ -274,7 +274,6 @@ function blockClass(node, active, problem) {
 export function Canvas({
   m: model,
   plainLinks,
-  assembly,
   sel,
   pick,
   edit,
@@ -290,12 +289,6 @@ export function Canvas({
   children,
 }) {
   const graph = React.useRef(null)
-  const current = assembly?.steps[assembly.index]?.id
-  const revealed = assembly?.visible
-  function phase(id) {
-    if (revealed && !revealed.has(id)) return 'pendingBuild'
-    return current === id ? 'buildingNow' : ''
-  }
   const [busMenu, mountMenu] = useState(null)
   const pinned = !!React.useContext(BusDock)?.selection?.pinned
   const [flow, init] = useState(null),
@@ -350,13 +343,13 @@ export function Canvas({
       style: {
         '--arrival': active?.streams?.find((stream) => stream.frame.node.id === n.id)?.color,
       },
-      className: blockClass(n, active, problem) + ' ' + phase(n.id),
+      className: blockClass(n, active, problem),
       ariaLabel: n.name + ', ' + (kinds[n.kind] || 'Компонент'),
     }))
     if (!m.boundary) return [...blocks, ...peopleBlocks]
     const parts = blocks.filter((block) => !block.data.n.context || block.id === '@empty')
     return [boundaryNode(m.boundary, parts), ...blocks]
-  }, [m, tall, sel, active, locked, problem, destination, peopleBlocks, revealed, current])
+  }, [m, tall, sel, active, locked, problem, destination, peopleBlocks])
   const [nodes, setNodes] = useState(data)
   React.useLayoutEffect(() => setNodes(data), [data])
   const connections = useMemo(() => {
@@ -411,7 +404,7 @@ export function Canvas({
           e === chosen ||
           active?.lines?.includes(edgeKey(e)) ||
           (active?.fn && (active.fn === e.fn || e.callers?.includes(active.fn)))
-        const bundled = !revealed && !e.entry && (buses.has(e.source) || buses.has(e.target))
+        const bundled = !e.entry && (buses.has(e.source) || buses.has(e.target))
         const reveal = hot || selected
         const direction = directionOf(e, focus)
         if (bundled && (focus || !reveal)) return null
@@ -446,11 +439,7 @@ export function Canvas({
           domAttributes: e.entry
             ? { 'aria-haspopup': 'dialog', 'aria-describedby': undefined }
             : undefined,
-          className: [
-            phase(e.entry ? e.target : edgeKey(e)),
-            e.entry && 'entryLink',
-            focus && !direction ? 'fadedLink' : idleClass,
-          ]
+          className: [e.entry && 'entryLink', focus && !direction ? 'fadedLink' : idleClass]
             .filter(Boolean)
             .join(' '),
           ariaLabel: e.ariaLabel || e.source + ' → ' + e.target + ' ' + e.label,
@@ -474,7 +463,7 @@ export function Canvas({
         }
       })
       .filter(Boolean)
-  }, [m, neighborhood, sel, active, tall, buses, bounds, focus, revealed, current])
+  }, [m, neighborhood, sel, active, tall, buses, bounds, focus])
   const follow = active?.follow && (active.writing || tall || m.nodes.length > 10)
   const focusIds = active?.writing ? writingNeighborhood(m, active.writing, tall) : active?.ids
   const focusKey = follow ? JSON.stringify([...new Set(focusIds)]) : ''
@@ -606,7 +595,7 @@ export function Canvas({
       >
         <ViewportPortal>
           <DirectionPaths focus={focus} buses={buses} boxes={bounds} />
-          {!assembly && !plainLinks && (
+          {!plainLinks && (
             <BusLayer
               menu={busMenu}
               groups={connections}

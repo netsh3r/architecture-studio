@@ -1,7 +1,6 @@
 import * as catalog from 'linguist-languages'
-import { Language, Parser } from 'kontur-parser'
 import { basename, extname } from 'node:path'
-import { studioPath } from './paths.mjs'
+import { parseTree } from './grammar.mjs'
 function indexBy(property) {
   const index = new Map()
   for (const language of Object.values(catalog)) {
@@ -87,25 +86,10 @@ const supported = new Set([
   'scala',
   'zig',
 ])
-const grammarCache = new Map()
-const grammarFiles = {
-  bash: './node_modules/tree-sitter-bash/tree-sitter-bash.wasm',
-  c_sharp: './node_modules/tree-sitter-c-sharp/tree-sitter-c_sharp.wasm',
-}
 const declaration =
   /^(function_(declaration|definition|item|signature_item)|method(_declaration|_definition)?|singleton_method|local_function_statement|constructor_declaration|generator_function_declaration|lambda_function_declaration)$/
 const call =
   /^(call|command|call_expression|function_call|method_invocation|invocation_expression|member_call_expression|function_call_expression|method_call_expression)$/
-await Parser.init()
-async function loadGrammar(name) {
-  if (!grammarCache.has(name)) {
-    const file =
-      grammarFiles[name] ?? './node_modules/tree-sitter-wasms/out/tree-sitter-' + name + '.wasm'
-    const path = studioPath(file)
-    grammarCache.set(name, Language.load(path))
-  }
-  return grammarCache.get(name)
-}
 
 function dartMethod(body) {
   const header = body.type === 'declaration' ? body : body.previousNamedSibling
@@ -395,11 +379,9 @@ export async function readSymbols(file, language, text, imports = []) {
   const top = { refs: new Set() }
   const zshScript = language === 'Shell' && /^#!.*\bzsh\b/.test(text)
   if (supported.has(grammar) && !zshScript) {
-    const parser = new Parser()
     let tree
     try {
-      parser.setLanguage(await loadGrammar(grammar))
-      tree = parser.parse(code)
+      tree = await parseTree(grammar, code)
       types = collectSymbols(tree.rootNode, top, symbols, imports)
     } catch (error) {
       if (language !== 'Ruby') throw error
@@ -407,7 +389,6 @@ export async function readSymbols(file, language, text, imports = []) {
       rubyMethods(lines, symbols)
     } finally {
       tree?.delete()
-      parser.delete()
     }
   }
   if (!symbols.length || top.sites?.length)

@@ -219,6 +219,14 @@ span.busBar {
   display: flex;
   border-top: 1px solid var(--line);
 }
+@media (max-width: 960px) {
+  .app.watching:has(.busDetails) {
+    grid-template-rows: 50px minmax(0, 1fr) clamp(150px, 30dvh, 300px);
+  }
+  .app:has(.busDetails) .composer:not(:focus-within) textarea {
+    height: 25px;
+  }
+}
 .busRow {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) 18px;
@@ -232,6 +240,10 @@ span.busBar {
   text-align: left;
   overflow-wrap: anywhere;
 }
+.busRow:has(> .reviewMark) {
+  grid-template-columns: 18px auto minmax(0, 1fr) 18px;
+  gap: 8px;
+}
 .busOpen {
   flex: 0 0 44px;
   border-radius: 0;
@@ -244,14 +256,14 @@ span.busBar {
 .busRow svg:first-child {
   color: var(--accent);
 }
-.busRow svg:last-child {
+.busRow > svg:last-child {
   opacity: 0;
   color: var(--accent);
 }
-.busRow:is(:hover, :focus-visible, [aria-pressed='true']) svg:last-child {
+.busRow:is(:hover, :focus-visible, [aria-pressed='true']) > svg:last-child {
   opacity: 1;
 }
-.busRow[aria-pressed='true'] svg:last-child {
+.busRow[aria-pressed='true'] > svg:last-child {
   fill: currentColor;
 }
 .busDetails .busRow[data-preview] {

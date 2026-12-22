@@ -11,6 +11,7 @@ export function SheetDialog({ title, heading, className, close, children }) {
   }, [])
   function dismiss(event) {
     event.preventDefault()
+    event.stopPropagation()
     ref.current.close()
     close()
   }

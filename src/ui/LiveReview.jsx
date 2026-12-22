@@ -1,12 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { inspectionGraph } from '../diagram/inspection.mjs'
 import { Canvas } from './Canvas.jsx'
+import { Speed } from './Assembly.jsx'
 import { Review } from './Review.jsx'
 import { SheetDialog } from './SheetDialog.jsx'
 import { request } from './store.jsx'
 import '../styles/inspection.css'
 
 const levels = { C2: 'Контейнеры', C3: 'Компоненты', C4: 'Код' }
+const explanations = {
+  C2: 'Операции из файлов связывают приложения и хранилища. На схеме только разобранная часть проекта.',
+  C3: 'Codex предлагает роли файлов. Если соседний файл ещё не разобран, виден его контейнер.',
+  C4: 'Вызовы взяты из индекса. Нажмите на стрелку, чтобы найти строку вызова в журнале.',
+}
 
 export function LiveReview({
   SourceLine,
@@ -22,6 +28,9 @@ export function LiveReview({
   const [run] = useState(() => crypto.randomUUID())
   const [items, update] = useState(saved || [])
   const [level, select] = useState('C2')
+  const [following, follow] = useState(!saved)
+  const [speed, setSpeed] = useState(Number(localStorage.buildSpeed) || 1)
+  const log = React.useRef()
   const [focus, setFocus] = useState({})
   const [selected, highlight] = useState('')
   const [citation, cite] = useState(null)
@@ -56,7 +65,28 @@ export function LiveReview({
     return () => controller.abort()
   }, [running, items.length])
 
+  useEffect(() => {
+    if (!following || !items.length) return
+    log.current.scrollTop = 0
+    select('C2')
+    setFocus({})
+    highlight('')
+    cite(null)
+    const components = setTimeout(() => select('C3'), 2800 / speed)
+    const code = setTimeout(() => select('C4'), 5600 / speed)
+    return () => {
+      clearTimeout(components)
+      clearTimeout(code)
+    }
+  }, [items.length, following, speed])
+
+  function pinLevel(id) {
+    follow(false)
+    select(id)
+  }
+
   function locate(id) {
+    if (id) follow(false)
     const file = references.get(id)
     highlight(id)
     cite(citations.get(id))
@@ -64,104 +94,139 @@ export function LiveReview({
     document.getElementById('reading-' + index)?.scrollIntoView({ block: 'nearest' })
   }
 
+  const controls = (
+    <div className="row inspectionProgress">
+      <strong>
+        Разобрано {items.length} из {total}
+      </strong>
+      <progress value={items.length} max={total} aria-label="Разобрано файлов" />
+      {!saved && following && <Speed speed={speed} setSpeed={setSpeed} />}
+      {error && <button onClick={() => fail('')}>Повторить шаг</button>}
+      {paused && (
+        <>
+          <button onClick={() => until(items.length + 3)}>Шаг</button>
+          <button onClick={() => until(total)}>Продолжить</button>
+        </>
+      )}
+      {running && items.length + 3 < total && (
+        <button onClick={() => until(pausing ? total : items.length + 3)}>
+          {pausing ? 'Отменить паузу' : 'Пауза после шага'}
+        </button>
+      )}
+    </div>
+  )
   return (
     <SheetDialog title="Разбор с Codex" className="liveReview" close={close}>
-      <div className="row inspectionProgress">
-        <strong>
-          Разобрано {items.length} из {total}
-        </strong>
-        <progress value={items.length} max={total} aria-label="Разобрано файлов" />
-        {error && <button onClick={() => fail('')}>Повторить шаг</button>}
-        {paused && (
-          <>
-            <button onClick={() => until(items.length + 3)}>Шаг</button>
-            <button onClick={() => until(total)}>Продолжить</button>
-          </>
-        )}
-        {running && items.length + 3 < total && (
-          <button onClick={() => until(pausing ? total : items.length + 3)}>
-            {pausing ? 'Отменить паузу' : 'Пауза после шага'}
-          </button>
-        )}
-      </div>
-      <div className="inspectionLevels" role="group" aria-label="Уровень архитектуры">
-        {Object.entries(levels).map(([id, name]) => (
-          <button key={id} aria-pressed={id === level} onClick={() => select(id)}>
-            {id} <span>{name}</span>
-          </button>
-        ))}
-      </div>
-      <div className="inspectionChoice">
-        <select
-          aria-label="Блок и соседние вызовы"
-          value={anchor?.id || ''}
-          disabled={!choices.length}
-          onChange={(event) => {
-            const value = event.target.value === 'auto' ? undefined : event.target.value
-            setFocus({ ...focus, [level]: value })
-          }}
-        >
-          <option value="">Вся схема · {choices.length}</option>
-          {level === 'C4' && !done && <option value="auto">Следить за разбором</option>}
-          {choices.map((node) => (
-            <option key={node.id} value={node.id}>
-              {node.name} · {node.tech}
-            </option>
-          ))}
-        </select>
-        <small>
-          Блоки {graph.nodes.length} из {choices.length} · Связи {graph.edges.length}
-        </small>
-      </div>
       <div className="inspectionSplit">
-        <div className="inspectionMap">
-          <Review.Provider value={null}>
-            {graph.nodes.length ? (
-              <Canvas
-                m={graph}
-                epoch={level + items.length + (anchor?.id || '')}
-                locked
-                plainLinks
-                pick={locate}
-                sel={selected}
-              />
-            ) : (
-              <p>{items.length ? 'Пока нет блоков этого уровня' : 'Ждём первый ответ Codex'}</p>
+        <div className="inspectionStage">
+          <div className="inspectionLevels" role="group" aria-label="Уровень архитектуры">
+            {Object.entries(levels).map(([id, name]) => (
+              <button key={id} aria-pressed={id === level} onClick={() => pinLevel(id)}>
+                {id} <span>{name}</span>
+              </button>
+            ))}
+          </div>
+          <div className="inspectionChoice">
+            {!saved && (
+              <button aria-pressed={following} onClick={() => follow(!following)}>
+                Авто C2–C4
+              </button>
             )}
-          </Review.Provider>
-        </div>
-        <section className="inspectionLog" aria-label="Выводы по файлам">
-          {error && <p role="alert">{error}</p>}
-          {running && (
-            <div role="status">
-              <strong>Codex анализирует фрагменты</strong>
-              {batch.map((file) => (
-                <div key={file} title={file}>
-                  {file.split('/').at(-1)}
-                </div>
+            <select
+              aria-label="Блок и соседние вызовы"
+              value={anchor?.id || ''}
+              disabled={!choices.length}
+              onChange={(event) => {
+                const auto = event.target.value === 'auto'
+                follow(auto)
+                const value = auto ? undefined : event.target.value
+                setFocus({ ...focus, [level]: value })
+              }}
+            >
+              <option value="">Вся схема · {choices.length}</option>
+              {level === 'C4' && !done && <option value="auto">Следить за разбором</option>}
+              {choices.map((node) => (
+                <option key={node.id} value={node.id}>
+                  {node.name} · {node.tech}
+                </option>
               ))}
-            </div>
-          )}
-          {paused && <strong role="status">На паузе</strong>}
-          {done && <strong role="status">{saved ? 'Последний разбор' : 'Разбор завершён'}</strong>}
-          <p>Связи из индекса. Роли на C3 и пояснения предлагает ИИ. Схема проекта не меняется.</p>
-          {items
-            .map((item, index) => (
-              <article
-                id={'reading-' + index}
-                key={item.file}
-                data-active={references.get(selected) === item.file}
-              >
-                <strong>{item.component}</strong>
-                <p>{item.detail}</p>
-                <SourceLine file={item.file} line={item.line} />
-                {citation?.file === item.file && citation.line !== item.line && (
-                  <SourceLine key={citation.line} {...citation} />
-                )}
-              </article>
-            ))
-            .reverse()}
-        </section>
+            </select>
+            <small>
+              Блоки {graph.nodes.length} из {choices.length} · Связи {graph.edges.length}
+            </small>
+          </div>
+          <div className="inspectionMap">
+            <Review.Provider value={null}>
+              {graph.nodes.length ? (
+                <Canvas
+                  m={graph}
+                  epoch={level + items.length + (anchor?.id || '')}
+                  locked
+                  plainLinks
+                  pick={locate}
+                  sel={selected}
+                />
+              ) : (
+                <p>{items.length ? 'Пока нет блоков этого уровня' : 'Ждём первый ответ Codex'}</p>
+              )}
+            </Review.Provider>
+          </div>
+        </div>
+        <div className="inspectionSide">
+          {controls}
+          <section ref={log} className="inspectionLog" aria-label="Выводы по файлам">
+            {error && <p role="alert">{error}</p>}
+            {running && (
+              <div role="status">
+                <strong>Codex анализирует фрагменты</strong>
+                {batch.map((file) => {
+                  const { lines } = report.samples.find((sample) => sample.file === file)
+                  return (
+                    <details key={file}>
+                      <summary>
+                        {file} · строк {lines.length}
+                      </summary>
+                      <pre>{lines.map(([n, text]) => n + '  ' + text).join('\n')}</pre>
+                    </details>
+                  )
+                })}
+              </div>
+            )}
+            {paused && <strong role="status">На паузе</strong>}
+            {done && (
+              <strong role="status">{saved ? 'Последний разбор' : 'Разбор завершён'}</strong>
+            )}
+            <p>{explanations[level]}</p>
+            <small>Сохранённая схема не меняется.</small>
+            {items
+              .map((item, index) => (
+                <article
+                  id={'reading-' + index}
+                  key={item.file}
+                  data-active={references.get(selected) === item.file}
+                >
+                  <strong>{item.component}</strong>
+                  <p>{item.detail}</p>
+                  <SourceLine file={item.file} line={item.line} />
+                  {!!item.links.length && (
+                    <details>
+                      <summary>Операции из кода · {item.links.length}</summary>
+                      {item.links.map(({ from, to, line, label }, i) => (
+                        <div key={i}>
+                          {from.name || from.file} → {to.name || to.file} · {label}
+                          <SourceLine file={item.file} line={line} />
+                        </div>
+                      ))}
+                    </details>
+                  )}
+                  {citation?.file === item.file && citation.line !== item.line && (
+                    <SourceLine key={citation.line} {...citation} />
+                  )}
+                </article>
+              ))
+              .reverse()}
+          </section>
+        </div>
       </div>
     </SheetDialog>
   )

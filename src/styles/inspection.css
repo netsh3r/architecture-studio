@@ -4,11 +4,24 @@ dialog.liveReview {
 .liveReview .dialogBody {
   height: 89dvh;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto auto auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.inspectionStage,
+.inspectionSide {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.inspectionStage {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+.inspectionSide {
+  grid-template-rows: auto minmax(0, 1fr);
 }
 .inspectionProgress {
   min-height: 36px;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .inspectionProgress progress {
   flex: 1;
@@ -33,19 +46,24 @@ dialog.liveReview {
 .inspectionChoice {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .inspectionChoice select {
-  width: min(440px, 60%);
+  flex: 1 1 160px;
   min-width: 0;
   text-overflow: ellipsis;
+}
+.inspectionChoice button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--hover);
 }
 .inspectionChoice small {
   white-space: nowrap;
 }
 @media (prefers-reduced-motion: no-preference) {
   .inspectionMap :is(.block, .react-flow__edge-path) {
-    animation: buildArrival 220ms ease-out;
+    animation: buildArrival 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 }
 .inspectionSplit {
@@ -105,7 +123,16 @@ dialog.liveReview {
 .inspectionLog p {
   margin: 5px 0 10px;
 }
-@media (max-width: 860px) {
+.inspectionSide pre {
+  white-space: pre-wrap;
+  background: var(--bg);
+  padding: 10px;
+}
+.inspectionSide summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+@media (max-width: 720px) {
   .inspectionSplit {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);

@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { scan } from '../src/server/repository.mjs'
+import { simulate } from '../src/server/trial.mjs'
 import { auditProject } from '../src/server/audit.mjs'
 import { projectApi, refresh } from '../src/server/projects.mjs'
 import { rememberRemoval } from '../src/shared/exclusions.mjs'
 import { architectureView, indexedModel } from '../src/diagram/c4.mjs'
+import { reviewPlan, walkFrame } from '../src/diagram/walk.mjs'
 import { classView, methodView } from '../src/diagram/classes.mjs'
 import { traceLevels } from '../src/server/levels.mjs'
 import { edgeKey, operationEvidence } from '../src/shared/graph.mjs'
@@ -218,6 +220,14 @@ test('Эталон Контура · состав, взаимодействия 
   )
   compare(t, 'Связи', relations, expectedRelations, 1)
   checkLevels(index)
+  const plan = reviewPlan(model, functions)
+  for (const [position, item] of plan.entries()) {
+    if (item.edge?.label !== 'Импорт') continue
+    const frame = walkFrame(model, index, plan, position, 'C4')
+    assert.equal(frame.graph.edges[0].label, 'Импорт')
+    assert.equal(frame.graph.nodes.length, 2)
+    assert.deepEqual(frame.ref, item.ref)
+  }
   const clientParts = architectureView(model, functions, 3, owners.get(anchors.web))
   const labels = clientParts.nodes.filter((node) => node.inside).map((node) => node.name)
   assert.equal(new Set(labels).size, labels.length)
@@ -592,6 +602,21 @@ if (budgetRoot) {
     const call = checkCall(index, controller, 'GetAccountsAsync', service, 'GetAccountsAsync')
     assert.equal(call.registrationSource.file, host + 'Program.cs')
     checkCall(index, service, 'GetAccountsAsync', repository, 'GetAccountsByUserIdAsync')
+    const accounts = functions.find(
+      (fn) => fn.file === controller && fn.name === 'GetAccountsAsync',
+    )
+    function listAccounts(userId) {
+      const input = { userId, withArchived: true }
+      return simulate(index, { version: index.version, entry: accounts.id, input })
+    }
+    const denied = await listAccounts('00000000-0000-0000-0000-000000000000')
+    assert.match(denied.steps.at(-1).title, /Unauthorized/)
+    assert.ok(!denied.steps.some((step) => step.target))
+    const allowed = await listAccounts('11111111-1111-1111-1111-111111111111')
+    const read = allowed.steps.find((step) => step.title === 'Вход · GetAccountsByUserIdAsync')
+    assert.equal(read.values.includeArchived, true)
+    assert.equal(read.stack.length, 2)
+    assert.match(allowed.steps.at(-1).title, /accountIds.Count/)
     checkCall(index, dart + 'vault_sync_service.dart', '_mergeAndUpload', client, 'replaceDocument')
     checkCall(index, client, 'replaceDocument', vault, 'Replace', 'HTTP_REQUEST')
     checkCall(index, vault, 'Replace', storage, 'ReplaceAsync')

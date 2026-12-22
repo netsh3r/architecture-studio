@@ -7,6 +7,7 @@ import { studioPath } from './paths.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { scan, digest } from './repository.mjs'
+import { simulate } from './trial.mjs'
 import { withObservations } from './facts.mjs'
 import { reviewModel } from './levels.mjs'
 import { auditProject } from './audit.mjs'
@@ -398,7 +399,9 @@ export async function projectApi(p, url, body, progress) {
     const notes = body.explain ? await followNotes(p, body.file) : undefined
     return { text: entry.text, notes }
   }
-  const idx = await refresh(p, url === '/refresh' || url === '/facts', progress)
+  const previousIndex = p.index
+  const idx = await refresh(p, ['/refresh', '/facts', '/trial'].includes(url), progress)
+  if (url === '/trial') return simulate(idx, body)
   if (url === '/facts') {
     const { facts } = idx
     if (body?.type !== 'IMPORTS') {
@@ -412,7 +415,13 @@ export async function projectApi(p, url, body, progress) {
     const { schemaVersion, version, excluded } = facts
     return { schemaVersion, version, excluded, nodes, edges, unresolved }
   }
-  if (url === '/refresh') return { model: refreshPreview(p.file, idx) }
+  if (url === '/refresh') {
+    return {
+      model: refreshPreview(p.file, idx),
+      version: idx.version,
+      reused: previousIndex === idx,
+    }
+  }
   if (url === '/watch') return configureWatch(p, body)
   if (url.startsWith('/live?')) {
     keepProjectOpen(p)

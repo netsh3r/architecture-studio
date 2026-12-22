@@ -7,6 +7,7 @@ import { download } from './Source.jsx'
 import { pretty } from '../shared/scaffold.mjs'
 import { SheetDialog } from './SheetDialog.jsx'
 import { ModelPicker } from './ModelPicker.jsx'
+import { TrialButton } from './flow/Trial.jsx'
 
 function Changes({ proposal: { base, next, review }, evidence }) {
   const dialog = React.useRef()
@@ -137,10 +138,12 @@ function RequestForm({
     busy(task)
     const explain = analysis && player && !proposal
     if (explain) {
+      player.configure(false)
       show('')
       player.start({
         title: 'Codex анализирует архитектуру',
         detail: 'Выбрано файлов · ' + analysis.files.length,
+        files: analysis.files,
         controller: task,
       })
     }
@@ -184,6 +187,7 @@ function RequestForm({
     }
   }
   function closePanel() {
+    player?.configure(false)
     job?.abort()
     show('')
     warn('')
@@ -278,6 +282,7 @@ function RequestForm({
             <button type="button" title="Анализ проекта в Codex" onClick={() => show('analysis')}>
               С ИИ
             </button>
+            {player && <TrialButton model={m} live={player.live} />}
           </>
         ) : (
           <small aria-live="polite">{status}</small>
@@ -298,7 +303,7 @@ function RequestForm({
           </button>
         )}
       </div>
-      {panel === 'analysis' && (
+      {(panel === 'analysis' || player?.setup) && (
         <AnalysisSheet
           model={m}
           engine={selected?.id}

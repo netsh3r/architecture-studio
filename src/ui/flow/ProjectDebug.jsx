@@ -5,6 +5,7 @@ import { Canvas } from '../Canvas.jsx'
 import { Changes, Runner } from './Runner.jsx'
 import { CodeFlow } from './CodeFlow.jsx'
 import { Recording } from './Recording.jsx'
+import { TrialButton } from './Trial.jsx'
 import { useSourceFile } from '../Workspace.jsx'
 
 export function ProjectDebug({ model, live, run, report, proof }) {
@@ -86,6 +87,7 @@ export function ProjectDebug({ model, live, run, report, proof }) {
         <button aria-pressed={mode === 'map'} onClick={() => selectMode('map')}>
           Обход схемы
         </button>
+        <TrialButton model={model} live={live} />
         <button aria-pressed={debugging} onClick={() => selectMode('debug')}>
           {online ? 'VS Code подключён' : 'Отладка VS Code'}
         </button>
