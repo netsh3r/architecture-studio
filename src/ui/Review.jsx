@@ -85,6 +85,11 @@ function reviewIndex(rows, unit) {
   return index
 }
 
+function keepControlKeys(event) {
+  // React Flow перехватывает пробел на документе даже при фокусе в панели редактора.
+  if (event.key === ' ' && event.target.closest('summary, button')) event.stopPropagation()
+}
+
 export function ReviewScope({ audit, enabled, unit, part, children, host, className }) {
   const [filter, change] = useState('')
   const [panel, show] = useState(null)
@@ -134,7 +139,7 @@ export function ReviewScope({ audit, enabled, unit, part, children, host, classN
   }
   return (
     <Review.Provider value={enabled ? value : null}>
-      <div ref={host} className={className}>
+      <div ref={host} className={className} onKeyDown={keepControlKeys}>
         {children}
       </div>
     </Review.Provider>

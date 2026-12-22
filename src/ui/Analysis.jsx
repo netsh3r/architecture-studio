@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { edgeKey } from '../shared/graph.mjs'
 import { SheetDialog } from './SheetDialog.jsx'
 import { LiveReview } from './LiveReview.jsx'
+import { AutoTextarea, FileSummary } from './Controls.jsx'
 import { request } from './store.jsx'
 
 function Materials({ report, setReport, files, choose, fail }) {
@@ -64,9 +65,7 @@ function Materials({ report, setReport, files, choose, fail }) {
               onChange={() => choose(checked ? files.filter((f) => f !== file) : [...files, file])}
             />
             <details>
-              <summary>
-                {labels[kind]} · {file}
-              </summary>
+              <FileSummary file={file} meta={labels[kind]} />
               <pre>{lines.map(([i, text]) => i + '  ' + text).join('\n')}</pre>
             </details>
           </div>
@@ -135,9 +134,9 @@ export function AnalysisSheet({
         effort={effort}
         saved={live === 'saved' ? recent : null}
         remember={remember}
-        close={() => setLive('')}
+        close={close}
       />,
-      document.body,
+      document.querySelector('.app'),
     )
   }
   return createPortal(
@@ -150,7 +149,7 @@ export function AnalysisSheet({
       <form className="fields analysisFocus" onSubmit={prepare}>
         <label>
           Какой процесс разобрать
-          <textarea
+          <AutoTextarea
             rows={2}
             maxLength={4000}
             value={question}
@@ -234,9 +233,7 @@ export function SourceLine({ file, line }) {
   }
   return (
     <details className="sourceLine" onToggle={read}>
-      <summary>
-        {file} · строка {line}
-      </summary>
+      <FileSummary file={file} meta={'Строка ' + line} />
       <pre>{excerpt || 'Читаю файл…'}</pre>
     </details>
   )

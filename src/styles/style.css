@@ -136,7 +136,73 @@ textarea {
   padding: 8px 10px;
 }
 textarea {
-  resize: vertical;
+  resize: none;
+}
+textarea:not(.editor) {
+  field-sizing: content;
+  width: 100%;
+  min-width: 0;
+  min-height: calc(2lh + 18px);
+  max-height: min(38dvh, 18lh);
+  overflow: auto;
+  flex-shrink: 0;
+}
+details > summary {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 36px 8px 8px;
+  border-radius: 7px;
+  list-style: none;
+  cursor: pointer;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  outline-offset: -2px;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+details > summary:is(:hover, :focus-visible) {
+  color: var(--accent);
+  background: var(--hover);
+}
+details > summary::before,
+details > summary::after {
+  content: '';
+  position: absolute;
+  top: calc(50% - 1px);
+  right: 10px;
+  width: 12px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: currentColor;
+}
+details:not([open]) > summary::after {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  details > summary::after {
+    transition: transform 150ms ease-out;
+  }
+}
+summary.fileSummary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 8px;
+}
+.fileSummary svg {
+  color: var(--accent);
+}
+.fileSummary small {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.fileSummary span {
+  grid-column: 2 / -1;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
 }
 ::placeholder {
   color: var(--muted);
@@ -495,9 +561,9 @@ aside .line + .section {
   width: 100%;
   border: 0;
   outline: 0;
-  resize: none;
   padding: 0 0 4px;
-  height: 46px;
+  min-height: 46px;
+  max-height: min(23dvh, 10lh);
   font-size: 15px;
   line-height: 21px;
 }

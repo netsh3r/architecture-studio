@@ -244,9 +244,6 @@ button.entity:hover:enabled {
 .values code {
   font-size: 12px;
 }
-.values summary {
-  cursor: pointer;
-}
 .verdict {
   color: var(--accent);
   font-weight: 500;
@@ -755,9 +752,7 @@ button.entity:hover:enabled {
   visibility: hidden;
 }
 .stepRail summary {
-  cursor: pointer;
   color: var(--muted);
-  padding-block: 12px;
   font-size: 13px;
 }
 .stepRail pre {
@@ -838,10 +833,6 @@ button.entity:hover:enabled {
 }
 .values.incoming > div {
   grid-template-columns: 1fr 2fr;
-}
-.traceBody details summary {
-  overflow-wrap: anywhere;
-  cursor: pointer;
 }
 .traceBody .values code {
   min-width: 0;

@@ -10,7 +10,7 @@ import { auditProject } from '../src/server/audit.mjs'
 import { projectApi, refresh } from '../src/server/projects.mjs'
 import { rememberRemoval } from '../src/shared/exclusions.mjs'
 import { architectureView, indexedModel } from '../src/diagram/c4.mjs'
-import { reviewPlan, walkFrame } from '../src/diagram/walk.mjs'
+import { fileStep, readingFrame, reviewPlan, walkFrame } from '../src/diagram/walk.mjs'
 import { classView, methodView } from '../src/diagram/classes.mjs'
 import { traceLevels } from '../src/server/levels.mjs'
 import { edgeKey, operationEvidence } from '../src/shared/graph.mjs'
@@ -272,6 +272,45 @@ async function sample(t, files) {
   }
   return folder
 }
+
+test('Ручной обход повторно читает очередь и разделяет импорты и пропуски', async (t) => {
+  const root = await sample(t, {
+    '.gitignore': ['scratch.js'],
+    'scratch.js': ['ignored'],
+    'credentials.json': ['private'],
+    'node_modules/lib/index.js': ['package'],
+    'artifacts/archive.txt': ['archive'],
+    'sound.wav': ['\0'],
+    'ui/main.js': ["import { save } from './storage'", 'save()'],
+    'ui/storage.js': ['export function save() { return "hidden body" }'],
+  })
+  const file = join(await sample(t, {}), 'architecture.json')
+  const project = { root, file }
+  await refresh(project)
+  const events = []
+  const progress = (title, detail, data) => events.push({ title, detail, ...data })
+  const result = await projectApi(project, '/refresh', {}, progress)
+  assert.equal(result.reused, false)
+  const { inventory } = events.find((item) => item.inventory)
+  const records = events.flatMap((item) => item.batch || [])
+  assert.deepEqual(
+    records.map((row) => row.file),
+    inventory.paths,
+  )
+  assert.equal(records.length, 3)
+  assert.equal(inventory.excluded[0].path, 'artifacts')
+  assert.doesNotMatch(JSON.stringify(events), /credentials|scratch\.js|hidden body|node_modules/)
+  const main = records.find((row) => row.file === 'ui/main.js')
+  assert.equal(main.status, 'read')
+  assert.equal(readingFrame(main).edges[0].target, 'ui/storage.js')
+  const binary = records.find((row) => row.file === 'sound.wav')
+  assert.equal(binary.status, 'filtered')
+  assert.equal(binary.reason, 'Двоичный файл')
+  assert.equal(readingFrame(binary), undefined)
+  const step = fileStep(result.model, project.index.functions, 'ui/storage.js')
+  assert.equal(step.fn.name, 'save')
+  assert.equal(fileStep(result.model, project.index.functions, 'sound.wav').fn, undefined)
+})
 
 test('Сборка C3 различает роли в одном каталоге и сообщает об использовании индекса', async (t) => {
   const folder = await sample(t, {

@@ -91,7 +91,9 @@ export function Dialog(props) {
             </button>
           </form>
         )}
-        {mode === 'projects' && <ProjectPicker />}
+        {mode === 'projects' && (
+          <ProjectPicker start={props.startScan} close={close} report={report} />
+        )}
         {mode === 'settings' && (
           <>
             <form

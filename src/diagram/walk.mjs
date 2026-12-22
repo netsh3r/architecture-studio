@@ -22,6 +22,38 @@ function explainLink(label, ref) {
   }
 }
 
+export function readingFrame(record) {
+  if (!record?.language) return
+  const name = record.file.split('/').at(-1)
+  const source = { id: record.file, name, tech: record.language, kind: 'part' }
+  const nodes = [source]
+  const edges = []
+  const known = record.imports.filter((item) => item.target)
+  for (const { target, line } of known) {
+    if (nodes.length >= 4 || nodes.some((node) => node.id === target)) continue
+    nodes.push({ id: target, name: target.split('/').at(-1), tech: 'Файл', kind: 'part' })
+    edges.push({ source: source.id, target, label: 'Импорт · ' + line })
+  }
+  if (!edges.length && record.name) {
+    nodes.push({ id: '@symbol', name: record.name, tech: 'Строка ' + record.line, kind: 'part' })
+    edges.push({ source: source.id, target: '@symbol', label: 'Определяет' })
+  }
+  return arrange({ nodes, edges })
+}
+
+export function fileStep(model, functions, file) {
+  const members = functions.filter((fn) => fn.file === file)
+  const caller = members.find((fn) => fn.operations.some((op) => op.next || op.to !== fn.unit))
+  const fn = caller || members.find((item) => !item.module) || members[0]
+  const owner = model.nodes.find((node) => node.id === fn?.unit)
+  const name = file.split('/').at(-1)
+  const title = owner ? owner.name + ' · ' + name : name
+  let reason = 'Для этого файла нет отдельного блока в архитектуре.'
+  if (owner) reason = 'Код файла относится к контейнеру «' + owner.name + '».'
+  const ref = fn && { file, line: fn.line }
+  return { title, reason, ref, fn, unit: owner?.id }
+}
+
 export function reviewPlan(model, functions) {
   const names = new Map(model.nodes.map((node) => [node.id, node.name]))
   const files = Map.groupBy(functions, (fn) => fn.file)
@@ -85,11 +117,19 @@ export function componentFrame(model, live, { fn, peer }) {
   const basis = live.files.find((entry) => entry.file === fn.file)?.basis
   const reason = fn.assigned ? 'вручную' : reasons[basis] || 'по модели проекта'
   const files = [...new Set(part.members.map((item) => item.file))]
+  const adjacent = [...links.values()].find((edge) => edge.source === peer || edge.target === peer)
+  const example = adjacent || links.values().next().value
+  const name = (id) => nodes.find((node) => node.id === id)?.name
+  let detail = 'Файл отнесён к компоненту ' + reason + '. Файлов в компоненте · ' + files.length
+  if (example) {
+    detail += '. ' + name(example.source) + ' → ' + name(example.target)
+    if (example.label) detail += ' · ' + example.label
+  }
   return {
     graph: arrange({ nodes, edges: [...links.values()] }),
     selected: part.id,
     title: owner.name + ' · ' + part.name,
-    detail: 'Файл отнесён к компоненту ' + reason + '. Показаны ближайшие связи.',
+    detail,
     members: part.members,
     files,
   }
@@ -182,6 +222,7 @@ export function codeFrame(model, functions, { fn, edge, ref }) {
     const { caller, op } = links.get(edgeKey(link))
     links.set(edgeKey(link), {
       fn: caller,
+      destination: symbols.get(op.next),
       title: caller.name,
       detail: describe(link),
       ref: { file: caller.file, line: op.line },
@@ -198,6 +239,7 @@ export function codeFrame(model, functions, { fn, edge, ref }) {
     title: fn.name,
     detail,
     ref: initial?.ref || ref,
+    destination: initial?.destination,
     registration: initial?.registration,
   }
 }

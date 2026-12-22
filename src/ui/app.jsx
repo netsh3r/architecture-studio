@@ -59,6 +59,7 @@ import { Rail, useLive } from './code/Live.jsx'
 import { Explorer, useC4, C4Side } from './C4.jsx'
 import { ReviewScope, ReviewSurface, useAudit, Mark } from './Review.jsx'
 import { Assembly, useAssembly } from './Assembly.jsx'
+import { beginScan } from './Scan.jsx'
 import { Lab, useLab, LabSide } from './flow/Lab.jsx'
 import { Timeline, useRun } from './flow/Runner.jsx'
 import { StepRail } from './flow/Stepper.jsx'
@@ -158,7 +159,11 @@ function App() {
   )
   const view = proposal ? proposal.next : observed.model
   const buildKey = 'kontur.analyze.' + projectId
-  const initial = sessionStorage.getItem(buildKey) && !proposal ? { play: true } : null
+  const initial = () => {
+    const saved = sessionStorage.getItem(buildKey)
+    if (!saved || proposal) return null
+    return { play: true, ...JSON.parse(saved) }
+  }
   const player = useAssembly(view, live, initial)
   useEffect(() => {
     sessionStorage.removeItem(buildKey)
@@ -232,18 +237,20 @@ function App() {
   async function refreshMap() {
     if (player.job || proposal || s.dirty) return
     bus.select(null)
-    const controller = new AbortController()
     switchTo('map')
     pick('')
-    const progress = (step) => player.start({ ...step, controller })
-    progress({ title: 'Проверяю папки проекта' })
+    const { controller, progress, snapshot } = beginScan(player.start)
     try {
       const base = s.model
       const result = await request('/refresh', {}, controller.signal, progress)
       if (controller.signal.aborted) return
       const refreshed = { ...result.model, title: base.title }
       if (base.plans) refreshed.plans = base.plans
+      const { inventory, results, project } = snapshot()
       player.start({
+        inventory,
+        results,
+        project,
         play: true,
         version: result.version,
         reused: result.reused,
@@ -275,7 +282,7 @@ function App() {
     }
   }
   const keys = (e) => {
-    if (player.job) return
+    if (player.job || document.querySelector('.scanWorkspace')) return
     if (document.querySelector('dialog[open]')) return
     if (e.key === 'Escape') {
       if (bus.selection?.pinned) return bus.pin(null)
@@ -777,6 +784,7 @@ function App() {
       )}
       {modal && (
         <Dialog
+          startScan={player.start}
           mode={modal}
           m={m}
           path={s.file}

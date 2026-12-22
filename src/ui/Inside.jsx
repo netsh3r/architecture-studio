@@ -5,6 +5,7 @@ import { Playback } from './Playback.jsx'
 import { Dialog } from './Dialog.jsx'
 import { SheetDialog } from './SheetDialog.jsx'
 import { Composer } from './Composer.jsx'
+import { AutoTextarea } from './Controls.jsx'
 import { applyComponents, componentDraft, insideGraph, saveInside } from '../diagram/inside.mjs'
 import { edgeKey } from '../shared/graph.mjs'
 import { rememberRemoval } from '../shared/exclusions.mjs'
@@ -35,12 +36,17 @@ function PartForm({ part, save, remove, go }) {
       </label>
       <label>
         Назначение
-        <textarea name="description" rows={2} maxLength={400} defaultValue={part?.description} />
+        <AutoTextarea
+          name="description"
+          rows={2}
+          maxLength={400}
+          defaultValue={part?.description}
+        />
       </label>
       {(!part || (part.links && !part.origin)) && (
         <label>
           Методы в плане · по одному на строку
-          <textarea
+          <AutoTextarea
             name="methods"
             rows={3}
             placeholder="findById(id: ID) → Record"

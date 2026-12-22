@@ -80,7 +80,7 @@ async function streamBuild(res, project, url, body) {
   function emit(message) {
     if (!res.destroyed) res.write(JSON.stringify(message) + '\n')
   }
-  const progress = (title, detail) => emit({ title, detail })
+  const progress = (title, detail, data) => emit({ title, detail, ...data })
   try {
     const result =
       url === '/projects'

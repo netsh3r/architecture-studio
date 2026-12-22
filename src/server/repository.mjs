@@ -5,7 +5,7 @@ import ignore from 'ignore'
 import { identify, readSymbols } from './languages.mjs'
 import { arrange } from '../shared/graph.mjs'
 import { validate } from '../shared/model.mjs'
-import { discover } from './discovery.mjs'
+import { discover, localImports } from './discovery.mjs'
 import { analyze } from './evidence.mjs'
 import { buildFacts, projectEdges } from './facts.mjs'
 import { assignComponents } from './components.mjs'
@@ -30,16 +30,22 @@ function ignoredArea(path) {
   }
 }
 
-async function listFiles(root) {
+async function listFiles(root, progress) {
   const queue = [['', []]],
     files = []
   const skipped = []
   const excluded = []
+  const filters = { hidden: 0, dependencies: 0, ignored: 0, protected: 0 }
+  let sent = Date.now()
   for (let cursor = 0; cursor < queue.length; cursor++) {
     const [dir, parents] = queue[cursor],
       folder = join(root, dir),
       git = join(folder, '.gitignore'),
       rules = [...parents]
+    if (progress && Date.now() - sent >= 100) {
+      progress('Проверяю папки · ' + (cursor + 1), dir)
+      sent = Date.now()
+    }
     try {
       const st = await lstat(git)
       if (st.isFile()) rules.push([dir, ignore().add(await readFile(git, 'utf8'))])
@@ -56,24 +62,32 @@ async function listFiles(root) {
       const name = entry.name,
         file = join(dir, name),
         directory = entry.isDirectory()
-      if (name.startsWith('.') || entry.isSymbolicLink() || /[\x00-\x1f]/.test(name)) continue
+      if (name.startsWith('.') || entry.isSymbolicLink() || /[\x00-\x1f]/.test(name)) {
+        filters.hidden++
+        continue
+      }
       const reason = directory && ignoredArea(file)
       if (reason) {
         excluded.push({ path: file, reason })
         continue
       }
-      if (
-        (directory && skip.test(name)) ||
-        rules.some(([base, rule]) =>
-          rule.ignores(file.slice(base ? base.length + 1 : 0) + (directory ? '/' : '')),
-        )
+      const dependency = directory && skip.test(name)
+      const ignored = rules.some(([base, rule]) =>
+        rule.ignores(file.slice(base ? base.length + 1 : 0) + (directory ? '/' : '')),
       )
+      if (dependency || ignored) {
+        if (dependency) filters.dependencies++
+        else filters.ignored++
         continue
+      }
       if (directory) {
         queue.push([file, rules])
         continue
       }
-      if (!entry.isFile() || sensitiveName(name)) continue
+      if (!entry.isFile() || sensitiveName(name)) {
+        filters.protected++
+        continue
+      }
       const path = join(root, file),
         s = await lstat(path).catch(() => null)
       if (!s?.isFile() || (await realpath(path).catch(() => null)) !== path) {
@@ -84,7 +98,8 @@ async function listFiles(root) {
     }
   }
   files.sort((a, b) => a.file.localeCompare(b.file))
-  return { files, skipped, excluded: excluded.sort((a, b) => a.path.localeCompare(b.path)) }
+  excluded.sort((a, b) => a.path.localeCompare(b.path))
+  return { files, skipped, excluded, filters }
 }
 async function readText(path, size) {
   if (size < 1024 * 1024) return readFile(path, 'utf8')
@@ -99,9 +114,40 @@ async function readText(path, size) {
   }
 }
 
+function scanReporter(progress, { files, filters, excluded, skipped }) {
+  if (!progress) return
+  const paths = files.map(({ file }) => file)
+  const candidates = new Set(paths)
+  progress('Очередь проверки', 'Файлов · ' + paths.length, {
+    inventory: { paths, filters, excluded, inaccessible: [...skipped] },
+  })
+  let batch = []
+  let sent = 0
+  return (file, entry, status, reason) => {
+    const definitions = entry?.symbols.filter((symbol) => !symbol.module) || []
+    const imports = entry ? localImports(entry, candidates) : []
+    batch.push({
+      file,
+      status: entry?.failed ? 'partial' : status,
+      reason,
+      language: entry?.language,
+      count: definitions.length,
+      name: definitions[0]?.name,
+      line: definitions[0]?.line,
+      imports: imports.map(({ target, line }) => ({ target, line })),
+    })
+    const last = file === paths.at(-1)
+    if (!last && batch.length < 12 && Date.now() - sent < 90) return
+    progress('Проверяю файлы', file, { batch })
+    batch = []
+    sent = Date.now()
+  }
+}
+
 export async function scan(root, previous, progress) {
-  progress?.('Проверяю папки', basename(root))
-  const { files, skipped, excluded } = await listFiles(root)
+  progress?.('Проверяю папки', basename(root), { project: basename(root) })
+  const inventory = await listFiles(root, progress)
+  const { files, skipped, excluded } = inventory
   const version = digest(JSON.stringify([files, skipped, excluded]))
   if (previous?.version === version) {
     progress?.('Изменений нет', 'Использую проверенный индекс')
@@ -110,27 +156,31 @@ export async function scan(root, previous, progress) {
   const entries = new Map(),
     errors = []
   const missing = []
-  let last = 0
-  for (const [i, { file, stamp, size }] of files.entries()) {
-    if (progress && Date.now() - last > 130) {
-      progress('Проверяю файлы · ' + (i + 1) + ' из ' + files.length, file)
-      last = Date.now()
-    }
+  const report = scanReporter(progress, inventory)
+  for (const { file, stamp, size } of files) {
     const old = previous?.entries.get(file)
     if (old?.stamp === stamp) {
       if (old.failed) missing.push(file)
       entries.set(file, old)
+      report?.(file, old, 'cached')
       continue
     }
+    let status = 'filtered'
+    let reason
     try {
       const text = await readText(join(root, file), size)
-      if (text === null) continue
-      if (
-        text.includes('\0') ||
-        text.includes('\uFFFD') ||
-        /-----BEGIN [^-]*PRIVATE KEY-----/.test(text)
-      )
+      if (text === null || text.includes('\0')) {
+        reason = 'Двоичный файл'
         continue
+      }
+      if (text.includes('\uFFFD')) {
+        reason = 'Не удалось прочитать в UTF-8'
+        continue
+      }
+      if (/-----BEGIN [^-]*PRIVATE KEY-----/.test(text)) {
+        reason = 'Защищённое содержимое'
+        continue
+      }
       const language = identify(file, text)
       const imports = []
       let symbols
@@ -144,8 +194,12 @@ export async function scan(root, previous, progress) {
         missing.push(file)
       }
       entries.set(file, { file, language, stamp, text, symbols, imports, failed })
+      status = 'read'
     } catch {
+      status = 'error'
       skipped.push(file)
+    } finally {
+      report?.(file, entries.get(file), status, reason)
     }
   }
   if (skipped.length) errors.push('Не удалось прочитать · ' + skipped.join(', '))

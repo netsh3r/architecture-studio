@@ -28,12 +28,6 @@ dialog.analysisSheet {
   min-height: 42px;
   margin-top: 8px;
 }
-:is(.verification, .materials, .sourceLine) summary {
-  cursor: pointer;
-  padding: 8px 0;
-  overflow-wrap: anywhere;
-  color: var(--accent);
-}
 .verification section,
 .materials > div {
   border-top: 1px solid var(--line);

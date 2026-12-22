@@ -79,7 +79,7 @@ function roleFor({ file, text }, extension) {
   if (/(^|\/)(api|server|backend|controllers?)([./]|$)/i.test(file)) return 'api'
 }
 
-function localImports({ file, imports }, entries) {
+export function localImports({ file, imports }, entries) {
   const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json']
   const result = []
   for (const { path, line, clause, worker } of imports) {

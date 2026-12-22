@@ -137,12 +137,6 @@
   }
 }
 
-.compactGraph summary {
-  padding: 8px 0;
-  color: var(--accent);
-  cursor: pointer;
-}
-
 .projectModes button {
   min-height: 44px;
 }

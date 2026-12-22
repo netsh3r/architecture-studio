@@ -296,7 +296,7 @@
   }
 }
 @media (min-width: 1001px) {
-  .watching aside:not(.visible) {
+  .watching > aside:not(.visible) {
     display: none;
   }
   .watching .brand button {

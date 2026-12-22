@@ -224,7 +224,7 @@ span.busBar {
     grid-template-rows: 50px minmax(0, 1fr) clamp(150px, 30dvh, 300px);
   }
   .app:has(.busDetails) .composer:not(:focus-within) textarea {
-    height: 25px;
+    min-height: 25px;
   }
 }
 .busRow {

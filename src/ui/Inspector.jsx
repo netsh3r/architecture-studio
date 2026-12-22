@@ -4,6 +4,7 @@ import { Tool, Badge } from './Canvas.jsx'
 import { kinds, retainScenarios } from '../shared/model.mjs'
 import { edgeKey } from '../shared/graph.mjs'
 import { SourceLine } from './Analysis.jsx'
+import { AutoTextarea } from './Controls.jsx'
 import { projectId } from './store.jsx'
 export function Inspector({ item, m, edit, pick, link, code, inspect, evidence }) {
   const node = !!item.id
@@ -68,7 +69,7 @@ export function Inspector({ item, m, edit, pick, link, code, inspect, evidence }
             </label>
             <label>
               Назначение
-              <textarea rows={3} maxLength={2000} {...field('description')} />
+              <AutoTextarea rows={3} maxLength={2000} {...field('description')} />
             </label>
           </>
         ) : (

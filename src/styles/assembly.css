@@ -11,20 +11,20 @@ dialog.analysisTour {
   grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
   gap: 12px;
 }
-.analysisTour .inspectionMap [data-id*='.'] .block {
+:is(.analysisTour, .scanWorkspace) .inspectionMap [data-id*='.'] .block {
   padding: 8px 12px;
 }
-.analysisTour .inspectionMap [data-id*='.'] .badge {
+:is(.analysisTour, .scanWorkspace) .inspectionMap [data-id*='.'] .badge {
   display: none;
 }
-.analysisTour .inspectionMap [data-id*='.'] .block small {
+:is(.analysisTour, .scanWorkspace) .inspectionMap [data-id*='.'] .block small {
   display: block;
   font-size: 13px;
 }
-.analysisTour .inspectionMap [data-id*='.'] .block strong {
+:is(.analysisTour, .scanWorkspace) .inspectionMap [data-id*='.'] .block strong {
   font-size: 16px;
 }
-.analysisTour .inspectionMap > p {
+:is(.analysisTour, .scanWorkspace) .inspectionMap > p {
   max-width: 80%;
   background: var(--paper);
   overflow-wrap: anywhere;
@@ -92,10 +92,6 @@ dialog.analysisTour {
 .tourLog [aria-current='step'] {
   color: var(--accent);
   background: var(--hover);
-}
-.tourLog summary {
-  cursor: pointer;
-  padding: 8px 0;
 }
 .tourControls {
   position: sticky;

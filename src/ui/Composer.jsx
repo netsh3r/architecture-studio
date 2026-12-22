@@ -7,6 +7,7 @@ import { download } from './Source.jsx'
 import { pretty } from '../shared/scaffold.mjs'
 import { SheetDialog } from './SheetDialog.jsx'
 import { ModelPicker } from './ModelPicker.jsx'
+import { AutoTextarea } from './Controls.jsx'
 import { TrialButton } from './flow/Trial.jsx'
 
 function Changes({ proposal: { base, next, review }, evidence }) {
@@ -204,7 +205,7 @@ function RequestForm({
             <form className="fields" onSubmit={send}>
               <label>
                 Что не подходит и как изменить?
-                <textarea
+                <AutoTextarea
                   required
                   rows={4}
                   maxLength={4000}
@@ -235,7 +236,7 @@ function RequestForm({
     )
   return (
     <form className="composer" aria-busy={!!job} onSubmit={send}>
-      <textarea
+      <AutoTextarea
         rows={2}
         title={placeholder}
         maxLength={4000}

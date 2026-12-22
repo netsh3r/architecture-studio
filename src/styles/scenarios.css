@@ -71,8 +71,6 @@
   color: var(--accent);
 }
 .scenarioRoute .sourceLine summary {
-  min-height: 30px;
-  padding-block: 6px;
   font-size: 13px;
 }
 .scenarioOutcome {

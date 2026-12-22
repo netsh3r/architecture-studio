@@ -133,11 +133,6 @@
   padding: 8px 0;
   border: none;
 }
-.reviewPanel summary {
-  cursor: pointer;
-  padding: 10px 0;
-  color: var(--accent);
-}
 .proofList pre {
   overflow: auto;
   padding: 12px;

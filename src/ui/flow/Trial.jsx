@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { arrange } from '../../shared/graph.mjs'
 import { methodNode } from '../../diagram/walk.mjs'
 import { Canvas } from '../Canvas.jsx'
+import { AutoTextarea } from '../Controls.jsx'
 import { Review } from '../Review.jsx'
 import { SheetDialog } from '../SheetDialog.jsx'
 import { useMethodSource } from '../Workspace.jsx'
@@ -214,7 +215,7 @@ function Trial({ model, live, initial, close }) {
               )}
               <label>
                 Мок-данные · JSON
-                <textarea
+                <AutoTextarea
                   rows={6}
                   disabled={busy}
                   maxLength={8192}

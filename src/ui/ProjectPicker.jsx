@@ -1,12 +1,11 @@
 import React, { useState } from 'react'
-import { createPortal } from 'react-dom'
-import { Assembly } from './Assembly.jsx'
+import { beginScan } from './Scan.jsx'
 import { FolderOpen, History, Waypoints } from 'lucide-react'
 import { projectId, request } from './store.jsx'
 
 const recentKey = 'kontur.recent'
 
-export function ProjectPicker() {
+export function ProjectPicker({ start, close, report }) {
   const [path, setPath] = useState('')
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
@@ -14,6 +13,7 @@ export function ProjectPicker() {
 
   async function openFolder(folder) {
     setError('')
+    let scan
     try {
       if (!folder) {
         setProgress('Выберите папку в Finder…')
@@ -21,27 +21,37 @@ export function ProjectPicker() {
         if (!folder) return
         setPath(folder)
       }
-      const controller = new AbortController()
-      const update = (step) => setProgress({ ...step, controller })
-      update({ title: 'Проверяю папки', detail: folder })
-      const project = await request('/projects', { folder }, controller.signal, update)
+      close()
+      scan = beginScan(start)
+      const { controller, progress } = scan
+      const project = await request('/projects', { folder }, controller.signal, progress)
       if (controller.signal.aborted) return
       const others = recent.filter((item) => item.id !== project.id)
-      sessionStorage.setItem('kontur.analyze.' + project.id, '1')
       localStorage.setItem(recentKey, JSON.stringify([project, ...others.slice(0, 5)]))
-      if (project.id === projectId) location.reload()
-      else location.hash = 'project=' + project.id
+      function enterProject(initialFile, stepwise) {
+        const key = 'kontur.analyze.' + project.id
+        const { inventory, results } = scan.snapshot()
+        try {
+          const state = { inventory, results, initialFile, stepwise, project: project.name }
+          sessionStorage.setItem(key, JSON.stringify(state))
+        } catch {
+          sessionStorage.setItem(key, '1')
+        }
+        if (project.id === projectId) location.reload()
+        else location.hash = 'project=' + project.id
+      }
+      start({ ...scan.snapshot(), enterProject })
     } catch (reason) {
-      if (reason.name !== 'AbortError') setError(reason.message)
+      if (reason.name === 'AbortError') return
+      if (scan) {
+        start(null)
+        report(reason.message)
+      } else setError(reason.message)
     } finally {
       setProgress('')
     }
   }
 
-  if (progress?.controller) {
-    const player = { steps: [], job: progress, finish: () => setProgress('') }
-    return createPortal(<Assembly player={player} />, document.body)
-  }
   return (
     <fieldset className="projectPicker" disabled={!!progress}>
       <button className="primary" onClick={() => openFolder()}>

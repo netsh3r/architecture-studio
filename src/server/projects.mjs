@@ -63,8 +63,21 @@ function latestChange(previous, index) {
 export async function refresh(p, force = false, progress) {
   const scanInterval = p.watch ? 2000 : 5000
   if (!force && p.index && Date.now() - p.at < scanInterval) return p.index
-  p.pending ??= scan(p.root, p.index, progress)
+  // Ручному запуску нужен собственный обход, даже если индекс сейчас обновляет фоновый опрос.
+  while (progress && p.pending) await p.pending
+  p.pending ??= scan(p.root, progress ? undefined : p.index, progress)
     .then((index) => {
+      const unchanged =
+        progress &&
+        p.index?.version === index.version &&
+        !p.index.errors.length &&
+        !index.errors.length &&
+        p.index.entries.size === index.entries.size &&
+        [...index.entries].every(([file, entry]) => p.index.entries.get(file)?.text === entry.text)
+      if (unchanged) {
+        p.at = Date.now()
+        return p.index
+      }
       if (p.index !== index) {
         index.edit = latestChange(p.index, index)
         prepareModel(p.file, index)
@@ -419,7 +432,7 @@ export async function projectApi(p, url, body, progress) {
     return {
       model: refreshPreview(p.file, idx),
       version: idx.version,
-      reused: previousIndex === idx,
+      reused: !progress && previousIndex === idx,
     }
   }
   if (url === '/watch') return configureWatch(p, body)

@@ -110,12 +110,6 @@
 .entryAddress small {
   display: block;
 }
-.entryRoute > summary {
-  color: var(--accent);
-  cursor: pointer;
-  min-height: 44px;
-  padding-block: 11px;
-}
 .entryRoute > .scenarioRoute {
   margin-top: 6px;
 }
