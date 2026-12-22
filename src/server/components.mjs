@@ -1,0 +1,175 @@
+import { basename, dirname, extname } from 'node:path'
+import { componentOrigin } from '../shared/graph.mjs'
+
+const suffix = /(Controller|Repository|Service|Mapper|Page|Screen|ViewModel|Store|Form)$/
+
+function stem(name) {
+  const subject = name.replace(/^I(?=[A-Z])/, '').replace(suffix, '')
+  return subject
+    .replace(/ies$/, 'y')
+    .replace(/([^s])s$/, '$1')
+    .toLowerCase()
+}
+
+function domainGroups(files) {
+  const domains = new Map()
+  for (const { file } of files) {
+    const feature = file.match(/(?:^|\/)(?:features|modules|domains)\/([^/]+)\//i)
+    const name = basename(file, extname(file))
+    const controller = name.match(/^(.+)Controller$/)
+    const subject = feature?.[1] || controller?.[1]
+    if (!subject || subject === 'Base') continue
+    domains.set(stem(subject), subject)
+  }
+  return domains
+}
+
+function frameworkGroup(file, role, domains) {
+  if (role === 'mobile' && !file.includes('/lib/')) {
+    if (/(^|\/)(android|ios)\//.test(file)) return 'Платформы'
+  }
+  if (role === 'mobile') {
+    const screen = file.match(/(?:^|\/)lib\/ui\/([^/]+)\//)
+    if (screen) return screen[1]
+    if (/(^|\/)assets\//.test(file)) return 'Ресурсы'
+  }
+  if (role === 'web' && domains.size) {
+    const shared = file.match(/(?:^|\/)shared\/([^/]+)\//)
+    if (shared) return 'Общие · ' + shared[1]
+    if (/\/(pages|widgets)\//.test(file)) return 'Экраны и виджеты'
+    if (/\/(assets|styles)\//.test(file)) return 'Оформление'
+    return 'Оболочка приложения'
+  }
+  if (role === 'api' && domains.size && file.endsWith('.cs')) {
+    const data = /\/(Context|Migrations|Models|Repositories|Filtering)\//.test(file)
+    const shared = /\/(Interfaces|Configuration|Observability|Middleware)\//.test(file)
+    if (data) return 'Доступ к данным'
+    if (shared) return 'Инфраструктура'
+    if (/\/Host\/[^/]+$/.test(file)) return 'Запуск сервера'
+  }
+}
+
+function responsibility(file, domains, callers, prefixes, role) {
+  const feature = file.match(/(?:^|\/)(?:features|modules|domains)\/([^/]+)\//i)
+  if (feature) return feature[1]
+  const name = basename(file, extname(file))
+  if (domains.has(stem(name))) return domains.get(stem(name))
+  const consumers = callers.get(file)
+  if (consumers?.size === 1 && suffix.test(name)) return [...consumers][0]
+  if (file.endsWith('.cs') && suffix.test(name)) {
+    const domain = [...domains.keys()].filter((key) => key.endsWith(stem(name)))
+    if (domain.length === 1) return domains.get(domain[0])
+  }
+  const folders = dirname(file).split('/')
+  const folder = folders.find((key) => domains.has(stem(key)))
+  if (folder) return domains.get(stem(folder))
+  const pages = file.match(/\/pages\/([^/]+)/)?.[1]?.toLowerCase()
+  const matches = pages && [...domains.keys()].filter((key) => pages.startsWith(key))
+  if (matches?.length === 1) return domains.get(matches[0])
+  if (/\/(state|data)\/[^/]+\.dart$/.test(file)) {
+    const prefix = name.split('_')[0]
+    if (prefixes.get(dirname(file) + '/' + prefix)?.length >= 2 && prefix.length > 2) {
+      return prefix
+    }
+  }
+  return frameworkGroup(file, role, domains)
+}
+
+function controllerCalls(functions, symbols) {
+  const callers = new Map()
+  for (const fn of functions) {
+    const controller = fn.typeName?.match(/^(.+)Controller$/)?.[1]
+    if (!controller) continue
+    for (const id of fn.calls) {
+      const target = symbols.get(id)
+      if (target?.unit !== fn.unit || target.file === fn.file) continue
+      if (!callers.has(target.file)) callers.set(target.file, new Set())
+      callers.get(target.file).add(controller)
+    }
+  }
+  return callers
+}
+
+function moduleRoots(files, index) {
+  const paths = new Set(files.map((item) => item.file))
+  const roots = new Map()
+  const imports = new Map()
+  for (const file of paths) {
+    const peers = index.get(file).imports.filter(({ target }) => {
+      return paths.has(target) && dirname(target) === dirname(file)
+    })
+    imports.set(file, new Set(peers.map(({ target }) => target)))
+  }
+  const entries = new Set()
+  const families = new Map()
+  const consumers = new Map()
+  for (const peers of imports.values()) {
+    for (const peer of peers) consumers.set(peer, (consumers.get(peer) || 0) + 1)
+  }
+  for (const [file, peers] of imports) {
+    const prefix = file.slice(0, -extname(file).length) + '-'
+    const family = [...peers].filter((peer) => peer.startsWith(prefix))
+    for (const peer of family) families.set(peer, file)
+    // Общий импорт сам по себе не делает вспомогательный файл отдельным компонентом.
+    const exclusive = [...peers].filter((peer) => consumers.get(peer) === 1)
+    if (exclusive.length >= 3 || family.length) entries.add(file)
+  }
+  for (const entry of entries) {
+    const queue = [entry]
+    const visited = new Set()
+    for (let i = 0; i < queue.length; i++) {
+      const file = queue[i]
+      if (visited.has(file) || (file !== entry && entries.has(file))) continue
+      if (families.has(file) && families.get(file) !== entry && file !== entry) continue
+      visited.add(file)
+      if (!roots.has(file)) roots.set(file, new Set())
+      roots.get(file).add(entry)
+      queue.push(...imports.get(file))
+    }
+  }
+  const used = new Set()
+  for (const [file, owners] of roots) {
+    if (owners.size !== 1 || owners.has(file)) continue
+    used.add([...owners][0])
+  }
+  for (const entry of entries) if (!used.has(entry)) roots.delete(entry)
+  return roots
+}
+
+export function assignComponents(files, functions, discovery) {
+  const symbols = new Map(functions.map((fn) => [fn.id, fn]))
+  const callers = controllerCalls(functions, symbols)
+  const units = Map.groupBy(files, (item) => item.unit)
+  const origins = new Map()
+  const roles = new Map()
+  for (const group of discovery.groups.values()) {
+    roles.set(group.id, group.role)
+  }
+  for (const [unit, members] of units) {
+    if (!unit) continue
+    const domains = domainGroups(members)
+    const roots = moduleRoots(members, discovery.files)
+    const dart = members.filter(({ file }) => file.endsWith('.dart'))
+    const prefixes = Map.groupBy(dart, ({ file }) => {
+      return dirname(file) + '/' + basename(file).split('_')[0]
+    })
+    for (const item of members) {
+      const { file } = item
+      const domain = responsibility(file, domains, callers, prefixes, roles.get(unit))
+      const candidates = roots.get(file)
+      const entry = candidates?.size === 1 && [...candidates][0]
+      item.origin = componentOrigin(file)
+      item.basis = 'path'
+      if (entry) {
+        item.origin = '@part:' + entry
+        item.basis = 'imports'
+      }
+      if (domain) {
+        item.origin = '@part:domain/' + domain
+        item.basis = 'domain'
+      }
+      origins.set(file, item.origin)
+    }
+  }
+  for (const fn of functions) fn.origin = origins.get(fn.file)
+}

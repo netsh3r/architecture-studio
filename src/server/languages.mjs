@@ -126,12 +126,17 @@ function dartMethod(body) {
   }
 }
 
-function declarationAt(node) {
+function declarationAt(node, type) {
   if (node.type === 'function_body' || node.type === 'declaration') return dartMethod(node)
   const field = (name) => node.childForFieldName(name)
   const value = field('value')
+  const objectField = node.type === 'pair' && type?.kind === 'Объект'
+  const property = objectField && node.parent.parent?.type === 'variable_declarator'
+  const variable = ['variable_declarator', 'field_definition', 'public_field_definition'].includes(
+    node.type,
+  )
   const isBinding =
-    ['variable_declarator', 'field_definition', 'public_field_definition'].includes(node.type) &&
+    (property || variable) &&
     ['arrow_function', 'function', 'function_expression'].includes(value?.type)
   const signature = node.type === 'method_signature' && field('parameters')
   if (!isBinding && !signature && !declaration.test(node.type)) return null
@@ -140,6 +145,7 @@ function declarationAt(node) {
   const name =
     field('name') ??
     field('property') ??
+    (property ? field('key') : null) ??
     declarator?.childForFieldName('declarator') ??
     node.namedChildren.find((child) => /^(simple_identifier|identifier|name)$/.test(child.type))
   if (!name?.text) return null
@@ -149,8 +155,15 @@ function declarationAt(node) {
     value?.childForFieldName('parameters') ??
     declarator?.childForFieldName('parameters') ??
     node.namedChildren.find((child) => child.type.endsWith('parameters'))
+  const parameters = params?.namedChildren.filter((child) => child.type === 'parameter') || []
+  let arity
+  if (node.type === 'method_declaration' && !/\bparams\b/.test(params?.text)) {
+    const required = parameters.filter((param) => !param.text.includes('='))
+    arity = [required.length, parameters.length]
+  }
   return {
     name: name.text,
+    arity,
     line: node.startPosition.row + 1,
     end: node.endPosition.row + 1,
     range: [node.startIndex, node.endIndex],
@@ -159,10 +172,21 @@ function declarationAt(node) {
   }
 }
 
+function exportedObject(node) {
+  if (node.type !== 'variable_declarator' || node.parent.parent?.type !== 'export_statement') return
+  const value = node.childForFieldName('value')
+  if (value?.type !== 'object') return
+  return value.namedChildren.some((property) => {
+    if (property.type === 'method_definition') return true
+    const expression = property.childForFieldName('value')
+    return ['arrow_function', 'function_expression'].includes(expression?.type)
+  })
+}
+
 function declaredType(node, outer) {
   const type =
     /^(class|class_definition|class_declaration|class_specifier|struct_item|struct_declaration|struct_specifier|impl_item|interface_declaration|record_declaration|trait_item|enum_item|enum_declaration|extension_declaration|mixin_declaration)$/
-  if (!type.test(node.type)) return
+  if (!type.test(node.type) && !exportedObject(node)) return
   const key = node.type === 'impl_item' ? 'type' : 'name'
   const extension = node.childForFieldName('class')
   let name = node.childForFieldName(key)?.text || node.childForFieldName('id')?.text
@@ -171,6 +195,7 @@ function declaredType(node, outer) {
   if (!name) return
   const qualified = outer ? outer.name + '.' + name : name
   let kind = 'Класс'
+  if (node.type === 'variable_declarator') kind = 'Объект'
   if (/struct|impl_item/.test(node.type)) kind = 'Структура'
   if (/interface|trait/.test(node.type)) kind = 'Интерфейс'
   if (node.type === 'record_declaration') kind = 'Запись'
@@ -179,7 +204,11 @@ function declaredType(node, outer) {
   if (node.type === 'extension_declaration') kind = 'Расширение'
   const line = node.startPosition.row + 1
   const end = node.endPosition.row + 1
-  return { name: qualified, kind, line, end, uses: new Set() }
+  const parents = node.namedChildren.filter((child) =>
+    ['base_list', 'class_heritage'].includes(child.type),
+  )
+  const bases = parents.flatMap((child) => child.namedChildren.map((base) => base.text))
+  return { name: qualified, kind, line, end, bases, uses: new Set() }
 }
 
 function dartCall(node, owner) {
@@ -198,7 +227,7 @@ function dartCall(node, owner) {
 
 function rememberBinding(node, scope, bindings) {
   if (
-    !/^(parameter|variable_declaration|declaration|initialized_variable_definition|formal_parameter)$/.test(
+    !/^(parameter|required_parameter|lexical_declaration|variable_declaration|declaration|initialized_variable_definition|formal_parameter)$/.test(
       node.type,
     )
   ) {
@@ -207,20 +236,37 @@ function rememberBinding(node, scope, bindings) {
   const text = node.text.trim()
   const typed = text.match(/^(?:final\s+|late\s+|const\s+)*(_?[A-Z]\w*)(?:<[^>]+>)?\??\s+(\w+)\b/)
   const created = text.match(/^(?:final|var|const|let)\s+(\w+)\s*=\s*(?:new\s+)?(_?[A-Z]\w*)\s*\(/)
-  const key = typed?.[2] ?? created?.[1]
-  const type = typed?.[1] ?? created?.[2]
+  const annotated = text.match(/^(?:(?:const|let|var)\s+)?(\w+)\s*:\s*([A-Z]\w*)\b/)
+  const key = typed?.[2] ?? created?.[1] ?? annotated?.[1]
+  const type = typed?.[1] ?? created?.[2] ?? annotated?.[2]
   if (!key || !type) return
   if (!bindings.has(scope)) bindings.set(scope, new Map())
   bindings.get(scope).set(key, type)
 }
 
-function collectSymbols(root, top, symbols) {
+function collectSymbols(root, top, symbols, imports) {
   const bindings = new WeakMap()
   const classes = new WeakMap()
   const types = []
   const stack = [[root, top, null]]
   while (stack.length) {
     const [node, parent, outer] = stack.pop()
+    const constructor = node.type === 'new_expression' && node.childForFieldName('constructor')
+    if (constructor?.text === 'Worker') {
+      const first = node.childForFieldName('arguments')?.firstNamedChild
+      const path = first?.text.match(/^(?:(?:new URL|\w+Path)\(\s*)?['"]([^'"]+)['"]/)?.[1]
+      if (path) {
+        imports.push({ path, line: node.startPosition.row + 1, worker: true })
+      }
+    }
+    const loader = node.type === 'call_expression' && node.childForFieldName('function')?.text
+    const dynamic = loader === 'import' || loader === 'require'
+    const argument = dynamic && node.childForFieldName('arguments')?.firstNamedChild
+    const source = argument || node.childForFieldName('source')
+    if (source?.type === 'string') {
+      const path = source.text.slice(1, -1)
+      imports.push({ path, line: source.startPosition.row + 1, clause: node.firstNamedChild?.text })
+    }
     const declared = declaredType(node, outer)
     if (declared) types.push(declared)
     const type = declared || outer
@@ -229,7 +275,7 @@ function collectSymbols(root, top, symbols) {
       const name = node.text
       if (/^_*\p{Lu}/u.test(name)) type.uses.add(name)
     }
-    const definition = declarationAt(node)
+    const definition = declarationAt(node, type)
     if (definition) {
       if (type) definition.typeName = type.name
       if (type) classes.set(definition, type)
@@ -242,7 +288,11 @@ function collectSymbols(root, top, symbols) {
     const element = node.type === 'jsx_opening_element' || node.type === 'jsx_self_closing_element'
     if (element) {
       const name = node.childForFieldName('name')?.text
-      if (name && /^[A-Z]/.test(name)) owner.refs.add(name)
+      if (name && /^[A-Z]/.test(name)) {
+        owner.refs.add(name)
+        owner.sites ??= []
+        owner.sites.push({ name, line: node.startPosition.row + 1 })
+      }
     }
 
     if (node.type === 'selector') dartCall(node, owner)
@@ -250,7 +300,9 @@ function collectSymbols(root, top, symbols) {
       const target =
         node.childForFieldName('name') ?? node.childForFieldName('function') ?? node.firstNamedChild
       const called = target?.childForFieldName('name') ?? target
-      const reference = called?.text.replace(/<[^<>]+>$/, '').match(/[\p{L}_$][\p{L}\p{N}_$]*$/u)?.[0]
+      const reference = called?.text
+        .replace(/<[^<>]+>$/, '')
+        .match(/[\p{L}_$][\p{L}\p{N}_$]*$/u)?.[0]
       const object =
         target?.childForFieldName('object') ??
         target?.childForFieldName('expression') ??
@@ -263,7 +315,17 @@ function collectSymbols(root, top, symbols) {
         const line = node.startPosition.row + 1
         const args = node.childForFieldName('arguments')?.text.slice(0, 200)
         const receiver = object?.text
-        owner.sites.push({ name: reference, line, args, memberCall, receiver })
+        const site = { name: reference, line, args, memberCall, receiver }
+        if (node.type === 'invocation_expression') {
+          site.arity = node.childForFieldName('arguments')?.namedChildCount
+          if (/^Add(Scoped|Singleton|Transient|HttpClient)$/.test(reference)) {
+            const pair = called.text.match(/<([\w.]+)(?:,\s*([\w.]+))?>/)
+            const factory = args?.match(/=>\s*\w+\.GetRequiredService<([\w.]+)>\(\)/)
+            const concrete = pair?.[2] || factory?.[1]
+            if (pair && concrete) site.registration = [pair[1], concrete]
+          }
+        }
+        owner.sites.push(site)
         if (!memberCall) owner.refs.add(reference)
       }
     }
@@ -276,7 +338,9 @@ function collectSymbols(root, top, symbols) {
     for (const site of owner.sites || []) {
       if (!site.memberCall) continue
       const field = site.receiver.replace(/^(this|self)\./, '')
-      site.receiverType = bindings.get(owner)?.get(field) ?? bindings.get(type)?.get(field)
+      const moduleType = bindings.get(top)?.get(field)
+      site.receiverType =
+        bindings.get(owner)?.get(field) ?? bindings.get(type)?.get(field) ?? moduleType
     }
   }
   return types
@@ -319,7 +383,7 @@ function embeddedScript(text) {
   return parts.join('')
 }
 
-export async function readSymbols(file, language, text) {
+export async function readSymbols(file, language, text, imports = []) {
   const markup = language === 'Vue' || language === 'HTML'
   const code = markup ? embeddedScript(text) : text
   let grammar = grammars[language] ?? language.toLowerCase()
@@ -336,7 +400,7 @@ export async function readSymbols(file, language, text) {
     try {
       parser.setLanguage(await loadGrammar(grammar))
       tree = parser.parse(code)
-      types = collectSymbols(tree.rootNode, top, symbols)
+      types = collectSymbols(tree.rootNode, top, symbols, imports)
     } catch (error) {
       if (language !== 'Ruby') throw error
       symbols.length = 0

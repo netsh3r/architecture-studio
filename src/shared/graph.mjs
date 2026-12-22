@@ -2,9 +2,18 @@ import { graphlib, layout } from '@dagrejs/dagre'
 import { validate, kinds } from './model.mjs'
 export const edgeKey = (e) => e.source + ':' + e.target + ':' + encodeURIComponent(e.label || '')
 
+export function componentOrigin(file) {
+  const folder = file.split('/').slice(0, -1).join('/')
+  const generic = /(^|\/)(src|lib|app|main|client|server|web|api|backend|frontend)$/
+  return '@part:' + (folder && !generic.test(folder) ? folder : file)
+}
+
 export function operationEvidence(functions) {
   const evidence = new Map()
   for (const fn of functions) {
+    for (const { edge, line } of fn.imports || []) {
+      if (!evidence.has(edgeKey(edge))) evidence.set(edgeKey(edge), { file: fn.file, line })
+    }
     for (const op of fn.operations || []) {
       if (!op.to || op.to === fn.unit || !Number.isInteger(op.line) || op.line < 1) continue
       const source = op.reverse ? op.to : fn.unit

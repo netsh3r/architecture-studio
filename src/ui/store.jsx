@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef } from 'react'
 import { validate } from '../shared/model.mjs'
 import { reconcile } from '../shared/reconcile.mjs'
+import { rememberRemoval } from '../shared/exclusions.mjs'
 export const projectId = location.hash.match(/^#project=([a-f0-9]{20})$/)?.[1]
 window.addEventListener('hashchange', () => location.reload())
 export async function request(url, body, signal) {
@@ -99,6 +100,10 @@ export function useStudio() {
   }
   function edit(model, mode = 'edit') {
     validate(model)
+    if (projectId && mode === 'edit') {
+      const exclusions = rememberRemoval(model, s.model, model)
+      if (exclusions.length || model.exclusions) model = { ...model, exclusions }
+    }
     if (mode === 'undo') {
       s.future.push(s.model)
       s.past.pop()

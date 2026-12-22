@@ -2,6 +2,7 @@ import { focusedCode } from './analysis-focus.mjs'
 import { collectHttpFailures, failureLines, visibleHttpFailures } from './analysis-http.mjs'
 import { edgeKey, operationEvidence } from '../shared/graph.mjs'
 import { schemaCatalog } from '../shared/schema.mjs'
+import { visibleGraph } from '../shared/exclusions.mjs'
 
 const documentation = /\.(mdx?|rst|txt|adoc)$/i
 const priority = /(^|\/)(architecture|архитектур|domain|decisions|adr|requirements)/i
@@ -278,7 +279,7 @@ export function mergeAnalysis(current, proposed, baseline) {
   const original = new Map(baseline.nodes.map((node) => [node.id, node]))
   const nodes = new Map(proposed.nodes.map((node) => [node.id, node]))
   const active = new Set(current.nodes.map((node) => node.id))
-  const removed = [...original.keys()].filter((id) => !active.has(id))
+  const removed = current.exclusions ? [] : [...original.keys()].filter((id) => !active.has(id))
   for (const id of removed) nodes.delete(id)
   for (const node of current.nodes) {
     const base = original.get(node.id)
@@ -306,5 +307,10 @@ export function mergeAnalysis(current, proposed, baseline) {
     return !indexed.has(key) || existing.has(key)
   })
   const additions = suggested.filter((edge) => !existing.has(edgeKey(edge)))
-  return { ...current, nodes: [...nodes.values()], edges: [...current.edges, ...additions] }
+  const merged = {
+    ...current,
+    nodes: [...nodes.values()],
+    edges: [...current.edges, ...additions],
+  }
+  return visibleGraph(merged, current.exclusions)
 }

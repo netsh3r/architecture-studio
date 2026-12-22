@@ -2,10 +2,12 @@ import { z } from 'zod'
 export const kinds = {
   client: 'Веб-клиент',
   mobile: 'Приложение',
+  native: 'Нативное приложение',
   service: 'Сервис',
   database: 'База данных',
   queue: 'Очередь',
   worker: 'Обработчик',
+  library: 'Библиотека',
   cache: 'Кэш',
   external: 'Внешняя система',
 }
@@ -104,6 +106,14 @@ const shape = base.extend({
   nodes: z.array(sourcedNode),
   edges: z.array(base.shape.edges.element),
   c4: architecture.optional(),
+  exclusions: z
+    .array(
+      z.strictObject({
+        unit: id.optional(),
+        key: str(8192),
+      }),
+    )
+    .optional(),
   plans: z.array(plan).max(500).optional(),
   scenarios: scenarios.optional(),
 })

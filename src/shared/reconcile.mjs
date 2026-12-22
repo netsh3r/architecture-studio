@@ -37,6 +37,12 @@ export function reconcile(base, draft, current) {
   const nodes = versions.map((m) => new Map(m.nodes.map((node) => [node.id, node])))
   const edges = versions.map((m) => Map.groupBy(m.edges, (e) => e.source + ' → ' + e.target))
   const c4 = choose(base.c4, draft.c4, current.c4, 'C4')
+  const exclusions = choose(
+    base.exclusions,
+    draft.exclusions,
+    current.exclusions,
+    'Исключения карты',
+  )
   const plans = versions.map((m) => new Map(m.plans?.map((plan) => [plan.scope, plan])))
   const merged = combine(plans, choose)
   const scenarios = versions.map((m) => new Map(m.scenarios?.map((item) => [item.id, item])))
@@ -46,6 +52,7 @@ export function reconcile(base, draft, current) {
     nodes: combine(nodes, mergeNode),
     edges: combine(edges, choose).flat(),
     ...(c4 && { c4 }),
+    ...(exclusions && { exclusions }),
     ...(merged.length && { plans: merged }),
     ...(versions.some((m) => m.scenarios) && { scenarios: paths }),
   })

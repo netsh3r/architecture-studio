@@ -8,6 +8,13 @@ const runtimes = {
   extension: ['worker', 'Расширение VS Code'],
   tests: ['worker', 'Тесты'],
   app: ['service', 'Приложение'],
+  shared: ['library', 'Общая библиотека'],
+  terminal: ['worker', 'Терминал'],
+  scripts: ['worker', 'Скрипты'],
+  swift: ['native', 'Приложение Swift'],
+  bridge: ['service', 'Мост Node.js'],
+  proxy: ['service', 'Обратный прокси nginx'],
+  mcp: ['service', 'Адаптер MCP'],
 }
 
 const manifests = new Set([
@@ -19,6 +26,7 @@ const manifests = new Set([
   'build.gradle',
   'build.gradle.kts',
   'package.swift',
+  'pubspec.yaml',
   'composer.json',
   'gemfile',
 ])
@@ -42,42 +50,67 @@ function scopeFor(file, roots) {
 
 function roleFor({ file, text }, extension) {
   const sample = text.slice(0, 32000)
-  const testFile = /(^|\/)(__tests__|tests?|spec)\/|[._](test|spec)\.|test_.*\.py$|Test\.(java|kt)$/i
+  const testFile =
+    /(^|\/)(__tests__|tests?|spec)\/|[._](test|spec)\.|test_.*\.py$|Test\.(java|kt)$/i
   const frontend = /createRoot\(|ReactDOM\.|createApp\(|from ['"]react['"]/
   if (testFile.test(file)) return 'tests'
   if (extension || /require\(['"]vscode['"]\)/.test(sample)) return 'extension'
+  if (/(^|\/)terminal\//i.test(file)) return 'terminal'
+  if (/\.swift$/i.test(file)) return 'swift'
+  const node =
+    /['"](?:node:|(?:https?|child_process|net|fs)['"])/.test(sample) ||
+    /\bprocess\.(?:argv|env|stdin|stdout)\b/.test(sample)
+  const bridge = /(?:^|[\/._-]|node)bridge(?:[\/._-]|$)/i.test(file)
+  if (bridge && (node || serverSignals.some((pattern) => pattern.test(sample)))) return 'bridge'
+  if (/(^|\/)scripts?\//i.test(file) || /\.(sh|zsh|command|ps1)$/i.test(file)) return 'scripts'
+  if (/^#!.*\bnode\b/.test(sample) && !serverSignals.some((p) => p.test(sample))) return 'scripts'
   const mobileImport =
     /^\s*import\s+(?:android\.|androidx\.|SwiftUI|.*['"](?:react-native|package:flutter\/))/m
   if (mobileImport.test(sample)) return 'mobile'
   const workerFile = /(^|\/)(workers?|consumers?)([./]|$)/i.test(file)
   const workerEntry = /^\s*@(RabbitListener|KafkaListener|celery\.task)\b|\bparentPort\.\w+\(/m
   if (workerFile || workerEntry.test(sample)) return 'worker'
+  if (/(^|\/)shared\//i.test(file)) return
   if (serverSignals.some((pattern) => pattern.test(sample))) return 'api'
-  if (browser.test(sample) || frontend.test(sample) || /\.(jsx|tsx|vue|svelte|html|css)$/i.test(file))
-    return 'web'
-  if (/\bfetch\s*\(/.test(sample) && !/\bnode:/.test(sample)) return 'web'
+  const markup = /\.(jsx|tsx|vue|svelte|html|css)$/i.test(file)
+  if (browser.test(sample) || frontend.test(sample) || markup) return 'web'
+  if (/\bfetch\s*\(/.test(sample) && !node) return 'web'
   if (/(^|\/)(frontend|client|web|www|ui)([./]|$)/i.test(file)) return 'web'
   if (/(^|\/)(api|server|backend|controllers?)([./]|$)/i.test(file)) return 'api'
 }
 
-function inheritRoles(files, entries) {
-  const local = new Map(files.map((item) => [item.file, item]))
-  const imports = /(?:\bfrom\s+|\brequire\(\s*)['"](\.[^'"\n]+)['"]/g
-  for (let depth = 0; depth < 6; depth++) {
-    const owners = new Map()
-    for (const { file, role } of files) {
-      if (!role || role === 'tests') continue
-      for (const [, path] of entries.get(file).text.matchAll(imports)) {
-        const key = join(dirname(file), path)
-        const child = local.get(key) ?? local.get(key + '.ts') ?? local.get(key + '.js')
-        if (!child || child.role) continue
-        if (!owners.has(child)) owners.set(child, new Set())
-        owners.get(child).add(role)
-      }
+function localImports({ file, imports }, entries) {
+  const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json']
+  const result = []
+  for (const { path, line, clause, worker } of imports) {
+    if (worker || !path.startsWith('.')) continue
+    const base = join(dirname(file), path)
+    const source = base.replace(/\.js$/, '.ts')
+    const candidates = [base, source]
+    for (const ext of extensions) {
+      candidates.push(base + ext, join(base, 'index' + ext))
     }
-    if (!owners.size) break
-    for (const [child, roles] of owners) {
-      if (roles.size === 1) child.role = [...roles][0]
+    const target = candidates.find((candidate) => entries.has(candidate))
+    result.push({ target, line, clause })
+  }
+  return result
+}
+
+function inheritRoles(files) {
+  const queue = []
+  for (const item of files.values()) {
+    if (!item.role || item.role === 'tests') continue
+    queue.push([item, item.key])
+  }
+
+  // Каждая пара «файл и точка входа» проходит даже циклический граф один раз.
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const [item, key] = queue[cursor]
+    for (const { target, line } of item.imports) {
+      const child = files.get(target)
+      if (!child || child.role || child.consumers.has(key)) continue
+      child.consumers.set(key, { file: item.file, line })
+      queue.push([child, key])
     }
   }
 }
@@ -87,6 +120,59 @@ function defaultRole(roles) {
     if (roles.has(role)) return role
   }
   return 'app'
+}
+
+function launchFiles(entries) {
+  const launches = new Set()
+  for (const { file, text } of entries.values()) {
+    if (basename(file) !== 'package.json') continue
+    try {
+      const { scripts } = JSON.parse(text)
+      for (const command of Object.values(scripts || {})) {
+        const path = String(command).match(/^(?:node|tsx|ts-node)\s+["']?([\w./-]+\.[cm]?[jt]s)\b/)
+        if (path) launches.add(join(dirname(file), path[1]))
+      }
+    } catch {
+      // Незавершённый манифест не мешает разобрать сами исходники.
+    }
+  }
+  return launches
+}
+
+export function workerTarget(file, path) {
+  return path.startsWith('.') ? join(dirname(file), path) : path
+}
+
+function packageRoles(entries) {
+  const packages = new Map()
+  const references = new Map()
+  for (const { file, text } of entries.values()) {
+    const name = basename(file).toLowerCase()
+    const root = dirname(file) === '.' ? '' : dirname(file)
+    if (name === 'pubspec.yaml' && /^\s+sdk:\s*flutter\b/m.test(text)) {
+      packages.set(root, { root, role: 'mobile' })
+    }
+    if (name === 'package.json') {
+      if (/"react-scripts"\s*:/.test(text)) packages.set(root, { root, role: 'web' })
+      if (/"@modelcontextprotocol\/sdk"\s*:/.test(text)) packages.set(root, { root, role: 'mcp' })
+    }
+    if (!name.endsWith('.csproj') || !/Sdk="Microsoft\.NET\.Sdk\.Web"/i.test(text)) continue
+    packages.set(root, { root, role: 'api' })
+    for (const match of text.matchAll(/<ProjectReference\s+Include="([^"]+)"/gi)) {
+      const path = join(root, match[1].replaceAll('\\', '/'))
+      if (!entries.has(path)) continue
+      const library = dirname(path)
+      if (!references.has(library)) references.set(library, new Set())
+      references.get(library).add(root)
+    }
+  }
+  // Сборка с единственным хостом входит в процесс, общий контракт остаётся библиотекой.
+  for (const [library, parents] of references) {
+    if (packages.has(library)) continue
+    const host = packages.get(parents.values().next().value)
+    packages.set(library, parents.size === 1 ? host : { root: library, role: 'shared' })
+  }
+  return packages
 }
 
 export function discover(entries, selected, moduleId) {
@@ -100,32 +186,96 @@ export function discover(entries, selected, moduleId) {
     if (/"vscode"\s*:/.test(text)) extensions.add(root)
   }
 
-  const packages = new Map()
+  const launches = launchFiles(entries)
+  const packages = packageRoles(entries)
+  const flutter = [...packages.values()]
+    .filter((item) => item.role === 'mobile')
+    .map((item) => item.root)
+  const workers = new Set()
+  const swiftRoots = new Set()
   for (const entry of selected) {
-    const root = scopeFor(entry.file, roots)
-    if (!packages.has(root)) packages.set(root, [])
-    const role = roleFor(entry, extensions.has(root))
-    packages.get(root).push({ file: entry.file, role })
-  }
-
-  const groups = new Map()
-  const owners = new Map()
-  for (const [root, files] of packages) {
-    inheritRoles(files, entries)
-    const roles = new Set(files.map((item) => item.role))
-    const fallback = defaultRole(roles)
-    for (const item of files) {
-      const role = item.role ?? fallback
-      const key = root + '/' + role
-      if (!groups.has(key)) {
-        const [kind, title] = runtimes[role]
-        const prefix = root && basename(root) !== role ? basename(root) + ' · ' : ''
-        const name = prefix + title
-        const id = moduleId(key, groups)
-        groups.set(key, { key, id, name: name.slice(0, 64), kind, langs: new Set(), count: 0 })
-      }
-      owners.set(item.file, groups.get(key).id)
+    if (entry.language === 'Swift' && /\bimport UIKit\b/.test(entry.text)) {
+      swiftRoots.add(scopeFor(entry.file, roots))
+    }
+    for (const ref of entry.imports) {
+      if (!ref.worker) continue
+      const target = workerTarget(entry.file, ref.path)
+      if (entries.has(target)) workers.add(target)
     }
   }
-  return { groups, owners }
+  const files = new Map()
+  const roles = new Map()
+  for (const entry of selected) {
+    const { file, text } = entry
+    let root = scopeFor(file, roots)
+    const platform = flutter.find((app) => {
+      const prefix = app ? app + '/' : ''
+      return file.startsWith(prefix + 'ios/') || file.startsWith(prefix + 'android/')
+    })
+    const owner = packages.get(platform ?? root)
+    let role = roleFor(entry, extensions.has(root))
+    if (owner && !['tests', 'scripts', 'worker'].includes(role)) {
+      root = owner.root
+      role = owner.role
+    }
+    if (/nginx.*\.conf(?:\.template)?$/i.test(file) && /\bproxy_pass\s/.test(text)) role = 'proxy'
+    if (role === 'swift' && swiftRoots.has(root)) role = 'mobile'
+    if (workers.has(file) && role !== 'tests') role = 'worker'
+    if (!role && launches.has(file)) role = 'scripts'
+    const key = root + '/' + role
+    const launch = launches.has(file) || /\b(?:createServer|FastAPI|Flask)\s*\(/.test(text)
+    const imports = localImports(entry, entries)
+    const consumers = new Map()
+    files.set(file, { file, root, role, key, launch, imports, consumers })
+    if (!roles.has(root)) roles.set(root, new Set())
+    roles.get(root).add(role)
+  }
+
+  const imported = new Set()
+  for (const item of files.values()) {
+    if (item.role === 'tests') continue
+    for (const edge of item.imports) imported.add(edge.target)
+  }
+  const byRole = Map.groupBy(files.values(), (item) => item.key)
+  for (const group of byRole.values()) {
+    const starts = group.filter(({ role, launch, file }) => {
+      if (!['api', 'bridge', 'scripts', 'worker'].includes(role)) return false
+      return workers.has(file) || launches.has(file) || (launch && !imported.has(file))
+    })
+    if (starts.length < 2) continue
+    for (const item of starts) item.key += '/' + item.file
+  }
+  inheritRoles(files)
+  const rootsByKey = new Map(Array.from(files.values(), (item) => [item.key, item]))
+  const groups = new Map()
+  const owners = new Map()
+  for (const item of files.values()) {
+    const { file, root, consumers } = item
+    const parent = rootsByKey.get(consumers.keys().next().value)
+    let role = item.role || parent?.role
+    if (consumers.size > 1) role = 'shared'
+    role ??= defaultRole(roles.get(root))
+    let key = root + '/' + role
+    if (consumers.size === 1) key = parent.key
+    if (item.role) key = item.key
+    if (!groups.has(key)) {
+      const [kind, title] = runtimes[role]
+      const prefix = root && basename(root) !== role ? basename(root) + ' · ' : ''
+      const entry = rootsByKey.get(key)
+      const suffix = entry && key.endsWith('/' + entry.file) ? ' · ' + entry.file : ''
+      const name = prefix + title + suffix
+      const id = moduleId(key, groups)
+      groups.set(key, {
+        key,
+        id,
+        role,
+        kind,
+        name: name.slice(0, 64),
+        langs: new Set(),
+        count: 0,
+      })
+    }
+    owners.set(file, groups.get(key).id)
+  }
+  return { groups, owners, files }
 }

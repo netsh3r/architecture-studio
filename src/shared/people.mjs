@@ -4,7 +4,7 @@ function roleName(name) {
 
 export function architecturePeople(model) {
   const nodes = new Map(model.nodes.map((node) => [node.id, node]))
-  const clients = model.nodes.filter((node) => node.kind === 'client' || node.kind === 'mobile')
+  const clients = model.nodes.filter((node) => ['client', 'mobile', 'native'].includes(node.kind))
   const delivery = nodes.has('orders') && clients.some((node) => node.id === 'web')
   const people =
     model.c4?.people ??

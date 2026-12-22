@@ -7,6 +7,7 @@ import { SheetDialog } from './SheetDialog.jsx'
 import { Composer } from './Composer.jsx'
 import { applyComponents, componentDraft, insideGraph, saveInside } from '../diagram/inside.mjs'
 import { edgeKey } from '../shared/graph.mjs'
+import { rememberRemoval } from '../shared/exclusions.mjs'
 import { useComponentView } from './ComponentView.jsx'
 import { Explanation } from './Explanation.jsx'
 import { LevelFour } from './Details.jsx'
@@ -52,9 +53,9 @@ function PartForm({ part, save, remove, go }) {
           <Braces /> <span>{fn.name}()</span>
         </button>
       ))}
-      {part?.links && (
+      {part && (
         <button type="button" className="danger" onClick={remove}>
-          Удалить из плана
+          Убрать со схемы
         </button>
       )}
       <button className="primary">Сохранить компонент</button>
@@ -139,11 +140,14 @@ export function Inside({
   }
 
   function remove() {
-    const nodes = graph.nodes.filter((node) => node !== part)
-    const edges = graph.edges.filter(
-      (item) => item !== edge && item.source !== part?.id && item.target !== part?.id,
-    )
-    commit({ nodes, edges })
+    const nodes = graph.nodes.filter((node) => node.id !== part?.id)
+    const edges = graph.edges.filter((item) => {
+      if (edge && edgeKey(item) === edgeKey(edge)) return false
+      return item.source !== part?.id && item.target !== part?.id
+    })
+    const next = saveInside(model, unit.id, { nodes, edges })
+    const exclusions = rememberRemoval(model, graph, { nodes, edges }, unit.id)
+    if (change({ ...next, exclusions })) close()
   }
 
   function connect({ source, target, label }) {
@@ -269,7 +273,7 @@ export function Inside({
               {name(edge.source)} → {name(edge.target)}
             </strong>
             <p>{edge.label}</p>
-            {!proposal && !edge.basis && !edge.inferred && (
+            {!proposal && !edge.basis && (
               <button className="danger" onClick={remove}>
                 Удалить связь
               </button>

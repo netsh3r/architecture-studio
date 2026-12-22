@@ -1,6 +1,8 @@
 import { kinds } from '../shared/model.mjs'
 import { isResource } from './details.mjs'
 import { architecturePeople } from '../shared/people.mjs'
+import { visibleGraph } from '../shared/exclusions.mjs'
+import { componentOrigin, edgeKey } from '../shared/graph.mjs'
 const groups = {
   orders: [
     [
@@ -19,23 +21,19 @@ const groups = {
   ],
   notify: [['Обработчик события', 'Готовит текст уведомления о заказе.', 'receive']],
 }
-function componentKey({ file }) {
-  const folder = file.split('/').slice(0, -1).join('/')
-  const generic = /(^|\/)(src|lib|app|main|client|server|web|api|backend|frontend)$/
-  return folder && !generic.test(folder) ? folder : file
-}
 
 function methodName(signature) {
   return signature.split('(')[0].trim()
 }
 
-export function components(unit, functions, c4) {
+export function components(unit, functions, c4, pinned = new Set()) {
   const own = functions.filter((f) => f.unit === unit && f.id !== 'orders.stopBefore')
   const specs = c4?.components.filter((p) => p.unit === unit) || []
   if (specs.length) {
     const mapped = new Set(specs.flatMap((part) => part.functions.map(methodName)))
     const remaining = own.filter((fn) => !mapped.has(fn.name))
-    const inferred = components(unit, remaining)
+    const pinned = new Set(specs.map((part) => part.origin).filter(Boolean))
+    const inferred = components(unit, remaining, undefined, pinned)
     const groupsById = new Map(inferred.map((part) => [part.id, part]))
     const planned = specs.map((part) => {
       const group = groupsById.get(part.origin)
@@ -50,13 +48,24 @@ export function components(unit, functions, c4) {
     })
     return [...planned, ...groupsById.values()]
   }
-  if (own[0]?.file)
-    return [...Map.groupBy(own, componentKey)].map(([file, members]) => ({
-      id: '@part:' + file,
-      name: file.split('/').pop(),
-      description: file + ' · элементов кода ' + members.length,
-      members,
-    }))
+  if (own[0]?.file) {
+    const grouped = Map.groupBy(own, (fn) => {
+      const previous = componentOrigin(fn.file)
+      return pinned.has(previous) ? previous : fn.origin || previous
+    })
+    return [...grouped].map(([id, members]) => {
+      const file = id.slice(6)
+      const count = new Set(members.map((fn) => fn.file)).size
+      const title = file.split('/').pop()
+      const name = count > 1 ? title.replace(/\.[cm]?[jt]sx?$/, '') : title
+      return {
+        id,
+        name,
+        description: file + ' · файлов ' + count + ' · элементов кода ' + members.length,
+        members,
+      }
+    })
+  }
   const defaults = Object.hasOwn(groups, unit) ? groups[unit] : []
   const definitions = defaults.map(([name, description, ...keys], i) => ({
     id: String(i),
@@ -94,6 +103,7 @@ const verbs = {
 }
 export function indexedModel(model, source) {
   if (!model || !source) return model
+  source = visibleGraph(source, model.exclusions)
   const known = new Set(model.nodes.map((node) => node.id))
   const key = (edge) => JSON.stringify([edge.source, edge.target, edge.label])
   const linked = new Set(model.edges.map(key))
@@ -107,7 +117,7 @@ export function indexedModel(model, source) {
 export function architectureView(m, functions, level, unit) {
   const nodes = [],
     edges = [],
-    clients = m.nodes.filter((n) => ['client', 'mobile'].includes(n.kind)),
+    clients = m.nodes.filter((n) => ['client', 'mobile', 'native'].includes(n.kind)),
     delivery = m.nodes.some((n) => n.id === 'orders') && clients.some((n) => n.id === 'web')
   const linked = new Set()
   const link = (source, target, label) => {
@@ -157,7 +167,8 @@ export function architectureView(m, functions, level, unit) {
     nodes.push(...m.nodes.map(box))
     for (const person of people) {
       for (const { target, scenarios } of person.entries) {
-        const channel = target.kind === 'mobile' ? 'Через телефон' : 'Через браузер'
+        const channels = { mobile: 'Через телефон', native: 'Через приложение' }
+        const channel = channels[target.kind] || 'Через браузер'
         const label = m.c4 ? person.action : channel
         const action = scenarios.length === 1 ? scenarios[0].steps[0].action : label
         link(person.id, target.id, action)
@@ -193,12 +204,26 @@ export function architectureView(m, functions, level, unit) {
     )
     for (const p of parts) for (const e of p.links || []) link(p.id, '@part:' + e.to, e.label)
     const outside = new Set()
+    const excludedEdges = new Set(
+      (m.exclusions || []).filter((item) => !item.unit).map((item) => item.key),
+    )
+    const boundaries = new Set(m.edges.map(edgeKey))
+    const visible = (source, target, label) => {
+      const key = edgeKey({ source, target, label })
+      return boundaries.has(key) && !excludedEdges.has('edge:' + key)
+    }
     if (indexed.size) {
       for (const fn of functions) {
         if (fn.unit === unit || !m.nodes.some((node) => node.id === fn.unit)) continue
+        for (const { edge, next } of fn.imports || []) {
+          const target = owner(next)
+          if (!target || !visible(fn.unit, unit, edge.label)) continue
+          outside.add(fn.unit)
+          link(fn.unit, target, edge.label)
+        }
         for (const operation of fn.operations ?? []) {
           const target = owner(operation.next)
-          if (!target) continue
+          if (!target || !visible(fn.unit, unit, operation.label)) continue
           outside.add(fn.unit)
           link(fn.unit, target, operation.label)
         }
@@ -216,9 +241,17 @@ export function architectureView(m, functions, level, unit) {
     }
     for (const part of parts) {
       for (const member of part.members) {
+        for (const { edge } of member.imports || []) {
+          if (!visible(unit, edge.target, edge.label)) continue
+          if (!m.nodes.some((node) => node.id === edge.target)) continue
+          outside.add(edge.target)
+          link(part.id, edge.target, edge.label)
+        }
         for (const operation of member.operations ?? []) {
           const to = operation.to
           if (unit === to || !m.nodes.some((node) => node.id === to)) continue
+          const [source, target] = operation.reverse ? [to, unit] : [unit, to]
+          if (indexed.size && !visible(source, target, operation.label)) continue
           outside.add(to)
           if (operation.reverse) link(to, part.id, operation.label)
           else link(part.id, to, operation.label)
@@ -229,7 +262,7 @@ export function architectureView(m, functions, level, unit) {
       for (const f of p.members)
         for (const id of f.calls) {
           const [to, fallback] = id.split('.')
-          if (to !== unit && f.operations?.some((op) => op.next === id)) continue
+          if (to !== unit && (indexed.size || f.operations?.some((op) => op.next === id))) continue
           const name = functionNames.get(id) ?? fallback
           if (to !== unit && m.nodes.some((n) => n.id === to)) outside.add(to)
           link(p.id, to === unit ? owner(id) : outside.has(to) ? to : null, name + '()')
@@ -241,9 +274,9 @@ export function architectureView(m, functions, level, unit) {
       }
     nodes.push(...m.nodes.filter((n) => outside.has(n.id)).map((n) => ({ ...box(n), inside: false })))
   }
-  return {
-    nodes,
-    edges,
-    boundary: level === 2 ? m.title : level === 3 ? m.nodes.find((n) => n.id === unit)?.name : null,
+  const boundary = level === 3 ? m.nodes.find((node) => node.id === unit)?.name : null
+  if (level === 3 && unit) {
+    return visibleGraph({ nodes, edges, boundary }, m.exclusions, unit)
   }
+  return { nodes, edges, boundary: level === 2 ? m.title : null }
 }

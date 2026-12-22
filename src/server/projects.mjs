@@ -7,6 +7,12 @@ import { studioPath } from './paths.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { scan, digest } from './repository.mjs'
+import { withObservations } from './facts.mjs'
+import { reviewModel } from './levels.mjs'
+import { mergeAnalysis } from './analysis.mjs'
+import { rememberRemoval, visibleGraph } from '../shared/exclusions.mjs'
+import { edgeKey } from '../shared/graph.mjs'
+import { retainScenarios, validate } from '../shared/model.mjs'
 import { followNotes } from './follow.mjs'
 import { overview, readFrames, record, testManifest } from './recordings.mjs'
 import { debugPlan } from './suites.mjs'
@@ -113,8 +119,37 @@ function prepareModel(file, index) {
     if (cachedText(backup) === undefined) replaceSnapshot(backup, saved)
   }
   if (!manual && saved !== next) replaceSnapshot(file, next)
-  if (previous !== next) replaceSnapshot(baseline, next)
+  index.baseline = index.model
+  if (manual && previous) {
+    try {
+      index.baseline = validate(JSON.parse(previous))
+    } catch {
+      // Заменяем только повреждённый снимок, рабочую схему оставляем на месте.
+      replaceSnapshot(baseline, next)
+    }
+  }
+  if ((!manual || !previous) && previous !== next) replaceSnapshot(baseline, next)
   index.manual = manual
+}
+
+function refreshPreview(file, index) {
+  const saved = validate(JSON.parse(readFileSync(file, 'utf8')))
+  const base = index.baseline
+  const exclusions = saved.exclusions ?? rememberRemoval(saved, base, saved)
+  const proposed = visibleGraph(index.sourceModel, exclusions)
+  const result = mergeAnalysis(saved, structuredClone(proposed), base)
+  const previous = new Set(base.nodes.map((node) => node.id))
+  const active = new Set(proposed.nodes.map((node) => node.id))
+  const indexed = new Set(base.edges.map(edgeKey))
+  result.nodes = result.nodes.filter(({ id }) => active.has(id) || !previous.has(id))
+  const ids = new Set(result.nodes.map((node) => node.id))
+  const manual = saved.edges.filter((edge) => {
+    return ids.has(edge.source) && ids.has(edge.target) && !indexed.has(edgeKey(edge))
+  })
+  const manualKeys = new Set(manual.map(edgeKey))
+  result.edges = [...manual, ...proposed.edges.filter((edge) => !manualKeys.has(edgeKey(edge)))]
+  if (exclusions.length) result.exclusions = exclusions
+  return validate(retainScenarios({ ...result, title: proposed.title }))
 }
 
 export async function openProject(folder) {
@@ -354,8 +389,21 @@ export async function projectApi(p, url, body) {
     const notes = body.explain ? await followNotes(p, body.file) : undefined
     return { text: entry.text, notes }
   }
-  const idx = await refresh(p, url === '/refresh')
-  if (url === '/refresh') return { model: idx.sourceModel }
+  const idx = await refresh(p, url === '/refresh' || url === '/facts')
+  if (url === '/facts') {
+    const { facts } = idx
+    if (body?.type !== 'IMPORTS') {
+      const saved = validate(JSON.parse(await readFile(p.file, 'utf8')))
+      const review = reviewModel(saved, idx.sourceModel)
+      return { ...withObservations(facts, p), review }
+    }
+    const nodes = facts.nodes.filter((node) => node.type === 'FILE')
+    const edges = facts.edges.filter((edge) => edge.type === 'IMPORTS')
+    const unresolved = facts.unresolved.filter((item) => item.type === 'IMPORTS')
+    const { schemaVersion, version, excluded } = facts
+    return { schemaVersion, version, excluded, nodes, edges, unresolved }
+  }
+  if (url === '/refresh') return { model: refreshPreview(p.file, idx) }
   if (url === '/watch') return configureWatch(p, body)
   if (url.startsWith('/live?')) {
     keepProjectOpen(p)

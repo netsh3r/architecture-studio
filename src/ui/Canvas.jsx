@@ -33,10 +33,12 @@ const icons = {
   part: Component,
   client: PanelsTopLeft,
   mobile: Smartphone,
+  native: PanelsTopLeft,
   service: Box,
   database: Database,
   queue: Layers,
   worker: Settings2,
+  library: Component,
   cache: Zap,
   external: Globe,
   person: UserRound,
@@ -203,9 +205,12 @@ function placePeople(people, nodes, tall) {
       selectable: false,
       focusable: true,
       ariaRole: 'button',
-      domAttributes: { 'aria-haspopup': 'dialog', 'aria-describedby': undefined },
+      domAttributes: {
+        'aria-haspopup': 'dialog',
+        'aria-describedby': undefined,
+        'aria-description': 'Открыть взаимодействия',
+      },
       data: { n: { id: person.id, kind: 'person', name: person.name, tech: 'Человек' }, tall },
-      ariaLabel: person.name + ', человек. Открыть взаимодействия',
     })
   }
   return blocks
@@ -293,7 +298,7 @@ export function Canvas({
           target: target.id,
           label: 'Вход',
           entry: true,
-          ariaLabel: person.name + ' → ' + target.name + '. ' + action,
+          ariaLabel: 'Вход · ' + person.name + ' → ' + target.name + '. ' + action,
         })
       }
     }

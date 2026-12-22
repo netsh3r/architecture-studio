@@ -29,7 +29,7 @@ function codeIndex(functions) {
       const id = classId(fn, type.name)
       const current = classes.get(id)
       const group = current || { id, members: [], references: new Set() }
-      Object.assign(group, type, { file: fn.file, language: fn.language })
+      Object.assign(group, type, { file: fn.file, language: fn.language, unit: fn.unit })
       for (const name of type.uses) group.references.add(name)
       classes.set(id, group)
     }
@@ -112,6 +112,9 @@ function codeGraph(part, functions, model) {
 
   for (const fn of functions) {
     const source = owners.get(fn.id)
+    for (const { edge } of fn.imports || []) {
+      connect(source, edge.target, edge.label)
+    }
     for (const op of fn.operations || []) {
       if (!op.next && op.to === fn.unit) continue
       const target = owners.get(op.next) || op.to
@@ -123,7 +126,9 @@ function codeGraph(part, functions, model) {
   const names = Map.groupBy(classes.values(), (group) => group.name)
   for (const group of classes.values()) {
     for (const name of group.references) {
-      const matches = names.get(name)?.filter((other) => other.language === group.language) || []
+      const matches = (names.get(name) || []).filter(
+        (other) => other.language === group.language && other.unit === group.unit,
+      )
       const local = matches.filter((other) => other.file === group.file)
       const candidates = local.length ? local : matches
       if (candidates.length === 1) connect(group.id, candidates[0].id, 'Использует', true)

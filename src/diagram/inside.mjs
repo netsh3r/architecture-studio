@@ -46,11 +46,14 @@ function componentCaption(part) {
 export function insideGraph(model, unit, functions, offerExample = true, indexedView) {
   const view = indexedView ?? architectureView(model, functions, 3, unit.id)
   const actual = view.nodes.filter((part) => part.inside)
-  const example = !actual.length && offerExample
+  const hidden = model.exclusions?.some((item) => item.unit === unit.id)
+  const example = !actual.length && offerExample && !hidden
   const parts = example ? exampleParts(unit) : actual
   const ids = new Set(parts.map((part) => part.id))
   const manual = parts.flatMap((part) =>
-    (part.links || []).map(({ to, label }) => ({ source: part.id, target: '@part:' + to, label })),
+    (part.links || [])
+      .filter(({ to }) => ids.has('@part:' + to))
+      .map(({ to, label }) => ({ source: part.id, target: '@part:' + to, label })),
   )
   const known = new Set(manual.map(edgeKey))
   const internal = view.edges.filter(

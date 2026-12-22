@@ -7,6 +7,9 @@ import { arrange } from '../shared/graph.mjs'
 import { validate } from '../shared/model.mjs'
 import { discover } from './discovery.mjs'
 import { analyze } from './evidence.mjs'
+import { buildFacts, projectEdges } from './facts.mjs'
+import { assignComponents } from './components.mjs'
+import { traceLevels } from './levels.mjs'
 export const digest = (value) => createHash('sha256').update(value).digest('hex').slice(0, 20)
 const skip =
   /^(node_modules|__pycache__|vendor|dist|coverage|out|target|obj|venv|Pods|DerivedData|bower_components|packages-lock|generated)$/i
@@ -17,10 +20,21 @@ const sensitiveName = (name) => {
   return omit.test(candidate)
 }
 
+function ignoredArea(path) {
+  const build = /(^|\/)((android|ios)\/(app\/)?build|build\/(reports|outputs|intermediates))$/i
+  if (build.test(path)) return 'build'
+  if (/(^|\/)(design-lab|design-audit|art-requests|storybook-static)$/i.test(path)) return 'design'
+  if (/^(artifacts|archives?|experiments?|prototypes?|mockups?)$/i.test(path)) return 'archive'
+  if (/(^|\/)(docs|public)\/(examples?|prototypes?|mockups?|archive|experiments?)$/i.test(path)) {
+    return 'example'
+  }
+}
+
 async function listFiles(root) {
   const queue = [['', []]],
     files = []
   const skipped = []
+  const excluded = []
   for (let cursor = 0; cursor < queue.length; cursor++) {
     const [dir, parents] = queue[cursor],
       folder = join(root, dir),
@@ -43,6 +57,11 @@ async function listFiles(root) {
         file = join(dir, name),
         directory = entry.isDirectory()
       if (name.startsWith('.') || entry.isSymbolicLink() || /[\x00-\x1f]/.test(name)) continue
+      const reason = directory && ignoredArea(file)
+      if (reason) {
+        excluded.push({ path: file, reason })
+        continue
+      }
       if (
         (directory && skip.test(name)) ||
         rules.some(([base, rule]) =>
@@ -65,7 +84,7 @@ async function listFiles(root) {
     }
   }
   files.sort((a, b) => a.file.localeCompare(b.file))
-  return { files, skipped }
+  return { files, skipped, excluded: excluded.sort((a, b) => a.path.localeCompare(b.path)) }
 }
 async function readText(path, size) {
   if (size < 1024 * 1024) return readFile(path, 'utf8')
@@ -81,8 +100,8 @@ async function readText(path, size) {
 }
 
 export async function scan(root, previous) {
-  const { files, skipped } = await listFiles(root)
-  const version = digest(JSON.stringify([files, skipped]))
+  const { files, skipped, excluded } = await listFiles(root)
+  const version = digest(JSON.stringify([files, skipped, excluded]))
   if (previous?.version === version) return previous
   const entries = new Map(),
     errors = []
@@ -104,24 +123,27 @@ export async function scan(root, previous) {
       )
         continue
       const language = identify(file, text)
+      const imports = []
       let symbols
       let failed = false
       try {
-        symbols = await readSymbols(file, language, text)
+        symbols = await readSymbols(file, language, text, imports)
       } catch {
         symbols = await readSymbols(file, 'Text', text)
         for (const s of symbols) s.language = language
         failed = true
         missing.push(file)
       }
-      entries.set(file, { file, language, stamp, text, symbols, failed })
+      entries.set(file, { file, language, stamp, text, symbols, imports, failed })
     } catch {
       skipped.push(file)
     }
   }
   if (skipped.length) errors.push('Не удалось прочитать · ' + skipped.join(', '))
   if (missing.length) errors.push('Не удалось разобрать · ' + missing.join(', '))
-  return buildIndex(root, entries, version, errors)
+  const index = buildIndex(root, entries, version, errors)
+  index.facts.excluded = excluded
+  return index
 }
 function moduleId(path, groups) {
   const stem = path.slice(0, path.length - extname(path).length)
@@ -154,21 +176,17 @@ function linkedUnit(file, model) {
   }
 }
 
-function moduleImports({ file, language, text }) {
+function moduleImports(language, imports) {
   if (!['JavaScript', 'TypeScript', 'TSX', 'Vue', 'HTML'].includes(language)) return null
-  const pattern = /\b(?:from\s+|(?:require|import)\s*\(\s*)['"](\.[^'"\n]+)['"]/g
   const paths = new Set()
-  for (const [, relative] of text.matchAll(pattern)) {
-    const path = join(dirname(file), relative)
-    paths.add(path)
-  }
   const names = new Map()
-  const namedImport = /\bimport\s*\{([^}]+)\}\s*from\s*['"](\.[^'"\n]+)['"]/g
-  for (const [, bindings, relative] of text.matchAll(namedImport)) {
-    const path = join(dirname(file), relative)
+  for (const { target, clause } of imports) {
+    if (!target) continue
+    paths.add(target)
+    const bindings = clause?.match(/\{([^}]+)\}/)?.[1] || ''
     for (const binding of bindings.split(',')) {
       const [name, alias = name] = binding.trim().split(/\s+as\s+/)
-      if (name) names.set(alias, { name, path })
+      if (name) names.set(alias, { name, path: target })
     }
   }
   return { paths, names }
@@ -199,54 +217,109 @@ function memberTarget(caller, receiver, candidates, imports) {
   return resolveCall(matches, caller.file, imports?.paths)
 }
 
-function collectLinks(functions, lookup, entries) {
+function dispatchIndex(functions) {
+  const registrations = new Map()
+  const parents = new Map()
+  const key = (fn, name) => [fn.unit, fn.language, name].join(':')
+  for (const fn of functions) {
+    for (const type of fn.types || []) {
+      const id = key(fn, type.name)
+      parents.set(id, parents.has(id) ? undefined : type.bases?.[0])
+    }
+    for (const { registration, line } of fn.sites || []) {
+      if (!registration || fn.language !== 'C#') continue
+      const [contract, name] = registration.map((item) => item.split('.').at(-1))
+      const id = key(fn, contract)
+      if (!registrations.has(id)) registrations.set(id, new Map())
+      registrations.get(id).set(name, { name, file: fn.file, line })
+    }
+  }
+  return { registrations, parents, key }
+}
+
+function dispatchedMethod(index, caller, site, name, candidates) {
+  const providers = index.registrations.get(index.key(caller, name))
+  // Несколько регистраций одного контракта требуют проверки конфигурации запуска.
+  if (providers?.size > 1) {
+    site.ambiguous = providers.size
+    return
+  }
+  const provider = providers?.values().next().value
+  if (provider) site.registrationSource = provider
+  let type = provider?.name || name
+  const seen = new Set()
+  while (type && !seen.has(type)) {
+    seen.add(type)
+    const matches = candidates.filter((fn) => {
+      if (fn.typeName !== type) return false
+      if (!fn.arity || site.arity == null) return true
+      return fn.arity[0] <= site.arity && site.arity <= fn.arity[1]
+    })
+    if (matches.length > 1) site.ambiguous = matches.length
+    if (matches.length) return matches.length === 1 ? matches[0] : undefined
+    type = index.parents.get(index.key(caller, type))
+    if (type) site.inherited = type
+  }
+}
+
+function collectLinks(functions, lookup, entries, files, unresolved) {
+  const dispatch = dispatchIndex(functions)
   const dependencies = new Map()
-  for (const entry of entries.values()) {
-    dependencies.set(entry.file, moduleImports(entry))
+  for (const { file, imports } of files.values()) {
+    dependencies.set(file, moduleImports(entries.get(file).language, imports))
   }
 
-  const links = new Map()
   for (const caller of functions) {
     const imports = dependencies.get(caller.file)
     for (const site of caller.sites || []) {
       if (!site.memberCall) continue
       const candidates = (lookup.get(site.name) || []).filter(
-        (fn) => imports || fn.language === caller.language,
+        (fn) => imports || (fn.language === caller.language && fn.unit === caller.unit),
       )
       const receiver = site.receiverType || site.receiver
-      const method = memberTarget(caller, receiver, candidates, imports)
+      const base = ['base', 'super'].includes(receiver)
+      const parent = dispatch.parents.get(dispatch.key(caller, caller.typeName))
+      const local = receiver === 'this' ? caller.typeName : receiver
+      const type = base ? parent : local
+      const typed = !imports && (site.receiverType || base || receiver === 'this')
+      const importedType = imports?.names.get(receiver)
+      const scope = importedType ? { paths: new Set([importedType.path]) } : imports
+      const method = typed
+        ? dispatchedMethod(dispatch, caller, site, type, candidates)
+        : memberTarget(caller, importedType?.name ?? receiver, candidates, scope)
+      if (site.ambiguous || (site.registrationSource && !method)) {
+        unresolved.push({
+          type: 'CALLS',
+          file: caller.file,
+          line: site.line,
+          candidates: site.ambiguous || 0,
+        })
+      }
       if (!method || method === caller) continue
       site.target = method.id
       if (!caller.calls.includes(method.id)) caller.calls.push(method.id)
-      if (method.unit === caller.unit) continue
-      const source = caller.unit
-      const target = method.unit
-      links.set(source + ':' + target, { source, target, label: 'Вызов' })
     }
     for (const name of caller.refs) {
       const binding = imports?.names.get(name)
       const paths = binding ? new Set([binding.path]) : imports?.paths
       const candidates = lookup.get(binding?.name ?? name) ?? []
-      const compatible = candidates.filter((fn) => paths || fn.language === caller.language)
+      const compatible = candidates.filter(
+        (fn) => paths || (fn.language === caller.language && fn.unit === caller.unit),
+      )
       const own = compatible.filter((fn) => caller.typeName && fn.typeName === caller.typeName)
       const callee = resolveCall(own.length ? own : compatible, caller.file, paths)
       if (!callee || callee === caller) continue
 
-      caller.calls.push(callee.id)
+      if (!caller.calls.includes(callee.id)) caller.calls.push(callee.id)
       caller.targets ??= new Map()
       caller.targets.set(name, callee.id)
-      if (callee.unit === caller.unit) continue
-
-      const source = caller.unit
-      const target = callee.unit
-      links.set(source + ':' + target, { source, target, label: 'Вызов' })
     }
   }
-  return links
+  return dependencies
 }
 
 function projectContext(title, nodes) {
-  const clients = nodes.filter((node) => ['client', 'mobile'].includes(node.kind))
+  const clients = nodes.filter((node) => ['client', 'mobile', 'native'].includes(node.kind))
   const user = {
     name: 'Пользователь',
     description: 'Работает с приложением через интерфейс.',
@@ -267,9 +340,13 @@ function buildIndex(root, entries, version, errors) {
 
   const all = [...entries.values()]
   const metadata = /^(JSON|YAML|TOML|Markdown|Text|XML|Другие|Без расширения)/
-  const code = all.filter((entry) => !metadata.test(entry.language))
+  const code = all.filter(({ file, language, text }) => {
+    const proxy = /nginx.*\.conf\.template$/i.test(file) && /\bproxy_pass\s/.test(text)
+    return proxy || !metadata.test(language)
+  })
   const selected = code.length ? code : all
-  const { groups, owners } = discover(entries, selected, moduleId)
+  const discovery = discover(entries, selected, moduleId)
+  const { groups, owners } = discovery
   const scaffold =
     original && code.some(({ file }) => file.startsWith('components/') && linkedUnit(file, original))
 
@@ -287,6 +364,7 @@ function buildIndex(root, entries, version, errors) {
     groups.set(group.key, group)
     const unit = group.id
     units.set(file, unit)
+    owners.set(file, unit)
     for (const [ordinal, s] of symbols.entries()) {
       const id =
         unit +
@@ -308,9 +386,10 @@ function buildIndex(root, entries, version, errors) {
       }
     }
   }
-  const links = collectLinks(functions, lookup, entries)
-  const resources = analyze(entries, functions, links, digest)
+  const unresolved = []
+  const dependencies = collectLinks(functions, lookup, entries, discovery.files, unresolved)
   const used = [...groups.values()].filter((group) => group.count)
+  const resources = analyze(entries, functions, unresolved, digest, dependencies, used)
   const columns = Math.max(6, Math.ceil((used.length + resources.length) / 295))
   const nodes = [...used, ...resources].map(({ id, key, langs, count, name, kind }, i) => ({
     id,
@@ -321,7 +400,39 @@ function buildIndex(root, entries, version, errors) {
     x: (i % columns) * 310,
     y: Math.floor(i / columns) * 170,
   }))
-  const edges = [...links.values()]
+  const files = all.map(({ file, language, symbols }) => ({
+    file,
+    language,
+    unit: units.get(file),
+    symbols: symbols.filter((s) => !s.module).length,
+  }))
+  assignComponents(files, functions, discovery)
+  const facts = buildFacts({
+    version,
+    groups: used,
+    files,
+    discovery,
+    functions,
+    resources,
+    unresolved,
+  })
+  const anchors = new Map()
+  for (const fn of functions) {
+    if (fn.module || !anchors.has(fn.file)) anchors.set(fn.file, fn)
+  }
+  for (const { type, file, line, projection, target } of facts.edges) {
+    if (type !== 'IMPORTS' || !projection) continue
+    const fn = anchors.get(file)
+    fn.imports ??= []
+    const destination = anchors.get(target.slice('file:'.length))
+    fn.imports.push({ edge: projection, line, next: destination?.id })
+  }
+  const edges = projectEdges(facts)
+  const lineCounts = new Map()
+  for (const { file, text } of selected) {
+    lineCounts.set(file, text.split('\n').length)
+  }
+  facts.levels = traceLevels(facts, { edges }, lineCounts)
   const title = basename(root).slice(0, 80) || 'Проект'
   const c4 = projectContext(title, nodes.slice(0, used.length))
   let sourceModel = { title, nodes, edges, c4 }
@@ -330,14 +441,9 @@ function buildIndex(root, entries, version, errors) {
     sourceModel = arrange(sourceModel)
   }
   const model = original && (!code.length || scaffold) ? original : sourceModel
-  const files = all.map(({ file, language, symbols }) => ({
-    file,
-    language,
-    unit: units.get(file),
-    symbols: symbols.filter((s) => !s.module).length,
-  }))
   return {
     root,
+    facts,
     entries,
     resources,
     model,

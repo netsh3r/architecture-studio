@@ -1,0 +1,551 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { scan } from '../src/server/repository.mjs'
+import { projectApi, refresh } from '../src/server/projects.mjs'
+import { rememberRemoval } from '../src/shared/exclusions.mjs'
+import { architectureView, indexedModel } from '../src/diagram/c4.mjs'
+import { classView, methodView } from '../src/diagram/classes.mjs'
+import { traceLevels } from '../src/server/levels.mjs'
+import { edgeKey, operationEvidence } from '../src/shared/graph.mjs'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+
+// Сначала отдельные точки запуска, потом остальные файлы их каталогов.
+const expectedUnits = [
+  ['tests', /^(tests\/|bridge\/test_trace\.py$)/],
+  ['recorder', /^bridge\/extension\/recorder\.js$/],
+  ['extension', /^bridge\/extension\//],
+  ['terminal', /^terminal\//],
+  ['launcher', /\.command$/],
+  ['web', /^(src\/(ui|styles|diagram)\/|scenario\/web\.mjs$)/],
+  ['web', /^src\/shared\/(people|plans|reconcile)\.mjs$/],
+  ['order', /^(scenario\/.*\.mjs|src\/server\/pause\.mjs)$/],
+  ['api', /^(server\.mjs|src\/server\/.*|src\/shared\/schema\.mjs)$/],
+  ['library', /^src\/shared\/(graph|model|scaffold|templates|writing|exclusions)\.mjs$/],
+]
+
+const expectedRelations = [
+  'web → api HTTP',
+  'extension → api HTTP',
+  'extension → recorder Worker',
+  'api → order Worker',
+  'launcher → api Запуск',
+  'terminal → api Socket',
+  'web → library Импорт',
+  'api → library Импорт',
+  'order → SQLite Чтение · SELECT',
+  'order → SQLite Запись · INSERT',
+  'order → AMQP Публикация',
+  'AMQP → order Получение',
+]
+
+function compare(t, name, actual, expected, minimum = 0.95) {
+  const reference = new Set(expected)
+  const found = new Set(actual)
+  const extra = actual.filter((item) => !reference.has(item))
+  const missing = expected.filter((item) => !found.has(item))
+  const correct = reference.size - missing.length
+  const precision = correct + '/' + actual.length
+  const recall = correct + '/' + reference.size
+  t.diagnostic(name + ' · точность ' + precision + ', полнота ' + recall)
+  if (missing.length) t.diagnostic('Пропуски · ' + missing.join(', '))
+  assert.ok(correct / actual.length >= 0.95, extra.join(', '))
+  assert.ok(correct / reference.size >= minimum, missing.join(', '))
+}
+
+function checkLevels({ facts, functions, model }) {
+  const { c2, c3, issues } = facts.levels
+  assert.deepEqual(issues, [])
+  assert.equal(c2.length, model.edges.length)
+  for (const link of c2) {
+    assert.ok(link.components.length)
+    for (const index of link.components) {
+      const { code } = c3[index]
+      assert.ok(code.length)
+      for (const id of code) assert.equal(edgeKey(facts.edges[id].projection), edgeKey(link))
+    }
+  }
+  const nodes = new Map(facts.nodes.map((node) => [node.id, node]))
+  const boundaries = new Set(model.edges.map(edgeKey))
+  for (const [unit, symbols] of Map.groupBy(functions, (fn) => fn.unit)) {
+    const view = architectureView(model, functions, 3, unit)
+    const parts = view.nodes.filter((part) => part.inside)
+    const internal = new Set(parts.map((part) => part.id))
+    for (const edge of view.edges) {
+      const source = internal.has(edge.source) ? unit : edge.source
+      const target = internal.has(edge.target) ? unit : edge.target
+      if (source === target) continue
+      const key = edgeKey({ source, target, label: edge.label })
+      assert.ok(boundaries.has(key), key)
+    }
+    assert.equal(parts.flatMap((part) => part.members).length, symbols.length)
+    const membership = new Map()
+    for (const part of parts) {
+      for (const fn of part.members) membership.set(fn.id, part.id)
+    }
+    assert.equal(membership.size, symbols.length)
+    for (const fn of symbols) {
+      const node = nodes.get(fn.id)
+      assert.equal(membership.get(fn.id), nodes.get(node.component).origin)
+      if (fn.typeName) assert.equal(nodes.get(node.ownerType)?.name, fn.typeName)
+    }
+  }
+}
+
+function checkGroups(facts, groups) {
+  const files = facts.nodes.filter((node) => node.type === 'FILE')
+  const owners = new Map(files.map((item) => [item.file, item.component]))
+  const distinct = new Set()
+  for (const [first, ...others] of groups) {
+    const owner = owners.get(first)
+    assert.ok(owner, first)
+    for (const file of others) assert.equal(owners.get(file), owner, file)
+    distinct.add(owner)
+  }
+  assert.equal(distinct.size, groups.length)
+}
+
+function checkCall({ functions, model, facts }, from, name, to, method, type = 'CALLS') {
+  const find = (path, key) => functions.find((fn) => fn.file === path && fn.name === key)
+  const source = find(from, name)
+  const target = find(to, method)
+  assert.ok(source?.calls.includes(target?.id), name + ' → ' + method)
+  const fact = facts.edges.find(
+    (edge) => edge.type === type && edge.source === source.id && edge.target === target.id,
+  )
+  assert.equal(fact?.file, from)
+  const scene = architectureView(model, functions, 3, source.unit)
+  const part = scene.nodes.find((node) => node.members?.includes(source))
+  const graph = classView(part, functions, model, scene)
+  const owner = graph.nodes.find((node) => node.members?.includes(source))
+  assert.equal(owner.outside, false)
+  const view = methodView(owner, part, functions)
+  assert.ok(view.edges.some((edge) => edge.source === source.id && edge.target === target.id))
+  return fact
+}
+
+test('Эталон Контура · состав, взаимодействия и повторяемость', async (t) => {
+  const index = await scan(root)
+  const { model, facts, files, functions, errors } = index
+  assert.deepEqual(errors, [])
+  const owners = new Map(files.map(({ file, unit }) => [file, unit]))
+  const names = new Map()
+  const anchors = {
+    web: 'src/ui/app.jsx',
+    api: 'server.mjs',
+    extension: 'bridge/extension/extension.js',
+    recorder: 'bridge/extension/recorder.js',
+    order: 'scenario/orders.mjs',
+    library: 'src/shared/model.mjs',
+    tests: 'tests/projects.test.mjs',
+    terminal: 'terminal/runner.mjs',
+    launcher: 'Открыть Контур.command',
+  }
+  for (const [name, file] of Object.entries(anchors)) {
+    assert.ok(owners.get(file), file)
+    names.set(owners.get(file), name)
+  }
+  const expected = [...Object.keys(anchors), 'SQLite', 'AMQP']
+  for (const node of model.nodes) if (!names.has(node.id)) names.set(node.id, node.name)
+  const blocks = model.nodes.map((node) => names.get(node.id))
+  compare(t, 'Блоки', blocks, expected)
+  assert.equal(model.nodes.find((node) => names.get(node.id) === 'library').kind, 'library')
+
+  const wrong = []
+  for (const { file, unit } of files) {
+    const role = expectedUnits.find(([, pattern]) => pattern.test(file))?.[0]
+    if (!unit && !/\.(mjs|jsx|js|py|css|sh|zsh|rb|dart|cs|rs|command)$/.test(file)) continue
+    if (!role || names.get(unit) !== role) wrong.push(file)
+  }
+  const count = files.filter(({ unit }) => unit).length
+  t.diagnostic('Владельцы файлов · ' + (count - wrong.length) + '/' + count)
+  assert.deepEqual(wrong, [])
+
+  const relations = model.edges.map(
+    (edge) => names.get(edge.source) + ' → ' + names.get(edge.target) + ' ' + edge.label,
+  )
+  compare(t, 'Связи', relations, expectedRelations, 1)
+  checkLevels(index)
+  const repository = 'src/server/repository.mjs'
+  const projects = 'src/server/projects.mjs'
+  checkGroups(facts, [
+    [repository, 'src/server/discovery.mjs', 'src/server/languages.mjs', 'src/server/evidence.mjs'],
+    [projects, 'src/server/watch.mjs', 'src/server/terminal.mjs'],
+    ['src/server/analysis.mjs', 'src/server/analysis-http.mjs', 'src/server/http-failures.mjs'],
+  ])
+  checkCall(index, projects, 'projectApi', projects, 'refresh')
+  checkCall(index, projects, 'refresh', repository, 'scan')
+  checkCall(index, repository, 'scan', repository, 'buildIndex')
+  checkCall(index, repository, 'buildIndex', 'src/server/discovery.mjs', 'discover')
+  const listener = 'src/server/terminal.mjs'
+  const client = 'terminal/node.mjs'
+  const socket = checkCall(index, client, 'attach', listener, 'watchTerminal', 'SOCKET')
+  assert.equal(socket.connectionFile, 'terminal/kontur.zsh')
+  const proof = operationEvidence(functions)
+  for (const edge of model.edges) assert.ok(proof.has(edgeKey(edge)), edgeKey(edge))
+  const ids = new Set(facts.nodes.map((node) => node.id))
+  assert.equal(ids.size, facts.nodes.length)
+  for (const edge of facts.edges) {
+    assert.ok(ids.has(edge.source), edge.source)
+    assert.ok(ids.has(edge.target), edge.target)
+    assert.ok(owners.has(edge.file) && edge.line > 0)
+  }
+  const repeated = await scan(root)
+  assert.deepEqual(repeated.model, model)
+  assert.deepEqual(repeated.facts, facts)
+})
+
+async function sample(t, files) {
+  const folder = await mkdtemp(join(await realpath(tmpdir()), 'kontur-facts-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  for (const [file, lines] of Object.entries(files)) {
+    const path = join(folder, file)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, lines.join('\n'))
+  }
+  return folder
+}
+
+test('Swift, мост Node.js и скрипты разделены, общая SQLite одна', async (t) => {
+  const folder = await sample(t, {
+    'App/main.swift': [
+      'import SwiftUI',
+      'sqlite3_open("data/orders.sqlite", &db)',
+      'sqlite3_exec(db, "SELECT id FROM orders", nil, nil, nil)',
+      'URLSession.shared.dataTask(with: URL(string: "http://localhost:3000/orders")!)',
+    ],
+    'scripts/bridge.mjs': [
+      "import { DatabaseSync } from 'node:sqlite'",
+      "const db = new DatabaseSync('./data/orders.sqlite')",
+      "app.get('/orders', () => {",
+      "  db.exec('INSERT INTO orders VALUES (1)')",
+      '})',
+    ],
+    'scripts/setup.sh': ['echo ready'],
+  })
+  const { files, model, resources } = await scan(folder)
+  const owners = new Map(files.map(({ file, unit }) => [file, unit]))
+  const swift = owners.get('App/main.swift')
+  assert.equal(new Set(owners.values()).size, 3)
+  assert.equal(resources.length, 1)
+  assert.equal(resources[0].name, 'SQLite')
+  const bridge = owners.get('scripts/bridge.mjs')
+  assert.ok(model.edges.some((edge) => edge.source === swift && edge.target === bridge))
+})
+
+test('PostgreSQL различает базы и объединяет подключения к одной БД', async (t) => {
+  const folder = await sample(t, {
+    'server.js': [
+      "const a = connect('postgres://account:example@storage/customers')",
+      "const b = connect('postgresql://storage/orders')",
+      "const c = connect('postgresql://storage:5432/customers?ssl=true')",
+      "a.query('SELECT id FROM users')",
+      "b.query('UPDATE orders SET status=1')",
+      "c.query('INSERT INTO users VALUES (2)')",
+    ],
+  })
+  const { resources, facts } = await scan(folder)
+  assert.equal(resources.length, 2)
+  const operations = facts.edges.filter((edge) => edge.type === 'READS' || edge.type === 'WRITES')
+  assert.equal(operations[0].target, operations[2].target)
+  assert.notEqual(operations[0].target, operations[1].target)
+  assert.doesNotMatch(JSON.stringify(facts), /account|example|storage|customers/)
+})
+
+test('Ручные удаления сохраняются при обновлении, факты остаются доступными', async (t) => {
+  const root = await sample(t, {
+    'web.js': ["fetch('/items')"],
+    'server.js': ["app.get('/items', list)"],
+    'scripts/check.sh': ['echo ready'],
+  })
+  const file = join(await sample(t, {}), 'architecture.json')
+  const project = { root, file }
+  const { model } = await refresh(project)
+  assert.equal(model.edges.length, 1)
+  const nodes = model.nodes.filter((node) => node.kind !== 'worker')
+  const draft = { ...model, nodes, edges: [] }
+  draft.exclusions = rememberRemoval(draft, model, draft)
+  await writeFile(file, JSON.stringify(draft))
+  await writeFile(join(root, 'App.swift'), 'import SwiftUI')
+  const preview = await projectApi(project, '/refresh')
+  const kinds = preview.model.nodes.map((node) => node.kind).sort()
+  assert.deepEqual(kinds, ['client', 'native', 'service'])
+  assert.deepEqual(preview.model.edges, [])
+  const visible = indexedModel(draft, project.index.sourceModel)
+  assert.equal(visible.nodes.length, 3)
+  assert.deepEqual(visible.edges, [])
+  const facts = await projectApi(project, '/facts')
+  assert.equal(facts.review.hiddenEdges, 1)
+  assert.deepEqual(facts.review.missing.edges, [])
+  assert.equal(facts.review.missing.units.length, 1)
+  assert.ok(facts.edges.some((edge) => edge.type === 'HTTP_REQUEST'))
+
+  project.runs = [{ id: 'run' }]
+  project.observed.set('call', {
+    from: { file: 'web.js', line: 1 },
+    to: { file: 'server.js', line: 1 },
+    run: 'run',
+    index: 0,
+  })
+  const recording = await projectApi(project, '/facts')
+  assert.equal(recording.edges.at(-1).type, 'OBSERVED_CALL')
+  assert.equal(facts.edges.length + 1, recording.edges.length)
+
+  await writeFile(file, JSON.stringify({ ...draft, exclusions: [] }))
+  const restored = await projectApi(project, '/refresh')
+  assert.equal(restored.model.nodes.length, 4)
+  assert.deepEqual(restored.model.edges, model.edges)
+})
+
+test('Компонент C3 получает имя по origin и остаётся скрытым после удаления', async (t) => {
+  const folder = await sample(t, {
+    'server.js': ["import { read } from './storage/read.js'", 'read()'],
+    'storage/read.js': ['export function read() {}'],
+  })
+  const { model, functions, facts } = await scan(folder)
+  const file = facts.nodes.find((node) => node.id === 'file:storage/read.js')
+  const { unit, origin } = file
+  model.c4.components.push({
+    unit,
+    origin,
+    id: 'storage',
+    name: 'Чтение',
+    description: 'Данные',
+    links: [],
+    functions: [],
+  })
+  const view = architectureView(model, functions, 3, unit)
+  const storage = view.nodes.find((part) => part.name === 'Чтение')
+  assert.ok(storage.members.some((fn) => fn.name === 'read'))
+  const nodes = view.nodes.filter((part) => part !== storage)
+  model.exclusions = rememberRemoval(model, view, { nodes, edges: [] }, unit)
+  model.c4.components = []
+  const updated = architectureView(model, functions, 3, unit)
+  assert.equal(updated.nodes.length, 1)
+})
+
+test('Циклические импорты двух приложений выделяют общую библиотеку', async (t) => {
+  const folder = await sample(t, {
+    'one.js': ['createServer()', "import './shared/a.js'"],
+    'two.js': ['createServer()', "require('./shared/a.js')"],
+    'shared/a.js': ["export * from './b.js'"],
+    'shared/b.js': ["import './a.js'", "import('./missing.js')"],
+  })
+  const { model, files, facts } = await scan(folder)
+  const libraries = model.nodes.filter((node) => node.kind === 'library')
+  assert.equal(libraries.length, 1)
+  const common = files.filter(({ unit }) => unit === libraries[0].id)
+  assert.equal(common.length, 2)
+  const labels = model.edges.map((edge) => edge.label)
+  assert.deepEqual(labels, ['Импорт', 'Импорт'])
+  const uses = facts.edges.find((edge) => edge.type === 'USES_FILE' && edge.file === 'two.js')
+  assert.equal(uses.line, 2)
+  assert.deepEqual(facts.unresolved, [{ type: 'IMPORTS', file: 'shared/b.js', line: 2 }])
+})
+
+test('Импорт клиента с псевдонимом сохраняет базу и источник подключения', async (t) => {
+  const folder = await sample(t, {
+    'pool.js': [
+      "export const db = connect('postgres://storage/orders')",
+      "db.query('SELECT id FROM orders')",
+    ],
+    'server.js': [
+      "import { db as pool } from './pool.js'",
+      "pool.query('UPDATE orders SET status=1')",
+    ],
+  })
+  const { resources, facts } = await scan(folder)
+  assert.equal(resources.length, 1)
+  const write = facts.edges.find((edge) => edge.type === 'WRITES')
+  assert.equal(write.file, 'server.js')
+  assert.equal(write.connectionFile, 'pool.js')
+  assert.equal(write.connectionLine, 1)
+})
+
+test('Фильтр отличает архив и сборку от прикладного кода', async (t) => {
+  const folder = await sample(t, {
+    'mobile/android/build/output.js': ['createServer()'],
+    'web/public/design-lab/page.js': ['createServer()'],
+    'web/public/prototypes/demo.js': ['createServer()'],
+    'archive/old.js': ['createServer()'],
+    'experiments/demo.js': ['createServer()'],
+    'web/build/build.js': ['run()'],
+    'src/archive/index.js': ['export function archive() {}'],
+  })
+  const { facts, files } = await scan(folder)
+  assert.equal(facts.excluded.length, 5)
+  const included = files.map((item) => item.file)
+  assert.deepEqual(included, ['src/archive/index.js', 'web/build/build.js'])
+})
+
+test('C4 различает перегрузки и не выбирает произвольную регистрацию C#', async (t) => {
+  const folder = await sample(t, {
+    'Program.cs': [
+      'services.AddScoped<IStore, Local>();',
+      'services.AddScoped<IStore, Cloud>();',
+      'interface IStore { void Save(); }',
+      'class Local : IStore { public void Save() {} }',
+      'class Cloud : IStore { public void Save() {} }',
+      'class Parent {',
+      '    public void Read() {}',
+      '    public void Read(int id) {}',
+      '}',
+      'class Child : Parent {}',
+      'class Editor {',
+      '    void Run(IStore store, Child child) {',
+      '        store.Save();',
+      '        child.Read(1);',
+      '    }',
+      '}',
+    ],
+  })
+  const { functions, facts } = await scan(folder)
+  const caller = functions.find((fn) => fn.name === 'Run')
+  const targets = functions.filter((fn) => caller.calls.includes(fn.id))
+  const resolved = targets.map((fn) => [fn.name, fn.line])
+  assert.deepEqual(resolved, [['Read', 8]])
+  assert.ok(facts.unresolved.some((item) => item.line === 13 && item.candidates === 2))
+})
+
+test('TypeScript учитывает псевдоним класса в типе параметра', async (t) => {
+  const folder = await sample(t, {
+    'main.ts': [
+      "import { Store as Client } from './store'",
+      "import { Other } from './other'",
+      'export function run(client: Client) { client.save() }',
+    ],
+    'store.ts': ['export class Store { save() {} }'],
+    'other.ts': ['export class Other { save() {} }'],
+  })
+  checkCall(await scan(folder), 'main.ts', 'run', 'store.ts', 'save')
+})
+
+test('Повреждённая проекция не подтверждает стрелку C2', async (t) => {
+  const folder = await sample(t, {
+    'web.js': ["fetch('/items')"],
+    'server.js': ["app.get('/items', list)"],
+  })
+  const { model, facts, files } = await scan(folder)
+  const edge = facts.edges.find((item) => item.type === 'HTTP_REQUEST')
+  edge.projection.target = edge.projection.source
+  delete facts.nodes.find((node) => node.id === edge.source).component
+  const lines = new Map(files.map(({ file }) => [file, 1]))
+  const { issues } = traceLevels(facts, model, lines)
+  const reasons = issues.map((item) => item.reason)
+  assert.deepEqual(reasons, ['component', 'projection', 'unsupported'])
+})
+
+const budgetRoot = process.env.KONTUR_BUDGET_ROOT
+if (budgetRoot) {
+  test('Эталон Budget · клиенты, сервер и восстановление доступа', async (t) => {
+    const index = await scan(await realpath(budgetRoot))
+    const { files, model, errors, functions, facts } = index
+    assert.deepEqual(errors, [])
+    const owners = new Map(files.map(({ file, unit }) => [file, unit]))
+    const web = owners.get('budget-web/src/features/vault/api.ts')
+    const proxy = owners.get('budget-web/nginx.conf.template')
+    const mobile = owners.get('budget-mobile/lib/data/api_client.dart')
+    const api = owners.get('BudgetBackend/src/Host/Program.cs')
+    const broker = owners.get('services/RecoveryBroker/Program.cs')
+    const apps = new Set([web, proxy, mobile, api, broker])
+    assert.ok(!apps.has(undefined))
+    assert.equal(apps.size, 5)
+
+    const factory =
+      'BudgetBackend/src/BudgetBackendAPI.DataAccess/Context/DatabaseContextFactory.cs'
+    assert.equal(owners.get(factory), api)
+    assert.equal(owners.get('budget-web/src/shared/api/apiClient.ts'), web)
+    assert.equal(owners.get('budget-mobile/lib/data/local_vault_store.dart'), mobile)
+
+    const edges = model.edges.filter((edge) => apps.has(edge.source))
+    assert.equal(edges.length, 9)
+    const proof = operationEvidence(functions)
+    for (const edge of edges) {
+      const location = proof.get(edgeKey(edge))
+      assert.ok(location?.line > 0, edgeKey(edge))
+    }
+
+    function expectRequest(from, to) {
+      const request = edges.find((edge) => edge.source === from && edge.target === to)
+      assert.equal(request?.label, 'HTTP')
+    }
+    expectRequest(web, proxy)
+    expectRequest(proxy, api)
+    expectRequest(mobile, api)
+    expectRequest(api, broker)
+
+    const resources = edges.filter((edge) => !apps.has(edge.target))
+    const targets = new Set(resources.map((edge) => edge.target))
+    assert.equal(targets.size, 5)
+    const names = new Map(model.nodes.map((node) => [node.id, node.name.split(' · ')[0]]))
+    function expectResources(app, expected) {
+      const links = resources.filter((edge) => edge.source === app)
+      const actual = links.map((edge) => names.get(edge.target))
+      assert.deepEqual(actual.sort(), expected)
+    }
+    expectResources(web, ['IndexedDB'])
+    expectResources(mobile, ['SQLite', 'Защищённое хранилище'])
+    expectResources(api, ['PostgreSQL'])
+    expectResources(broker, ['OpenBao'])
+    checkLevels(index)
+    assert.ok(!files.some(({ file }) => /\/(design-lab|android\/build)\//.test(file)))
+    const host = 'BudgetBackend/src/Host/'
+    const data = 'BudgetBackend/src/BudgetBackendAPI.DataAccess/'
+    const dart = 'budget-mobile/lib/data/'
+    const controller = host + 'Controllers/AccountsController.cs'
+    const service = host + 'Services/AccountService.cs'
+    const repository = data + 'Repositories/AccountRepository.cs'
+    const vault = host + 'Controllers/FinancialVaultController.cs'
+    const storage = host + 'FinancialVault/VaultService.cs'
+    const client = dart + 'api_client.dart'
+    checkGroups(facts, [
+      [controller, service, repository],
+      [vault, storage],
+      [dart + 'vault_repository.dart', dart + 'vault_sync_service.dart'],
+      [client],
+      ['budget-web/src/features/vault/api.ts', 'budget-web/src/features/vault/storage.ts'],
+      ['budget-web/src/shared/api/apiClient.ts'],
+    ])
+    const call = checkCall(index, controller, 'GetAccountsAsync', service, 'GetAccountsAsync')
+    assert.equal(call.registrationSource.file, host + 'Program.cs')
+    checkCall(index, service, 'GetAccountsAsync', repository, 'GetAccountsByUserIdAsync')
+    checkCall(index, dart + 'vault_sync_service.dart', '_mergeAndUpload', client, 'replaceDocument')
+    checkCall(index, client, 'replaceDocument', vault, 'Replace', 'HTTP_REQUEST')
+    checkCall(index, vault, 'Replace', storage, 'ReplaceAsync')
+    const context = data + 'Context/DatabaseContext.cs'
+    checkCall(index, storage, 'ReplaceAsync', context, 'SaveChangesAsync')
+
+    const vaultApi = 'budget-web/src/features/vault/api.ts'
+    const nginx = 'budget-web/nginx.conf.template'
+    const requests = facts.edges.filter((edge) => edge.type === 'HTTP_REQUEST')
+    const symbols = new Map(functions.map((fn) => [fn.id, fn]))
+    const operations = {
+      get: 'Get',
+      initialize: 'Initialize',
+      migrationStatus: 'MigrationStatus',
+      startMigration: 'Start',
+      commitMigration: 'Commit',
+      abortMigration: 'Abort',
+    }
+    for (const [name, handler] of Object.entries(operations)) {
+      const request = requests.find((edge) => {
+        const fn = symbols.get(edge.source)
+        return edge.file === vaultApi && fn.typeName === 'vaultApi' && fn.name === name
+      })
+      assert.equal(symbols.get(request?.target)?.file, nginx, name)
+      const forwarded = requests.filter((edge) => {
+        if (edge.source !== request.target || edge.connectionFile !== vaultApi) return false
+        return edge.connectionLine === request.line
+      })
+      assert.equal(forwarded.length, 1)
+      const target = symbols.get(forwarded[0].target)
+      assert.equal(target.file, vault)
+      assert.equal(target.name, handler)
+    }
+    t.diagnostic('Основная схема Budget · 10 блоков, 9 связей с источниками')
+  })
+}
