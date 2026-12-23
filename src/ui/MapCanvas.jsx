@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
   ArrowLeft,
+  ChevronDown,
   ChevronRight,
   CodeXml,
   Download,
@@ -72,6 +73,7 @@ function ContextBar({ data }) {
 
 function BuildPanel({ data, plan, frame, position, running, choose }) {
   const { view, change, inspect } = data
+  const [showScenarios, setShowScenarios] = useState(false)
   const last = plan.steps.length - 1
   const full = position === last
   const ref = frame.current?.items[0]?.refs[0]?.source
@@ -140,6 +142,25 @@ function BuildPanel({ data, plan, frame, position, running, choose }) {
                 Все связи блока · {plan.graph.links.length}
               </button>
             </section>
+          )}
+          {!view.design && (
+            <div className="scenarioPreview">
+              <button
+                type="button"
+                aria-expanded={showScenarios}
+                aria-controls="scenario-description"
+                onClick={() => setShowScenarios(!showScenarios)}
+              >
+                Сценарии с ИИ
+                <small>В разработке</small>
+                {showScenarios ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
+              </button>
+              <p id="scenario-description" hidden={!showScenarios}>
+                Можно будет выбрать найденный в коде сценарий или задать вопрос, например «Как
+                меняется статус проекта?». Контур подсветит на схеме путь от нажатия кнопки до
+                сохранения статуса. Справа появятся пояснения к шагам и ссылки на файлы и методы.
+              </p>
+            </div>
           )}
           <Outline data={data} />
         </>
