@@ -393,7 +393,6 @@
 }
 .fileSide h2,
 .changeLog strong,
-.contextBar,
 .dockTabs,
 .blockDetails button,
 .archLink summary {
@@ -488,18 +487,19 @@
   background: var(--paper);
 }
 .contextBar {
+  display: flex;
+  align-items: center;
   justify-content: center;
   background: var(--paper);
   border-bottom: 1px solid var(--line);
+  color: var(--muted);
   padding: 6px 10px;
   gap: 4px;
-  color: var(--muted);
-  font-size: 13px;
 }
 .contextBar button {
   min-width: 0;
-  min-height: 30px;
-  padding: 3px 6px;
+  font-size: 13px;
+  white-space: nowrap;
 }
 .contextBar span,
 .blockDetails button span,
@@ -507,22 +507,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.contextBar .parentName {
-  color: var(--accent);
-  background: var(--tint);
-  font-weight: 600;
-}
-.contextBar .parentLevel {
-  flex: none;
-  border: 1px solid var(--line);
-  margin-right: auto;
-}
-.contextBar b {
-  flex: none;
-  white-space: nowrap;
-  font-weight: 500;
-  color: var(--accent);
 }
 .mapDock {
   min-height: 0;
@@ -1041,8 +1025,7 @@
   padding-bottom: 12px;
 }
 .reviewDetail button,
-.fileNotes button,
-.debugOpen {
+.fileNotes button {
   color: var(--accent);
 }
 .fileNotes {
@@ -1060,10 +1043,7 @@
 .logicHint {
   margin-top: 12px;
 }
-.debugOpen {
-  padding-inline: 0;
-  margin-top: 16px;
-}
+
 .debugSheet {
   width: 96vw;
 }
@@ -1144,5 +1124,548 @@
   }
   .fileModes button {
     padding-inline: 5px;
+  }
+}
+
+.layerFrame {
+  display: flex;
+  align-items: flex-start;
+  --outline: color-mix(in srgb, var(--muted) 26%, var(--line));
+  height: 100%;
+  border: 1.5px solid var(--outline);
+  background: color-mix(in srgb, var(--bg) 66%, transparent);
+  border-radius: 22px;
+  padding: 11px 17px;
+}
+.layerFrame[data-level='C3'] {
+  background: color-mix(in srgb, var(--paper) 78%, transparent);
+}
+.layerFrame[data-current] {
+  --outline: color-mix(in srgb, var(--accent) 56%, var(--line));
+  border: 2px solid var(--outline);
+  background: color-mix(in srgb, var(--accent) 4%, var(--paper) 95%);
+}
+.layerFrame button {
+  pointer-events: auto;
+  color: var(--muted);
+  font-weight: 600;
+  width: 100%;
+  min-width: 0;
+  font-size: calc(var(--label-size) + 2px);
+  text-align: left;
+  padding: 4px 6px;
+  gap: 9px;
+  justify-content: flex-start;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.layerFrame button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-right: 5px;
+}
+.layerFrame button.foldBranch {
+  flex: none;
+  width: 31px;
+  padding: 4px;
+  justify-content: center;
+}
+.levelGraph [data-writing] .layerFrame {
+  border-color: var(--accent);
+}
+.layerFrame button small {
+  flex: none;
+  margin-left: auto;
+  font-weight: 500;
+  font-size: var(--label-size);
+  color: var(--accent);
+}
+.layerFrame svg {
+  border: 1px solid var(--outline);
+  border-radius: 6px;
+  background: var(--paper);
+  height: 22px;
+  width: 22px;
+}
+.layerFrame b {
+  font-weight: 600;
+  color: var(--muted);
+}
+.layerFrame[data-current] button {
+  color: var(--ink);
+}
+.layerFrame[data-current] b {
+  color: var(--accent);
+}
+.layerFrame[data-current] button > b {
+  color: var(--paper);
+  background: var(--accent);
+  border-radius: 6px;
+  padding: 2px 7px;
+  line-height: 1.2;
+}
+.levelGraph .plannedBlock {
+  border-style: dashed;
+}
+.mapBar .mapPath button,
+.mapBar .mapPath svg {
+  flex-shrink: 0;
+}
+.mapBar .mapPath svg {
+  color: var(--muted);
+  width: 14px;
+}
+.mapBar .mapPath strong {
+  font-size: 15px;
+  min-width: 0;
+  max-width: none;
+  flex-shrink: 0;
+  padding-right: 6px;
+}
+.mapBar .mapPath strong b {
+  font-size: 14px;
+  color: var(--accent);
+  margin-right: 8px;
+  font-weight: 600;
+}
+.mapBar .mapPath {
+  scrollbar-width: none;
+  min-width: 0;
+  gap: 2px;
+  justify-content: safe flex-end;
+}
+.mapBar .mapPath::after {
+  content: '';
+  flex: 1;
+}
+.mapBar .mapPath button:first-child {
+  margin-left: 0;
+}
+.openBlock {
+  padding-bottom: 15px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.openBlock > small {
+  font-weight: 500;
+  color: var(--accent);
+}
+.openBlock h2 {
+  margin: 1px 0 6px;
+  font-size: 20px;
+  line-height: 1.3;
+}
+.openBlock p {
+  margin: 5px 0 12px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.mapPorts {
+  display: flex;
+  gap: 8px;
+}
+.mapPorts button {
+  border: 1px solid var(--line);
+  flex: 1;
+  color: var(--accent);
+  gap: 4px;
+}
+.mapPorts button svg {
+  width: 14px;
+}
+.shownOnMap {
+  margin-left: auto;
+  white-space: nowrap;
+  color: var(--accent);
+  font-weight: 400;
+}
+.openBlock ~ .mapNarration strong {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.55;
+}
+.archResult[aria-current] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.scenarioPreview {
+  margin-top: 16px;
+}
+.mapBar .followCode,
+.changeLog .trackStart {
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  white-space: nowrap;
+  margin-inline: 5px;
+}
+.mapBar .followCode[aria-pressed='true'] {
+  color: var(--paper);
+  background: var(--accent);
+}
+.canvasApp .mapBar .followCode span {
+  display: inline;
+}
+@container (max-width:760px) {
+  .canvasApp .mapBar .followCode span {
+    display: none;
+  }
+}
+.changeLog .trackStart {
+  width: 100%;
+  margin: 8px 0;
+}
+.changeSteps {
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--bg);
+  border-radius: 8px;
+  margin-top: 10px;
+}
+.trackedFolder {
+  margin-bottom: 15px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.trackedFolder strong {
+  display: block;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  margin: 3px 0;
+}
+.trackedFolder [role='alert'] {
+  color: var(--red);
+}
+.levelGraph .nestedBlock {
+  border-radius: 13px;
+  padding: 10px 12px;
+  gap: 10px;
+  justify-content: flex-start;
+}
+.levelGraph .nestedBlock:has(.drillCue) {
+  border-color: var(--control);
+}
+.levelGraph .nestedBlock .badge {
+  width: 29px;
+  height: 29px;
+  border-radius: 8px;
+}
+.levelGraph .nestedBlock .badge svg {
+  width: 18px;
+  height: 18px;
+}
+.levelGraph .nestedBlock .drillCue {
+  width: 15px;
+  height: 15px;
+}
+.levelGraph .nestedBlock strong,
+.mapLevel .levelGraph .nestedBlock.longName.denseName > div strong {
+  font-size: var(--label-size);
+  line-height: 1.18;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  hyphens: auto;
+}
+.mapLevel .levelGraph .nestedBlock small {
+  display: none;
+}
+.levelGraph [data-overview] .nestedBlock,
+.levelGraph [data-compact] .nestedBlock {
+  flex-direction: column;
+  justify-content: center;
+  padding: 6px 5px;
+  text-align: center;
+  gap: 5px;
+}
+.levelGraph :is([data-overview], [data-compact]) .nestedBlock .badge {
+  width: 23px;
+  height: 23px;
+}
+.levelGraph :is([data-overview], [data-compact]) .nestedBlock .drillCue {
+  position: absolute;
+  right: 7px;
+  top: 8px;
+}
+.levelGraph :is([data-overview], [data-compact]) .nestedBlock > div:has(strong) {
+  flex: initial;
+  width: 100%;
+}
+.levelGraph [data-tiny] .nestedBlock .badge {
+  display: none;
+}
+.levelGraph [data-tiny] .nestedBlock .drillCue {
+  display: none;
+}
+.levelGraph [data-tiny] .nestedBlock {
+  padding: 5px;
+}
+.levelGraph [data-mini] .nestedBlock.entryBlock strong {
+  hyphens: none;
+  letter-spacing: -0.8px;
+  font-size: 21px;
+}
+.levelGraph [data-tiny] .nestedBlock:has(.drillCue) {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+.levelGraph [data-tiny] .layerFrame {
+  padding: 10px 11px;
+}
+.levelGraph [data-tiny] .layerFrame button {
+  gap: 8px;
+}
+.levelGraph [data-tiny] .layerFrame button small {
+  font-size: 19px;
+}
+.levelGraph [data-compact] .layerFrame[data-level='C3'] small span,
+.levelGraph [data-mini] .layerFrame small span,
+.levelGraph .layerFrame[data-kind='file'] small span,
+.levelGraph .layerFrame[data-kind='class'] small span {
+  display: none;
+}
+.mapDock:has(.discussion) {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.discussion {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  padding: 9px 14px 14px;
+  min-width: 0;
+}
+.chatHeading {
+  color: var(--accent);
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  justify-content: flex-start;
+  text-align: left;
+  width: 100%;
+}
+.chatHeading span {
+  flex: 1;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.chatMessages {
+  max-height: min(36dvh, 430px);
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  line-height: 1.5;
+}
+.chatMessages p {
+  white-space: pre-line;
+  margin: 4px 0 10px;
+}
+.chatMessages .question {
+  background: var(--tint);
+  border-radius: 9px;
+  padding: 8px 11px;
+  margin-left: 18px;
+}
+.chatMessages .archRef {
+  font-size: 13px;
+  color: var(--accent);
+  padding: 2px 0;
+}
+.discussion [role='alert'] {
+  color: var(--red);
+}
+.chatInput {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 6px;
+  background: var(--bg);
+  border: 1px solid var(--control);
+  border-radius: 10px;
+}
+.chatInput:focus-within {
+  border-color: var(--accent);
+}
+.chatInput textarea {
+  flex: 1;
+  width: 0;
+  resize: none;
+  field-sizing: content;
+  min-height: 51px;
+  max-height: 118px;
+  font: inherit;
+  line-height: 1.5;
+  outline: none;
+  border: 0;
+  padding: 4px 3px;
+  background: transparent;
+  color: var(--ink);
+}
+.chatInput textarea::placeholder {
+  color: var(--muted);
+}
+.chatInput button {
+  padding: 6px;
+  min-height: 32px;
+  min-width: 32px;
+}
+.chatInput button:disabled {
+  opacity: 0.55;
+}
+.chatConfirm {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.chatConfirm button {
+  font-size: 13px;
+  flex: auto;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .mapLevel.withDock:has(.chatHeading[aria-expanded='true']) {
+    grid-template-rows: auto minmax(0, 1fr) minmax(260px, 66%);
+  }
+  .chatMessages {
+    max-height: 24dvh;
+  }
+}
+
+.mapStage.paired {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, var(--ratio)) 9px minmax(0, 1fr);
+}
+.mapStage.paired[data-vertical] {
+  grid-template-columns: minmax(0, var(--ratio)) 9px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.mapStage.paired .levelGraph,
+.mapStage .mapSource {
+  min-height: 0;
+  min-width: 0;
+}
+.sourceDivider {
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  cursor: row-resize;
+  touch-action: none;
+  z-index: 2;
+}
+.sourceDivider:before {
+  content: '';
+  display: block;
+  width: 42px;
+  height: 3px;
+  border-radius: 8px;
+  background: var(--control);
+}
+.sourceDivider[aria-orientation='vertical'] {
+  cursor: col-resize;
+}
+.sourceDivider[aria-orientation='vertical']:before {
+  width: 3px;
+  height: 42px;
+}
+.sourceDivider:is(:hover, :focus-visible):before {
+  background: var(--accent);
+}
+.mapSource:has(.sourcePlayback) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+.mapSource .sourcePlayback {
+  padding: 2px 14px 5px;
+  font-size: 13px;
+  color: var(--accent);
+}
+.mapSource pre {
+  position: relative;
+  overflow-anchor: none;
+  padding: 12px 8px;
+}
+.mapSource pre [data-edited] {
+  background: var(--tint);
+}
+.mapSource pre [data-current] {
+  border-left: 3px solid var(--accent);
+  color: var(--ink);
+}
+.mapSource pre[data-playing] [data-current] > span:after {
+  content: '';
+  display: inline-block;
+  background: var(--accent);
+  width: 2px;
+  height: 1.1em;
+  vertical-align: text-bottom;
+}
+.mapSource pre [data-current] button {
+  color: var(--accent);
+  font-weight: 600;
+}
+.sourceWaiting {
+  position: static;
+  min-width: 0;
+  text-align: center;
+  padding: 24px;
+  color: var(--muted);
+  background: var(--paper);
+}
+.sourceWaiting strong {
+  color: var(--ink);
+}
+.sourceWaiting span {
+  max-width: 29ch;
+  line-height: 1.5;
+}
+.mapLevel .levelGraph .nestedBlock small.connectionHint {
+  display: block;
+  font-size: 13px;
+  line-height: 1.2;
+  margin-top: 4px;
+  white-space: normal;
+}
+.mapLevel .nestedBlock:has(.connectionHint) .badge {
+  display: none;
+}
+.levelGraph .layerFrame[data-kind='file'] button > span,
+.levelGraph .layerFrame[data-kind='class'] button > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+}
+.levelGraph .layerFrame[data-kind='file'] button small,
+.levelGraph .layerFrame[data-kind='class'] button small {
+  display: none;
+}
+.levelGraph [data-mini] .layerFrame[data-kind='file'] button,
+.levelGraph [data-mini] .layerFrame[data-kind='class'] button {
+  font-size: 21px;
+}
+.mapLevel .levelGraph [data-tiny] .nestedBlock strong {
+  -webkit-line-clamp: 3;
+  hyphens: none;
+  overflow-wrap: anywhere;
+}
+.mapLevel .levelGraph [data-tiny] .nestedBlock.longName strong,
+.mapLevel .levelGraph [data-tiny] .nestedBlock.codeName strong {
+  font-size: 19px;
+  line-height: 1.16;
+  letter-spacing: -0.25px;
+}
+.mapLevel .levelGraph [data-mini] .nestedBlock:has(.connectionHint) strong {
+  font-size: 18px;
+}
+@container (max-width:1060px) {
+  .canvasApp .mapBar:has(.fileModes) .followCode .followDetail,
+  .canvasApp .mapBar:has(.fileModes) .openReview span {
+    display: none;
+  }
+}
+@container (max-width:800px) {
+  .mapBar:has(.fileModes) .dockSize {
+    display: none;
   }
 }

@@ -25,7 +25,7 @@ export const protectedLine =
   /password|passwd|secret|authorization|bearer\s|private.key|api.key|token|credential|:\/\/[^/\s]+@|(?:sk-|ghp_)[\w-]{12,}/i
 
 // Цитаты поступают из текущего графа. Путь и строку назначает сервер, модель выбирает номер.
-export function evidencePacket(index, map, view) {
+export function evidencePacket(index, map, view, selected) {
   const lines = new Map()
   function excerpt(ref) {
     if (!ref) return
@@ -47,7 +47,12 @@ export function evidencePacket(index, map, view) {
   const files = new Map(map.files.map((f) => [f.id, f]))
   const ordered = view.nodes
     .slice()
-    .sort((a, b) => b.methods - a.methods || a.id.localeCompare(b.id))
+    .sort(
+      (a, b) =>
+        Number(b.id === selected) - Number(a.id === selected) ||
+        b.methods - a.methods ||
+        a.id.localeCompare(b.id),
+    )
   const nodes = ordered.slice(0, 48).map((n, node) => {
     const children = n.kind === 'system' ? map.overview.nodes : byUnit.get(n.id) || []
     const members = byPart.get(n.id) || []
@@ -59,7 +64,8 @@ export function evidencePacket(index, map, view) {
     }
     add(n.source)
     if (n.kind === 'file') {
-      for (const method of files.get(n.id).methods) add({ file: n.source.file, line: method.line })
+      for (const method of files.get(n.id)?.methods || [])
+        add({ file: n.source.file, line: method.line })
     }
     for (const part of children
       .slice()
@@ -74,6 +80,8 @@ export function evidencePacket(index, map, view) {
       id: n.id,
       name: n.name,
       kind: n.kind,
+      planned: n.planned,
+      sourceName: n.sourceName,
       tech: n.tech,
       uncertainty: n.uncertain,
       inferred: n.inferred,
@@ -88,6 +96,7 @@ export function evidencePacket(index, map, view) {
     from: edge.fromName,
     to: edge.toName,
     action: edge.action,
+    planned: edge.planned,
     inferred: edge.inferred,
     count: edge.count,
     examples: edge.refs.slice(0, view.level === 'C2' ? 5 : 2).map((ref) => ({

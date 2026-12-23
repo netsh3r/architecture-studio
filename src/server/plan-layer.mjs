@@ -75,7 +75,7 @@ export function plannedClass(map, scope) {
   }
 }
 
-export function withManualPlan(map, view) {
+function manualLevel(map, view) {
   const plan = map.plan
   if (!plan) return view
   const { nodes, edges, components, details } = plan
@@ -128,4 +128,32 @@ export function withManualPlan(map, view) {
     view.methods ? 'method' : 'class',
     (n) => !view.methods && !!plannedClass(map, n.id),
   )
+}
+
+export const canvasScope = (view) => '@canvas:' + view.scope
+
+// Подписи и предложения живут в пользовательском плане. Идентификаторы, источники
+// и связи в индексе кода остаются пригодны для следующего сравнения.
+export function applyCanvasPlan(view, plan) {
+  if (!plan) return view
+  const labels = new Map(plan.labels?.map((n) => [n.id, n]))
+  const nodes = view.nodes.map((n) => {
+    const label = labels.get(n.id)
+    return label ? { ...n, ...label, sourceName: n.name } : n
+  })
+  const links = view.links.map((l) => ({
+    ...l,
+    fromName: labels.get(l.from)?.name || l.fromName,
+    toName: labels.get(l.to)?.name || l.toName,
+  }))
+  return extend(
+    { ...view, nodes, links },
+    plan.nodes.map((n) => ({ ...n, id: '@plan:' + n.id })),
+    plan.edges,
+  )
+}
+export function withManualPlan(map, view) {
+  const current = manualLevel(map, view)
+  const plan = map.plan?.details.find((item) => item.scope === canvasScope(view))
+  return applyCanvasPlan(current, plan)
 }

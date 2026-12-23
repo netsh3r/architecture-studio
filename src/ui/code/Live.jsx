@@ -130,13 +130,19 @@ export function useLive(model, overview = false) {
           update((old) =>
             old.version === data.version &&
             old.acceptedVersion === data.acceptedVersion &&
+            old.focus?.at === data.focus?.at &&
+            old.checkedAt === data.checkedAt &&
+            !old.scanError &&
             JSON.stringify(old.editor) === JSON.stringify(data.editor)
               ? old
               : {
                   ...old,
                   editor: data.editor,
+                  focus: data.focus,
                   version: data.version,
                   acceptedVersion: data.acceptedVersion,
+                  checkedAt: data.checkedAt,
+                  scanError: undefined,
                 },
           )
           return
@@ -208,7 +214,8 @@ export function useLive(model, overview = false) {
         version = data.version
         list = next
         if (hit) last = hit.at
-      } catch {
+      } catch (error) {
+        if (!closed && overview) update((old) => ({ ...old, scanError: error.message }))
       } finally {
         if (!closed)
           timer = setTimeout(

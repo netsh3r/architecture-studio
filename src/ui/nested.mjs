@@ -1,0 +1,374 @@
+// Каждая раскрытая карточка заменяется рамкой. Считаем размеры от листа
+// к корню, затем переводим локальные координаты в координаты одного холста.
+const resource = (n) => ['database', 'cache', 'queue'].includes(n.kind)
+const entry = (e) => ['ENTRY', 'HTTP_REQUEST', 'STARTS', 'CONSUMES'].includes(e.type)
+const operation = (e) => !['CALLS', 'IMPORTS'].includes(e.type)
+const weight = (rows) => rows.reduce((sum, e) => sum + e.count * (e.type === 'IMPORTS' ? 1 : 5), 0)
+const ranked = (links, side) =>
+  Array.from(
+    Map.groupBy(links, (l) => l[side]),
+    ([id, rows]) => ({ id, score: weight(rows) }),
+  ).sort((a, b) => b.score - a.score)
+
+function boundary(ids, links) {
+  const inputs = links.filter((l) => !ids.has(l.from) && ids.has(l.to))
+  const outputs = links.filter((l) => !ids.has(l.to) && ids.has(l.from))
+  const exits = new Set()
+  for (const rows of Map.groupBy(outputs.filter(operation), (l) => l.to).values())
+    exits.add(ranked(rows, 'from')[0].id)
+  return { inputs, outputs, exits, starts: ranked(inputs.filter(entry), 'to') }
+}
+
+// Выбор мышью не участвует в сортировке, размещении и выборе соседей.
+// Состав видимой части ветки определяется только её собственными связями.
+function overview(nodes, port, depth, links, external) {
+  const local = new Set(nodes.map((n) => n.id))
+  const degree = new Map()
+  for (const l of links)
+    for (const id of [l.from, l.to])
+      if (local.has(id)) degree.set(id, (degree.get(id) || 0) + l.count)
+  const hub = nodes.reduce(
+    (a, n) => (!a || (degree.get(n.id) || 0) > (degree.get(a.id) || 0) ? n : a),
+    null,
+  )?.id
+  const limit = depth === 0 ? 12 : depth === 1 ? 5 : 4
+  const chosen = new Set()
+  function add(id) {
+    if (local.has(id) && chosen.size < limit) chosen.add(id)
+  }
+  for (const l of port.inputs) if (l.type === 'ENTRY') add(l.to)
+  for (const n of external.slice(0, 6)) {
+    const id = ranked(
+      port.outputs.filter((l) => l.to === n.id),
+      'from',
+    )[0]?.id
+    if (local.has(id)) chosen.add(id)
+  }
+  add(hub)
+  const arrivals = port.starts.length ? port.starts : ranked(port.inputs, 'to')
+  add(arrivals[0]?.id)
+  for (const id of port.exits) add(id)
+  if (depth === 1) for (const n of arrivals.slice(1, 3)) add(n.id)
+  for (const n of ranked(
+    links.flatMap((l) =>
+      l.from === hub ? [{ ...l, id: l.to }] : l.to === hub ? [{ ...l, id: l.from }] : [],
+    ),
+    'id',
+  ))
+    add(n.id)
+  for (const n of arrivals) add(n.id)
+  for (const n of nodes) add(n.id)
+  return { chosen, hub }
+}
+
+function columnsFor(items, port, i, links, focus, stackData) {
+  const first = [],
+    middle = [],
+    last = []
+  const starts = new Set(port.starts.map((n) => n.id))
+  if (!i) {
+    const client = items.find(
+      (n) => n.actor || starts.has(n.id) || n.kind === 'client' || n.kind === 'mobile',
+    )
+    const attached = (n) => !n.frame && links.some((l) => l.from === client?.id && l.to === n.id)
+    for (const item of items) {
+      if (item === client) first.push(item)
+      else if (attached(item) && item.kind === 'native') first.unshift(item)
+      else if (attached(item) && resource(item)) first.push(item)
+      else if (resource(item)) last.push(item)
+      else middle.push(item)
+    }
+    if (stackData && middle.length === 1 && last.length === 1) middle.push(last.pop())
+    return [first, middle, last].filter((col) => col.length)
+  }
+  const direction = (n) =>
+    weight(links.filter((e) => e.from === n.id && e.to === focus)) -
+    weight(links.filter((e) => e.to === n.id && e.from === focus))
+  const connects = (n) => port.exits.has(n.id) || n.id === focus
+  for (const item of items) {
+    if (port.exits.has(item.id)) last.push(item)
+    else if (starts.has(item.id)) first.push(item)
+    else if (item.id === focus || direction(item) < 0) last.push(item)
+    else first.push(item)
+  }
+  const half = Math.ceil(items.length / 2)
+  first.sort(
+    (a, b) => Number(starts.has(b.id)) - Number(starts.has(a.id)) || direction(b) - direction(a),
+  )
+  if (first.length > half && !first.every((n) => starts.has(n.id))) last.push(...first.splice(half))
+  if (last.length > half) {
+    last.sort((a, b) => Number(connects(b)) - Number(connects(a)))
+    first.push(...last.splice(half))
+  }
+  const exitRank = (n) =>
+    port.outputs.some((e) => e.from === n.id && e.type === 'HTTP_REQUEST')
+      ? -1
+      : port.exits.has(n.id)
+        ? 1
+        : 0
+  last.sort((a, b) => exitRank(a) - exitRank(b))
+  // Выравниваем связанные пары по строкам перед прокладкой стрелок.
+  const preferred = (n) => {
+    const scores = last.map((b) =>
+      weight(
+        links.filter(
+          (e) => (e.from === n.id && e.to === b.id) || (e.to === n.id && e.from === b.id),
+        ),
+      ),
+    )
+    return scores.reduce((s, w, j) => s + w * j, 0) / (scores.reduce((s, w) => s + w, 0) || 1)
+  }
+  first.sort((a, b) => preferred(a) - preferred(b))
+  return [first, last].filter((col) => col.length)
+}
+
+export function nestedLayout(view, internal, selection, all, narrow) {
+  const { canvas } = view
+  const levels = canvas.levels.map((l, i) => ({
+    ...l,
+    nodes: l.nodes || view.nodes,
+    key: l.key ?? (i ? l.id : ''),
+    scope: l.scope ?? (i > 1 ? canvas.levels[i - 1].id : i === 1 ? '' : '@context'),
+    current: l.current ?? i === canvas.levels.length - 1,
+  }))
+  const byParent = Map.groupBy(levels.slice(1), (l) => l.scope)
+  const tiny = narrow === 'small'
+  const w = narrow ? 156 : 184,
+    h = tiny ? 94 : narrow ? 84 : 88
+  const gap = tiny ? 43 : narrow ? 62 : 94,
+    dy = tiny ? 42 : narrow ? 46 : 52,
+    pad = tiny ? 16 : narrow ? 23 : 32
+  const people = canvas.person ? [canvas.person] : []
+  const external = levels[0].nodes.filter((n) => n.kind === 'external')
+  levels[0].nodes = levels[0].nodes.filter((n) => n.kind !== 'external')
+  const links = [...canvas.links, ...internal]
+  const revealed = new Set([...(view.revealed || []), selection])
+  const nodes = [],
+    frames = []
+  const leaf = (n, level, depth) => ({
+    ...n,
+    depth,
+    frameKey: level?.key,
+    parentScope: level?.current ? undefined : (level?.key ?? '@context'),
+    w,
+    h,
+  })
+  function branch(layer, depth) {
+    const { key } = layer
+    const ids = new Set(layer.nodes.map((n) => n.id))
+    const topology = layer.topology || links
+    const port = boundary(ids, topology)
+    const { chosen, hub } = overview(layer.nodes, port, depth, topology, external)
+    const opened = (byParent.get(key) || []).map((child) => branch(child, depth + 1))
+    for (const child of opened) for (const id of child.members) ids.add(id)
+    const openIds = new Set(opened.map((n) => n.id))
+    const remaining = layer.nodes.filter((n) => !openIds.has(n.id))
+    const items = remaining.filter((n) => chosen.has(n.id)).map((n) => leaf(n, layer, depth))
+    const full = layer.current ? all : view.fullScopes?.includes(key)
+    const rest = remaining.filter((n) => !chosen.has(n.id) && (full || revealed.has(n.id)))
+    if (!depth) items.push(...opened)
+    const header = layer.name.length > 17 ? 92 : tiny ? 76 : 70
+    const columns = columnsFor(items, port, depth, topology, hub, levels.length <= 3 || tiny)
+    const height = (col) => col.reduce((sum, n) => sum + n.h + dy, 0) - dy
+    const widths = columns.map((col) => Math.max(...col.map((n) => n.w)))
+    const innerHeight = Math.max(0, ...columns.map(height))
+    const contentWidth = widths.reduce((sum, v) => sum + v + gap, -gap)
+    const titleWidth = Math.min(440, layer.name.length * 11 + 160)
+    const subrows = []
+    if (depth) for (let j = 0; j < opened.length; j += 2) subrows.push(opened.slice(j, j + 2))
+    const rowWidth = (row) => row.reduce((sum, n) => sum + n.w + gap, -gap)
+    const innerWidth = Math.max(
+      w,
+      contentWidth,
+      ...subrows.map(rowWidth),
+      titleWidth - 2 * pad,
+      rest.length ? 2 * w + gap : 0,
+    )
+    const children = []
+    let x = pad
+    for (const [j, col] of columns.entries()) {
+      let y = header + (innerHeight - height(col)) / 2
+      if (!depth && col.every(resource)) y = header + innerHeight - height(col)
+      if (columns.length === 1) x += (innerWidth - contentWidth) / 2
+      if (j && j === columns.length - 1) x = pad + innerWidth - widths[j]
+      for (const n of col) {
+        n.x =
+          x +
+          (!depth && resource(n) && col.some((item) => item.frame)
+            ? Math.max(0, widths[j] - n.w - pad * 2)
+            : (widths[j] - n.w) / 2)
+        n.y = y
+        y += n.h + dy
+        children.push(n)
+      }
+      x += widths[j] + gap
+    }
+    let bottom = header + innerHeight
+    for (const row of subrows) {
+      if (bottom > header) bottom += dy
+      let x = pad + (innerWidth - rowWidth(row)) / 2
+      for (const child of row) {
+        child.x = x
+        child.y = bottom
+        children.push(child)
+        x += child.w + gap
+      }
+      bottom += Math.max(...row.map((n) => n.h))
+    }
+    const cols = Math.max(1, Math.floor((innerWidth + gap) / (w + gap)))
+    rest.forEach((n, j) =>
+      children.push({
+        ...leaf(n, layer, depth),
+        overflow: !!full && !revealed.has(n.id),
+        x: pad + (j % cols) * (w + gap),
+        y: bottom + dy + Math.floor(j / cols) * (h + dy),
+      }),
+    )
+    const extra = Math.ceil(rest.length / cols) * (h + dy)
+    return {
+      id: layer.id,
+      frame: true,
+      key,
+      scope: layer.scope,
+      name: layer.name.replace(/^(frontend|backend) · /, ''),
+      level: layer.level,
+      depth,
+      actor: port.inputs.some((l) => l.type === 'ENTRY') || opened.some((f) => f.actor),
+      children,
+      w: innerWidth + 2 * pad,
+      h: bottom + pad + extra,
+      header,
+      current: layer.current,
+      kind: layer.kind,
+      total: layer.nodes.length,
+      shown: items.filter((n) => !n.frame).length + rest.length + opened.length,
+      members: ids,
+      ...boundary(ids, links),
+    }
+  }
+  function place(item, x, y) {
+    if (!item.frame) {
+      nodes.push({ ...item, x, y })
+      return
+    }
+    const { children, members, ...frame } = item
+    frames.push({ ...frame, x, y, width: item.w, height: item.h })
+    for (const child of children) place(child, x + child.x, y + child.y)
+  }
+  const system = branch(levels[0], 0)
+  place(system, 0, 0)
+  const ids = new Map(nodes.map((n) => [n.id, n]))
+  const target = ids.get(links.find((e) => e.type === 'ENTRY')?.to)
+  for (const p of people) place(leaf(p, null, -1), -w - gap, target?.y ?? (system.h - h) / 2)
+  const source = ids.get(
+    links.find((l) => external.some((n) => n.id === l.to) && ids.has(l.from))?.from,
+  )
+  const start = Math.max(
+    0,
+    (source?.y ?? system.h / 2 - h / 2) - ((external.length - 1) * (h + dy)) / 2,
+  )
+  external.forEach((n, i) => place(leaf(n, null, -1), system.w + gap, start + i * (h + dy)))
+  for (const n of nodes) ids.set(n.id, n)
+  const live = new Set(nodes.filter((n) => !n.overflow).map((n) => n.id))
+  const shown = links.filter(
+    (l) =>
+      (live.has(l.from) && live.has(l.to)) ||
+      (selection &&
+        (l.from === selection || l.to === selection) &&
+        ids.has(l.from) &&
+        ids.has(l.to)),
+  )
+  const visible = visibleConnections(shown, ids, selection, view.highlight)
+  const linked = new Set(visible.flatMap((l) => [l.from, l.to]))
+  const degree = new Map()
+  for (const l of links) for (const id of [l.from, l.to]) degree.set(id, (degree.get(id) || 0) + 1)
+  for (const n of nodes) {
+    if (!linked.has(n.id) && !n.planned) {
+      n.connectionHint = degree.has(n.id) ? 'Связи · ' + degree.get(n.id) : 'Связи не найдены'
+    }
+  }
+  return { nodes, links: visible, connections: links, frames, compact: true, narrow }
+}
+
+// Между двумя блоками рисуется одна линия. У плотных ветвей сохраняются
+// входы, выход к каждому хранилищу и ближайшие внутренние связи.
+function visibleConnections(shown, ids, selection, highlight) {
+  const pairs = Map.groupBy(shown, (e) => JSON.stringify([e.from, e.to].sort()))
+  const edges = Array.from(pairs.values(), (rows) => {
+    const a = ids.get(rows[0].from),
+      b = ids.get(rows[0].to)
+    return { rows, a, b, score: weight(rows), channel: rows.some(operation) }
+  }).sort((a, b) => b.score - a.score)
+  const keep = new Set(),
+    connected = new Set()
+  function show(e) {
+    keep.add(e)
+    connected.add(e.a.id)
+    connected.add(e.b.id)
+  }
+  const exits = new Set()
+  for (const e of edges) {
+    const { a, b, rows, channel } = e
+    if (
+      a.depth < 0 ||
+      b.depth < 0 ||
+      (a.depth === 0 && b.depth === 0) ||
+      rows.some((l) => l.planned || (highlight && highlight === l.id))
+    )
+      show(e)
+    else if (a.overflow || b.overflow) continue
+    else if (channel) {
+      if (resource(b) && exits.has(b.id)) continue
+      if (resource(b)) exits.add(b.id)
+      if (
+        !resource(b) &&
+        a.x + a.w + 180 < b.x &&
+        b.id !== selection &&
+        edges.some(
+          (other) =>
+            other.channel && other.a === a && other.b.frameKey === b.frameKey && other.b.x < b.x,
+        )
+      )
+        continue
+      show(e)
+    }
+  }
+  // Ближайший реальный вызов из каждой колонки. Не разворачиваем
+  // повторно все зависимости соседних компонентов и файлов.
+  const local = edges.filter(
+    (e) => !e.channel && !e.a.overflow && !e.b.overflow && e.a.frameKey === e.b.frameKey,
+  )
+  const across = local.filter((e) => e.a.x !== e.b.x)
+  for (const side of ['left', 'right']) {
+    const groups = Map.groupBy(across, (e) =>
+      e.a.x < e.b.x === (side === 'left') ? e.a.id : e.b.id,
+    )
+    for (const group of groups.values()) {
+      if (!group.some((e) => keep.has(e))) show(group[0])
+    }
+  }
+  for (const e of local) if (!connected.has(e.a.id) || !connected.has(e.b.id)) show(e)
+  const between = edges.filter(
+    (e) => !e.channel && !e.a.overflow && !e.b.overflow && e.a.frameKey !== e.b.frameKey,
+  )
+  for (const e of between) if (!connected.has(e.a.id) || !connected.has(e.b.id)) show(e)
+  for (const group of Map.groupBy(
+    between,
+    (e) => (e.a.depth > e.b.depth ? e.a : e.b).frameKey,
+  ).values()) {
+    const child = group[0].a.depth > group[0].b.depth ? group[0].a : group[0].b
+    if (
+      group.some((e) => keep.has(e)) ||
+      edges.some((e) => e.channel && keep.has(e) && e.b.frameKey === child.frameKey)
+    )
+      continue
+    show(group.find((e) => Math.abs(e.a.depth - e.b.depth) === 1) || group[0])
+  }
+  if (selection)
+    for (const edge of edges
+      .filter((e) => e.a.id === selection || e.b.id === selection)
+      .slice(0, 8))
+      show(edge)
+  const visible = new Set([...keep].flatMap((e) => e.rows))
+  return shown.filter((l) => visible.has(l))
+}

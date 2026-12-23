@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
-import { Radio, LocateFixed, ArrowRight } from 'lucide-react'
+import { Radio, LocateFixed, ArrowRight, ArrowLeft } from 'lucide-react'
+import { Tool } from './Canvas.jsx'
 import { explainLine } from './code/Replay.jsx'
 import { request } from './store.jsx'
 import { latestRequest } from './hierarchy.mjs'
@@ -66,6 +67,8 @@ function ChangeDetail({ data, row }) {
     row.method && row.method + '()',
   ].filter(Boolean)
   const added = row.after[row.focusLine - row.line]
+  // Показываем дословный комментарий отдельно от объяснения агента.
+  const comment = !row.range && added?.match(/^\s*(?:\/\/|#|--)\s+(.+)$/)?.[1]
   const interpretation =
     added &&
     added !== '•••' &&
@@ -100,12 +103,14 @@ function ChangeDetail({ data, row }) {
             </button>
           )}
           <button
-            onClick={() =>
+            onClick={() => {
+              if (data.state.code) data.fileMode('split')
               data.locate(
                 row.added ? row.scope : 'file:' + row.file,
                 row.added ? row.selection : '',
+                row.version,
               )
-            }
+            }}
           >
             <LocateFixed />
             На схеме
@@ -124,6 +129,11 @@ function ChangeDetail({ data, row }) {
       <h3>Зачем</h3>
       {note ? (
         <small>Follow Codex · совпадение по строке</small>
+      ) : comment ? (
+        <p>
+          <strong>Комментарий в правке</strong>
+          {comment}
+        </p>
       ) : (
         <p>
           {error ||
@@ -139,7 +149,7 @@ function ChangeDetail({ data, row }) {
           {note.why}
         </p>
       )}
-      {!note?.why && interpretation && (
+      {!note?.why && !comment && interpretation && (
         <p>
           <strong>Как работает строка · по коду</strong>
           <br />
@@ -382,26 +392,104 @@ function Review({ data, leave }) {
   )
 }
 
-export function Changes({ data, pinned, pin, leave }) {
+export function Changes({ data, leave }) {
+  const { pinned, pin, following, track, cursor } = data
   const rows = data.changes
   const row = rows.find((r) => r.id === pinned) || rows[0]
+  const batch = rows.filter((r) => r.version === data.view.liveVersion)
+  const index = batch.indexOf(row)
+  const log = React.useRef()
+  React.useLayoutEffect(() => {
+    if (following && log.current) log.current.parentElement.scrollTop = 0
+  }, [following, row?.id, cursor?.file])
   return (
-    <div className="changeLog">
-      {data.view.review && <Review key={data.view.review.token} data={data} leave={leave} />}
+    <div className="changeLog" ref={log}>
+      {data.root && (
+        <div className="trackedFolder">
+          <small>
+            {data.checkedAt
+              ? 'Проверено в ' + clock.format(data.checkedAt)
+              : 'Проверяю папку проекта'}
+          </small>
+          <strong>{data.root}</strong>
+          {data.scanError && (
+            <p role="alert">Слежение прервано. Повторяю подключение. {data.scanError}</p>
+          )}
+        </div>
+      )}
+      {data.view.review && !following && (
+        <Review key={data.view.review.token} data={data} leave={leave} />
+      )}
       <div className="archLine">
         <strong>
-          <Radio /> Изменения кода
+          <Radio />{' '}
+          {following ? (pinned ? 'Слежение на паузе' : 'Слежу за кодом') : 'Изменения кода'}
         </strong>
         {pinned && <button onClick={() => pin()}>К последней</button>}
       </div>
+      {!following && (
+        <button className="trackStart" onClick={() => track(true)}>
+          Следить на схеме
+        </button>
+      )}
+      {following && !cursor && index >= 0 && batch.length > 1 && (
+        <div className="archLine changeSteps">
+          <Tool
+            icon={ArrowLeft}
+            label="Предыдущий участок правки"
+            disabled={!index || !!data.busy}
+            onClick={() => pin(batch[index - 1].id)}
+          />
+          <span>
+            Участок {index + 1} из {batch.length}
+          </span>
+          <Tool
+            icon={ArrowRight}
+            label="Следующий участок правки"
+            disabled={index + 1 === batch.length || !!data.busy}
+            onClick={() => pin(batch[index + 1].id)}
+          />
+        </div>
+      )}
+      {cursor && (
+        <section>
+          <h3>Открыто в VS Code</h3>
+          <p>
+            {[cursor.unitName, cursor.type, cursor.method && cursor.method + '()']
+              .filter(Boolean)
+              .join(' → ')}
+          </p>
+          <strong>
+            {cursor.file}:{cursor.line}
+          </strong>
+          <button
+            className="archRef"
+            onClick={() =>
+              data.inspect('code', {
+                file: cursor.file,
+                line: cursor.line,
+                snapshot: 'preview',
+                signature: undefined,
+                version: cursor.version,
+              })
+            }
+          >
+            Разобрать строку
+          </button>
+        </section>
+      )}
       {!row ? (
-        <p>
-          Слежу за сохранениями в папке проекта. Здесь появятся изменённые строки, их место на схеме
-          и доступные пояснения агента.
-        </p>
+        cursor ? null : (
+          <p>
+            {following
+              ? 'Жду сохранений в этой папке. Если агент работает в другой копии проекта, откройте её через «Открыть проект».'
+              : 'Здесь появятся сохранённые правки и пояснения агента. Включите слежение, чтобы сразу переходить к месту изменения.'}
+          </p>
+        )
       ) : (
         <>
-          <small>За время работы · последние {rows.length}</small>
+          {following && !cursor && <ChangeDetail key={row.id} data={data} row={row} />}
+          <h3>Сохранения · {rows.length}</h3>
           <div className="changeList">
             {rows.map((r) => (
               <button
@@ -420,10 +508,12 @@ export function Changes({ data, pinned, pin, leave }) {
               </button>
             ))}
           </div>
-          <ChangeDetail key={row.id} data={data} row={row} />
+          {!following && <ChangeDetail key={row.id} data={data} row={row} />}
         </>
       )}
-      {data.tools}
+      {following && data.view.review && (
+        <Review key={data.view.review.token} data={data} leave={leave} />
+      )}
     </div>
   )
 }

@@ -103,7 +103,7 @@ function restorePreview() {
 function DebugSheet({ close, children }) {
   const bus = useBusDock(() => {})
   return (
-    <SheetDialog className="debugSheet" title="Записи и отладка" close={close}>
+    <SheetDialog className="debugSheet" title="Запись запуска" close={close}>
       <BusDock.Provider value={bus}>
         {children}
         <div ref={bus.host} />
@@ -391,6 +391,14 @@ function App() {
   }
 
   function openProof(location) {
+    if (sourceMap && location.file && location.line)
+      return hierarchy.inspect('code', {
+        file: location.file,
+        line: location.line,
+        snapshot: 'preview',
+        signature: undefined,
+        version: raw.version,
+      })
     if (proposal) return report('Для перехода к записи примените или отмените предпросмотр.')
     const runs = live.editor.runs
     if (!runs.some((entry) => entry.id === location.run)) {
@@ -704,11 +712,10 @@ function App() {
           <MapCanvas
             data={{
               ...hierarchy,
-              tools: (
-                <button className="debugOpen" onClick={() => debugging(true)}>
-                  Записи и отладка
-                </button>
-              ),
+              root: s.root,
+              scanError: raw.scanError,
+              checkedAt: raw.checkedAt,
+              editorFocus: raw.focus,
             }}
             edit={() => {
               backToMap()

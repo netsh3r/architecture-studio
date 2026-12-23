@@ -1,4 +1,8 @@
 import { z } from 'zod'
+
+// В браузере политика безопасности запрещает компиляцию проверок через new Function.
+if (typeof window !== 'undefined') z.config({ jitless: true })
+
 export const kinds = {
   client: 'Веб-клиент',
   mobile: 'Приложение',
@@ -63,10 +67,14 @@ const plannedBlock = z.strictObject({
   id,
   name: str(64),
   description: z.string().max(2000),
-  kind: z.enum(['database', 'queue', 'cache', 'external']).optional(),
+  kind: z.enum([...Object.keys(kinds), 'person', 'component', 'class', 'method']).optional(),
 })
 const plan = z.strictObject({
   scope: str(2048),
+  labels: z
+    .array(z.strictObject({ id: str(4096), name: str(64), description: str(2000) }))
+    .max(250)
+    .optional(),
   nodes: z.array(plannedBlock).max(250),
   edges: z
     .array(z.strictObject({ source: str(4096), target: str(4096), label: z.string().max(64) }))

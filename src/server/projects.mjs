@@ -1,6 +1,12 @@
 import { mkdir, readFile, writeFile, stat, realpath } from 'node:fs/promises'
 import { readFileSync, renameSync, watch, writeFileSync } from 'node:fs'
-import { recordChanges, changeNote, explainChange, reviewedLines } from './changes.mjs'
+import {
+  recordChanges,
+  changeNote,
+  explainChange,
+  reviewedLines,
+  editorPosition,
+} from './changes.mjs'
 import { join, isAbsolute, basename, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { studioPath } from './paths.mjs'
@@ -11,6 +17,7 @@ import { compareArchitecture, fingerprints, reviewedView } from './review.mjs'
 import { legacyKeys, manualPlan, plannedClass } from './plan-layer.mjs'
 import { buildHierarchy, hierarchyView, searchHierarchy } from './hierarchy.mjs'
 import { evidencePacket, interpret } from './architecture-ai.mjs'
+import { discuss } from './discussion.mjs'
 import { simulate } from './trial.mjs'
 import { withObservations } from './facts.mjs'
 import { reviewModel } from './levels.mjs'
@@ -292,7 +299,7 @@ export async function projectEditor(body, res, send) {
   }
   const { file, line, frame } = body,
     valid = p.index.entries.has(file) && Number.isSafeInteger(line) && line > 0
-  if (valid) p.focus = { file, line, at: Date.now() }
+  if (valid) p.focus = editorPosition(p.index, file, line)
   if (frame && valid) {
     const id = frame.session
     const step = record(p, {
@@ -470,9 +477,9 @@ function loadHierarchy(p, index) {
 
 function snapshotView(p, body, scope, working) {
   const base = p.accepted
-  const before = syncView(base, scope, body.trail)
+  const before = syncView(base, scope, body.trail, body.expanded)
   const preview = body.snapshot === 'preview' && !!p.diff
-  const after = preview ? syncView(working, scope, body.trail) : before
+  const after = preview ? syncView(working, scope, body.trail, body.expanded) : before
   // При удалении открытой области остаёмся в ней до явного подтверждения.
   const empty = (view) => ({ ...view, nodes: [], links: [], analysis: undefined })
   const removed = preview && before.scope === scope && after.scope !== scope
@@ -512,7 +519,7 @@ async function acceptChanges(p, body, index, signal) {
   if (!index.manual) prepareModel(p.file, index)
 }
 
-function syncView(map, scope, trail = []) {
+function syncView(map, scope, trail = [], expanded = []) {
   if (plannedClass(map, scope)) return hierarchyView(map, scope)
   const valid = new Set([
     '@context',
@@ -529,7 +536,7 @@ function syncView(map, scope, trail = []) {
     for (const t of f.types) valid.add(t.id)
   }
   const target = [scope, ...trail.slice(-7).reverse(), '@context'].find((id) => valid.has(id))
-  return hierarchyView(map, target)
+  return hierarchyView(map, target, expanded)
 }
 
 function inventory(map) {
@@ -551,6 +558,7 @@ function destinations(map, level) {
     id: n.id,
     name: n.name,
     parent: units.get(n.unit),
+    parentId: n.unit,
     count: n.files.length,
   }))
 }
@@ -575,7 +583,7 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     return action === 'inventory' ? inventory(p.accepted) : destinations(p.accepted, body.level)
   const index = await refresh(
     p,
-    ['refresh', 'packet', 'analyze', 'export', 'accept'].includes(action),
+    ['refresh', 'packet', 'analyze', 'export', 'accept', 'discuss', 'apply-plan'].includes(action),
     progress,
   )
   signal?.throwIfAborted()
@@ -589,6 +597,29 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     return Object.entries(notes).map(([line, note]) => ({ line: Number(line), ...note }))
   }
   const working = loadHierarchy(p, index)
+  if (action === 'apply-plan') {
+    const draft = p.discussion
+    if (
+      !draft ||
+      !body.token ||
+      draft.token !== body.token ||
+      draft.scope !== scope ||
+      draft.version !== index.version ||
+      draft.accepted !== p.accepted.signature ||
+      draft.base !== cachedText(p.file) ||
+      draft.signature !== body.signature ||
+      draft.snapshot !== body.snapshot
+    )
+      throw Error('Код или план изменился. Запросите новое предложение.')
+    signal?.throwIfAborted()
+    replaceSnapshot(p.file, pretty(draft.next))
+    p.discussion = null
+    index.manual = true
+    const updated = loadHierarchy(p, index)
+    return snapshotView(p, body, scope, updated)
+  }
+  if (action === 'view' && body.version && body.version !== index.version)
+    throw Error('Код уже изменился. Покажу следующую сохранённую версию.')
   if (action === 'review-file') return reviewedLines(p, body)
   if (action === 'accept') await acceptChanges(p, body, index, signal)
   if (
@@ -640,19 +671,43 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
       lines: lines.slice(start - 1, body.line + 12),
     }
   }
-  const view = action === 'sync' ? syncView(map, scope, body.trail) : hierarchyView(map, scope)
+  const view =
+    action === 'sync'
+      ? syncView(map, scope, body.trail, body.expanded)
+      : hierarchyView(map, scope, body.expanded)
   const result = { ...view, path, thread: !!thread }
+  const names = new Map(view.nodes.filter((n) => n.sourceName).map((n) => [n.id, n.sourceName]))
   const grounded = {
     ...view,
-    nodes: view.nodes.filter((n) => !n.planned),
-    links: view.links.filter((e) => !e.planned),
+    nodes: view.nodes
+      .filter((n) => !n.planned)
+      .map((n) =>
+        n.sourceName
+          ? { ...n, name: n.sourceName, sourceName: undefined, description: undefined }
+          : n,
+      ),
+    links: view.links
+      .filter((e) => !e.planned)
+      .map((l) =>
+        names.size
+          ? { ...l, fromName: names.get(l.from) || l.fromName, toName: names.get(l.to) || l.toName }
+          : l,
+      ),
   }
   if (action === 'packet') return evidencePacket(index, map, grounded)
-  if (action !== 'analyze') return result
+  const chat = action === 'discuss'
+  if (action !== 'analyze' && !chat) return result
+  if (chat && body.version && body.version !== index.version)
+    throw Error('Код изменился. Повторите вопрос для актуальной версии.')
   if (signature !== map.signature || !['once', 'thread', 'new', 'auto'].includes(body.mode))
     throw Error('Обновите обзор перед анализом.')
   if (p.analyzing) throw Error('Анализ этого проекта уже выполняется.')
-  if (view.analysis && (body.mode === 'auto' || view.analysis.mode === body.mode) && !body.retry)
+  if (
+    !chat &&
+    view.analysis &&
+    (body.mode === 'auto' || view.analysis.mode === body.mode) &&
+    !body.retry
+  )
     return result
   let session = body.mode === 'once' ? null : { id: body.mode === 'new' ? undefined : thread?.id }
   if (
@@ -665,23 +720,59 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     throw Error('Выберите новый тред.')
   p.analyzing = true
   try {
+    const base = p.architecture
+    const accepted = p.accepted
+    const ask = (session) =>
+      chat
+        ? discuss(
+            map === working ? index : { ...index, entries: new Map() },
+            map,
+            view,
+            JSON.parse(base),
+            body,
+            session,
+            signal,
+            run,
+          )
+        : interpret(index, map, grounded, session, signal, {}, run)
     async function verify() {
       signal?.throwIfAborted()
       const current = await refresh(p, true)
       signal?.throwIfAborted()
-      if (current !== index || p.hierarchy !== map)
+      if (
+        current !== index ||
+        p.hierarchy !== working ||
+        p.accepted !== accepted ||
+        cachedText(p.file) !== base
+      )
         throw Error('Исходники изменились за время анализа. Обновите обзор.')
     }
     let answer
     try {
-      answer = await interpret(index, map, grounded, session, signal, {}, run)
+      answer = await ask(session)
     } catch (error) {
       if (body.mode !== 'auto') throw error
       await verify()
       session = null
-      answer = await interpret(index, map, grounded, null, signal, {}, run)
+      answer = await ask(null)
     }
     await verify()
+    if (session?.started) replaceSnapshot(threadPath, JSON.stringify({ id: session.started }))
+    if (chat) {
+      const { next, ...response } = answer
+      if (next)
+        p.discussion = {
+          base,
+          next,
+          token: response.proposal.token,
+          scope,
+          signature,
+          snapshot: body.snapshot,
+          accepted: accepted.signature,
+          version: index.version,
+        }
+      return { ...response, mode: session ? 'thread' : 'once' }
+    }
     const analysis = {
       ...answer,
       scope,
@@ -689,7 +780,6 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
       at: new Date().toISOString(),
     }
     const analyses = [...map.analyses.filter((item) => item.scope !== scope), analysis]
-    if (session?.started) replaceSnapshot(threadPath, JSON.stringify({ id: session.started }))
     if (map === p.accepted) replaceSnapshot(path, JSON.stringify({ ...map, analyses }))
     map.analyses = analyses
     return { ...result, analysis, thread: !!session || !!thread }
@@ -719,10 +809,11 @@ export async function projectApi(p, url, body, progress) {
     return { ok: true }
   }
   if (url === '/source') {
+    const version = p.index.version
     const entry = p.index.entries.get(body.file)
     if (!entry) throw Error('Файл недоступен')
     const notes = body.explain ? await followNotes(p, body.file) : undefined
-    return { text: entry.text, notes }
+    return { text: entry.text, notes, version }
   }
   const previousIndex = p.index
   const idx = await refresh(p, ['/refresh', '/facts', '/trial'].includes(url), progress)
@@ -756,6 +847,7 @@ export async function projectApi(p, url, body, progress) {
     return {
       version: idx.version,
       acceptedVersion: p.accepted?.signature,
+      checkedAt: p.at,
       edit: idx.edit,
       errors: idx.errors,
       manual: idx.manual,

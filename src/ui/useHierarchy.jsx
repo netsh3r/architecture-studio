@@ -58,8 +58,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
     selected = '',
     ai = explain,
     target = snapshot,
-    limit = depth,
-    renew = false,
+    { limit = depth, renew = false, version, proposal, expanded } = {},
   ) {
     if (busy === 'accept') return
     close()
@@ -73,12 +72,18 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
       visited.current.set(view.scope, { ...ready, selection: state.selection, all: state.all })
     const body = {
       scope,
+      expanded: expanded ?? (view ? view.canvas?.levels.map((l) => l.id) : saved.expanded),
       action,
+      version,
+      signature: proposal?.signature,
       summaryOnly: true,
       snapshot: target,
       trail: view?.trail.map((n) => n.id) || saved.trail,
       token:
-        accept || (target === 'preview' && view?.preview && !renew) ? view.review.token : undefined,
+        proposal?.token ||
+        (accept || (target === 'preview' && view?.preview && !renew)
+          ? view.review.token
+          : undefined),
     }
     return navigation.start(
       async (signal) => {
@@ -147,10 +152,23 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
           (action === 'restore' || action === 'view')
         )
           next = { ...initial, playing: true }
-        if (selected) next = { ...ready, selection: selected }
-        setState(next)
+        if (selected) next = { ...ready, selection: selected, all: next.all }
+        next = { ...next, highlight: undefined }
+        next.revealed = [
+          ...new Set([...(state.revealed || saved.revealed || []), next.selection].filter(Boolean)),
+        ]
+        const full = new Set(state.fullScopes || saved.fullScopes || [])
+        if (!view && !saved.all) full.delete(saved.scope)
+        if (view) {
+          if (state.all) full.add(view.scope)
+          else full.delete(view.scope)
+        }
+        next.fullScopes = [...full]
+        if (full.has(result.scope)) next.all = true
+        setState((old) => ({ ...next, code: !!version && !!old.code }))
         currentModel.current = modelVersion
         setView(result)
+        proposal?.done()
       },
       fail,
       () => wait(''),
@@ -205,6 +223,9 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
         JSON.stringify({
           scope: view.scope,
           trail: view.trail.map((n) => n.id),
+          expanded: view.canvas?.levels.map((l) => l.id),
+          revealed: state.revealed,
+          fullScopes: state.fullScopes,
           selection: state.selection,
           all: state.all,
         }),
@@ -212,7 +233,15 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
     } catch {
       fail('Не удалось запомнить открытый блок в этом браузере.')
     }
-  }, [view?.scope, view?.preview, state.selection, state.all])
+  }, [
+    view?.scope,
+    view?.preview,
+    view?.canvas,
+    state.selection,
+    state.all,
+    state.revealed,
+    state.fullScopes,
+  ])
 
   useEffect(() => {
     if (
@@ -233,6 +262,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
             action: 'sync',
             snapshot: 'accepted',
             scope: view.scope,
+            expanded: view.canvas?.levels.map((l) => l.id),
             trail: view.trail.map((n) => n.id),
           },
           signal,
@@ -302,7 +332,27 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
   }, [version, enabled])
 
   function pick(selection) {
-    change({ selection, position: Infinity, all: false, playing: false })
+    change({
+      selection,
+      highlight: undefined,
+      position: Infinity,
+      playing: false,
+      revealed: [...new Set([...(state.revealed || []), selection].filter(Boolean))],
+    })
+  }
+  function collapse(frame) {
+    const closed = new Set([frame.key])
+    for (const l of view.canvas.levels) if (closed.has(l.scope)) closed.add(l.key)
+    const expanded = view.canvas.levels.filter((l) => !closed.has(l.key)).map((l) => l.id)
+    const inside = closed.has(view.scope)
+    load(
+      inside ? frame.scope : view.scope,
+      'view',
+      inside ? frame.id : state.selection,
+      false,
+      snapshot,
+      { expanded },
+    )
   }
   return {
     view,
@@ -321,12 +371,23 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
     changes,
     snapshot,
     depth,
+    collapse,
+    overview: (scope) => load(scope, 'view', '', false, snapshot, { expanded: [] }),
     visit: (scope, selected) => load(scope, 'view', selected),
-    locate: (scope, selected) =>
-      load(scope, 'view', selected, false, view.review ? 'preview' : snapshot),
+    locate: (scope, selected, version) =>
+      load(scope, 'view', selected, false, view.review ? 'preview' : snapshot, {
+        renew: true,
+        version,
+      }),
     review: (scope, selection = '') =>
-      load(scope ?? view.scope, 'view', selection, false, 'preview', depth, scope === undefined),
+      load(scope ?? view.scope, 'view', selection, false, 'preview', {
+        renew: scope === undefined,
+      }),
     accept: () => load(view.scope, 'accept', '', false, 'accepted'),
+    applyPlan: (token, selected, done) =>
+      load(view.scope, 'apply-plan', selected, false, snapshot, {
+        proposal: { token, signature: view.signature, done },
+      }),
     deferred: !!view?.review && view.review.token === deferred,
     later: () => {
       localStorage.setItem(laterKey, view.review.token)
@@ -337,7 +398,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
       enable(ai)
       setDepth(limit)
       localStorage.setItem('kontur.depth.' + projectId, String(limit))
-      load(view?.scope ?? saved.scope, 'refresh', '', ai, 'accepted', limit)
+      load(view?.scope ?? saved.scope, 'refresh', '', ai, 'accepted', { limit })
     },
     skip: () => {
       firstSession.current = false

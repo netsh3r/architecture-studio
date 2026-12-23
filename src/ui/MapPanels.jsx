@@ -18,7 +18,14 @@ import { Badge, Tool } from './Canvas.jsx'
 import { FileTree } from './Scan.jsx'
 import { AnalysisOption } from './ProjectPicker.jsx'
 import { explainLine } from './code/Replay.jsx'
-import { latestRequest, neighborhood, relationName as label } from './hierarchy.mjs'
+import {
+  latestRequest,
+  neighborhood,
+  shortName,
+  scopeTitle,
+  groupConnections,
+  relationName as label,
+} from './hierarchy.mjs'
 
 export const titles = { C1: 'Контекст', C2: 'Приложения и сервисы', C3: 'Компоненты', C4: 'Файлы' }
 const next = {
@@ -40,12 +47,10 @@ const levels = [
 export function LevelNavigation({ data }) {
   const { view, busy, visit, inspect } = data
   function select(level) {
-    if (level === 'C1') return visit('@context')
-    if (level === 'C2') return visit('')
+    if (level === 'C1') return data.overview('@context')
+    if (level === 'C2') return data.overview('')
     if (level === 'C3' && view.trail[2] && view.trail[2].id !== '@support')
-      return visit(view.trail[2].id)
-    if (level === 'C4' && view.level === 'C4' && view.trail[3] && view.trail[2].id !== '@support')
-      return visit(view.trail[3].id)
+      return data.overview(view.trail[2].id)
     inspect('destinations', { level })
   }
   return (
@@ -70,11 +75,20 @@ export function LevelNavigation({ data }) {
 function Destinations({ data, rows }) {
   const [query, search] = useState('')
   const [limit, more] = useState(40)
-  const matches = rows.filter((r) =>
-    [r.parent, r.name].join(' ').toLowerCase().includes(query.trim().toLowerCase()),
-  )
+  const current = data.view.trail[data.dialog.level === 'C4' ? 3 : 2]?.id
+  const app = data.view.trail[2]?.id
+  const priority = (r) => (r.id === current ? 2 : app && r.parentId === app ? 1 : 0)
+  const matches = rows
+    .filter((r) => [r.parent, r.name].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((a, b) => priority(b) - priority(a))
   return (
     <>
+      {data.dialog.level === 'C4' && (
+        <p>
+          Откройте компонент, чтобы увидеть его файлы. Внутри файла можно перейти к классам и
+          методам.
+        </p>
+      )}
       {rows.length > 8 && (
         <input
           type="search"
@@ -96,11 +110,17 @@ function Destinations({ data, rows }) {
         </small>
       )}
       {matches.slice(0, limit).map((r) => (
-        <button key={r.id} className="archResult" onClick={() => data.visit(r.id)}>
+        <button
+          key={r.id}
+          className="archResult"
+          aria-current={r.id === current ? 'location' : undefined}
+          onClick={() => data.visit(r.id)}
+        >
           <span>
-            {r.name}
+            {shortName(r.name)}
+            {r.id === current ? ' · Открыт' : ''}
             <small>
-              {r.parent ? r.parent + ' · файлов ' + r.count : 'Компонентов · ' + r.count}
+              {r.parent ? shortName(r.parent) + ' · файлов ' + r.count : 'Компонентов · ' + r.count}
             </small>
           </span>
           <ChevronRight />
@@ -197,7 +217,8 @@ export function MapSide({ data, close, children }) {
   )
 }
 export function Outline({ data }) {
-  const { view, graph, pick, busy, visit } = data
+  const { view, graph, pick, busy, visit, shown } = data
+  const selected = view.canvas ? data.state.selection : graph.current?.id
   const [filter, setFilter] = useState('')
   const [limit, more] = useState(60)
   useEffect(() => {
@@ -205,13 +226,25 @@ export function Outline({ data }) {
     more(60)
   }, [view?.scope])
   if (!view) return null
-  const rows = view.nodes.filter((n) =>
-    [n.name, n.source?.file, n.tech].join(' ').toLowerCase().includes(filter.trim().toLowerCase()),
-  )
+  const rows = view.nodes
+    .filter((n) =>
+      [n.name, n.source?.file, n.tech]
+        .join(' ')
+        .toLowerCase()
+        .includes(filter.trim().toLowerCase()),
+    )
+    .sort((a, b) => Number(!!shown?.has(b.id)) - Number(!!shown?.has(a.id)))
   return (
     <section className="archSide">
       <h2>
-        Блоки уровня <span>{view.nodes.length}</span>
+        {view.level === 'C4' && !view.design
+          ? view.methods
+            ? view.className
+              ? 'Методы'
+              : 'Объявления в файле'
+            : 'Файлы компонента'
+          : 'Блоки уровня'}{' '}
+        <span>{view.nodes.length}</span>
       </h2>
       {view.nodes.length > 9 && (
         <input
@@ -224,10 +257,10 @@ export function Outline({ data }) {
       )}
       {!rows.length && <small>{filter ? 'Совпадений нет' : 'Здесь нет вложенных блоков'}</small>}
       {rows.slice(0, limit).map((n) => (
-        <div key={n.id} className="archSideRow" data-active={graph.current?.id === n.id}>
+        <div key={n.id} className="archSideRow" data-active={selected === n.id}>
           <button
             disabled={!!busy}
-            aria-pressed={graph.current?.id === n.id}
+            aria-pressed={selected === n.id}
             title={n.source?.file || n.name}
             onClick={() => {
               pick(n.id)
@@ -235,17 +268,26 @@ export function Outline({ data }) {
           >
             <Badge kind={n.kind} />
             <span>
-              {view.analysis?.blocks.find((b) => b.id === n.id && n.kind === 'component')?.name ||
-                n.name}
+              {(!n.sourceName &&
+                view.analysis?.blocks.find((b) => b.id === n.id && n.kind === 'component')?.name) ||
+                shortName(n.name)}
             </span>
+            {shown?.has(n.id) && !n.delta && !n.planned && (
+              <small className="shownOnMap">На схеме</small>
+            )}
             {n.delta && (
               <small>{{ added: 'Новый', removed: 'Удалён', changed: 'Изменён' }[n.delta]}</small>
             )}
+            {n.planned && <small>В плане</small>}
           </button>
           {n.expandable && (
             <Tool
               icon={ChevronRight}
-              label={(view.design ? 'Открыть' : next[view.level]) + ' · ' + n.name}
+              label={
+                (view.design ? 'Открыть' : n.kind === 'file' ? 'Открыть файл' : next[view.level]) +
+                ' · ' +
+                n.name
+              }
               disabled={!!busy}
               onClick={() => {
                 visit(n.id)
@@ -276,14 +318,20 @@ export function Line({ source, data, children }) {
 
 function Links({ data, expanded = false }) {
   const {
-    graph: { current, links },
+    graph: { current, links: raw },
     view,
   } = data
+  const links = useMemo(() => groupConnections(raw), [raw])
   const [filter, narrow] = useState('')
   const [limit, more] = useState(16)
   const relations = new Map(view.analysis?.relations.map((r) => [r.id, r.reason]))
   const rows = links.filter((l) =>
-    [l.fromName, l.toName, label(l), ...l.refs.map((r) => r.route?.endpoint)]
+    [
+      l.fromName,
+      l.toName,
+      label(l),
+      ...l.refs.flatMap((r) => [r.route?.endpoint, r.source?.file, r.target?.file]),
+    ]
       .join(' ')
       .toLowerCase()
       .includes(filter.trim().toLowerCase()),
@@ -292,7 +340,7 @@ function Links({ data, expanded = false }) {
   return (
     <>
       <div className="archLine">
-        <h2>Связи блока · {links.length}</h2>
+        <h2>Связи · {links.length}</h2>
         {links.length > 8 && (
           <input
             type="search"
@@ -305,13 +353,21 @@ function Links({ data, expanded = false }) {
       </div>
       {!rows.length && <p>По этому фильтру связей нет.</p>}
       {rows.slice(0, limit).map((l) => {
-        const Arrow = l.from === current.id ? ArrowDownRight : ArrowUpLeft
+        const boundary = data.dialog?.boundary
+        const canShow = view.canvas && !data.dialog?.parent && l.delta !== 'removed'
+        const Arrow = (boundary ? boundary === 'outputs' : l.from === current?.id)
+          ? ArrowDownRight
+          : ArrowUpLeft
         return (
-          <details className="archLink" key={l.id} open={expanded || undefined}>
+          <details
+            className="archLink"
+            key={JSON.stringify([l.from, l.to, l.type, l.action, l.id])}
+            open={expanded || undefined}
+          >
             <summary>
               <Arrow />
               <span>
-                {l.fromName} <ArrowRight /> {l.toName}
+                {shortName(l.fromName)} <ArrowRight /> {shortName(l.toName)}
               </span>
               <small>
                 {l.planned
@@ -321,13 +377,34 @@ function Links({ data, expanded = false }) {
                     number(l.count)}
               </small>
             </summary>
+            {canShow && (
+              <button
+                className="archRef"
+                onClick={() => {
+                  if (boundary) data.close()
+                  const selection = boundary ? (boundary === 'inputs' ? l.to : l.from) : current?.id
+                  data.change({
+                    selection,
+                    code: false,
+                    playing: false,
+                    position: Infinity,
+                    highlight: l.id,
+                    revealed: [...new Set([...(data.state.revealed || []), l.from, l.to])],
+                  })
+                }}
+              >
+                Показать на схеме <ChevronRight />
+              </button>
+            )}
             {l.planned && <p>{label(l)} · в плане</p>}
             {l.inferred && <small>Роль предполагается по коду интерфейса.</small>}
-            {relations.has(l.id) && (
-              <p>
-                <strong>ИИ</strong> · {relations.get(l.id)}
-              </p>
-            )}
+            {l.ids
+              .filter((id) => relations.has(id))
+              .map((id) => (
+                <p key={id}>
+                  <strong>ИИ</strong> · {relations.get(id)}
+                </p>
+              ))}
             {l.delta && (
               <small>
                 {
@@ -467,11 +544,7 @@ function Find({ data }) {
         </small>
       )}
       {results?.map((r, i) => (
-        <button
-          className="archResult"
-          key={i}
-          onClick={() => (r.method ? data.visit(r.scope, r.method) : data.inspect('code', r))}
-        >
+        <button className="archResult" key={i} onClick={() => data.visit(r.scope, r.method)}>
           <FileCode />
           <span>
             {r.name || short(r.file)}
@@ -621,15 +694,36 @@ export function MapDialog({ data }) {
 export function Connections({ data }) {
   const { view, dialog, visit } = data
   const context = dialog?.action === 'links' ? dialog : null
+  const frame = data.boundary
+  if (!context && frame && !data.state.selection)
+    return (
+      <>
+        <small>
+          {view.level} · {scopeTitle(view)}
+        </small>
+        <h2>{frame.name}</h2>
+        <p>Выберите входы и выходы или нажмите на стрелку на схеме.</p>
+        <Ports data={data} block={frame} />
+        <Outline data={data} />
+      </>
+    )
   const graph = context?.id ? neighborhood(view, context.id) : data.graph
   const node = graph.current
-  const links = context?.items || graph.links
+  const links =
+    context?.items ||
+    (node && data.connections
+      ? data.connections.filter((l) => l.from === node.id || l.to === node.id)
+      : graph.links)
   const parent = context?.parent
-  const name = parent
-    ? 'Связи · ' + parent.name
-    : context?.items
-      ? links[0].fromName + ' → ' + links[0].toName
-      : node?.name
+  const name =
+    context?.title ||
+    (parent
+      ? 'Связи · ' + parent.name
+      : context?.items
+        ? links.length
+          ? shortName(links[0].fromName) + ' → ' + shortName(links[0].toName)
+          : 'Связи'
+        : node?.name)
   return (
     <>
       <h2>{name || 'Связи'}</h2>
@@ -655,11 +749,37 @@ export function Connections({ data }) {
         expanded={!!context?.items && links.length <= 3}
         data={{ ...data, graph: { ...graph, current: parent || graph.current, links } }}
       />
-      {view.parents?.map((p) => (
-        <button key={p.id} onClick={() => data.inspect('links', { parent: p, items: p.links })}>
-          {p.level} · {p.name} · {p.links.length} <ChevronRight />
-        </button>
-      ))}
+      {view.parents
+        ?.filter((p) => p.links.length)
+        .map((p) => (
+          <button key={p.id} onClick={() => data.inspect('links', { parent: p, items: p.links })}>
+            {p.level} · {p.name} · {p.links.length} <ChevronRight />
+          </button>
+        ))}
     </>
+  )
+}
+
+export function Ports({ data, block }) {
+  return (
+    <div className="mapPorts">
+      {['inputs', 'outputs'].map((side) => {
+        const items = block[side]
+        const title = side === 'inputs' ? 'Входы' : 'Выходы'
+        const count = new Set(items.map((l) => (side === 'inputs' ? l.to : l.from))).size
+        return (
+          <button
+            key={side}
+            disabled={!count}
+            onClick={() =>
+              data.inspect('links', { items, boundary: side, title: title + ' · ' + block.name })
+            }
+          >
+            {title} · {count}
+            <ChevronRight />
+          </button>
+        )
+      })}
+    </div>
   )
 }

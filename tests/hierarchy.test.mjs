@@ -15,10 +15,13 @@ import {
   buildSequence,
   frameAt,
   stepText,
+  writingTarget,
+  scopeTitle,
 } from '../src/ui/hierarchy.mjs'
 import { scan } from '../src/server/repository.mjs'
+import { editorPosition } from '../src/server/changes.mjs'
 import { logicHints } from '../src/server/review.mjs'
-import { routeBetween } from '../src/diagram/routing.mjs'
+import { routeBetween, routeNested } from '../src/diagram/routing.mjs'
 
 const example = {
   'backend/pyproject.toml': '[project]\nname="demo"',
@@ -427,27 +430,36 @@ test('C1 содержит границу системы, вход и внешн�
 test('Сборка расширяет один уровень без пересчёта позиций и без висячих стрелок', async (t) => {
   const { view } = await project(t)
   const plan = buildSequence(view)
-  assert.equal(plan.steps.length, 2)
+  assert.equal(plan.steps.length, 3)
   const first = frameAt(plan, 0),
-    last = frameAt(plan, 1)
+    web = frameAt(plan, 1),
+    last = frameAt(plan, 2)
   assert.deepEqual(
     first.nodes.map((n) => n.kind),
-    ['client', 'service'],
+    ['client', 'person'],
   )
   assert.deepEqual(
     first.edges.map((e) => e.label),
-    ['HTTP'],
+    ['Вход'],
+  )
+  assert.deepEqual(
+    web.edges.map((e) => e.label),
+    ['Вход', 'HTTP'],
+  )
+  assert.deepEqual(
+    web.nodes.filter((n) => n.kind !== 'service'),
+    first.nodes,
   )
   assert.deepEqual(
     last.nodes.filter((n) => n.kind !== 'database'),
-    first.nodes,
+    web.nodes,
   )
   assert.deepEqual(frameAt(plan, 0), first)
   assert.deepEqual(
     last.edges.map((e) => e.label),
-    ['HTTP', 'Чтение'],
+    ['Вход', 'HTTP', 'Чтение'],
   )
-  for (const frame of [first, last]) {
+  for (const frame of [first, web, last]) {
     const ids = new Set(frame.nodes.map((n) => n.id))
     assert.ok(frame.edges.every((e) => ids.has(e.source) && ids.has(e.target)))
   }
@@ -471,6 +483,17 @@ test('Длинная связь между методами выходит в з
     assert.ok(path.startsWith('M' + start.x + ' 49'))
     assert.ok(start === from ? labelX < to.x - to.w : labelX > to.x + to.w)
   }
+})
+
+test('Стрелка между колонками огибает карточку и заголовок открытого блока', () => {
+  const from = { id: 'a', x: 0, y: 0, w: 78, h: 44 }
+  const to = { ...from, id: 'b', x: 480 }
+  const middle = { ...from, id: 'c', x: 220 }
+  const frames = [{ x: -100, y: -140, width: 700, header: 80 }]
+  const [path, x, y] = routeNested(from, to, [from, to, middle], frames)
+  assert.ok(path.includes(' Q'))
+  assert.ok(x > middle.x - middle.w && x < middle.x + middle.w)
+  assert.ok(y >= middle.y + middle.h + 10)
 })
 
 test('Большой уровень раскрывается целиком без страниц, наложений и посторонних узлов', () => {
@@ -636,12 +659,19 @@ test('Сохранение кода автоматически раскрыва�
   const current = await request({ action: 'sync', scope: type.id, signature: original.signature })
   assert.equal(current.nodes.length, 3)
   const state = reconcileSelection(original, current, {
-    position: 0,
+    position: buildSequence(original).steps.length - 1,
     selection: original.nodes[0].id,
     playing: false,
   })
   assert.equal(state.position, Infinity)
-  assert.equal(frameAt(buildSequence(current), state.position).nodes.length, 3)
+  const complete = frameAt(buildSequence(current), state.position)
+  assert.equal(complete.nodes.filter((n) => n.kind === 'method').length, 3)
+  assert.ok(complete.nodes.some((n) => n.kind === 'person'))
+  assert.ok(
+    complete.edges.some((e) =>
+      e.items.some((l) => l.fromName === 'available' && l.toName === 'count'),
+    ),
+  )
   const { changes } = await request({ action: 'changes' })
   assert.equal(changes.length, 2)
   assert.equal(changes[0].type, 'Catalog')
@@ -1073,4 +1103,330 @@ test('Список C3 и C4 открывает рабочие блоки и до
     }
   }
   assert.equal(cold.index, undefined)
+})
+
+test('Раскрытие C2–C4 оставляет участников вне системы и уточняет концы реальных вызовов', async (t) => {
+  const { view, request } = await project(t, {
+    ...example,
+    'frontend/src/main.js': 'createApp(App)',
+    'backend/routers/portfolio.py':
+      example['backend/routers/portfolio.py'] +
+      "\nimport requests\ndef send():\n    return requests.get('https://catalog.example.org/items')",
+  })
+  const web = view.nodes.find((n) => n.kind === 'client')
+  const api = view.nodes.find((n) => n.kind === 'service')
+  const components = await request({ scope: api.id })
+  const part = components.nodes.find((n) => n.name === 'portfolio')
+  const files = await request({ scope: part.id })
+  const file = files.nodes.find((n) => n.name === 'portfolio.py')
+  const code = await request({ scope: file.id })
+  const context = buildSequence(await request({ scope: '@context' })).model
+  assert.equal(context.horizontal, true)
+  assert.deepEqual(
+    context.nodes.map((n) => n.kind),
+    ['person', 'system', 'external'],
+  )
+  for (const [i, level] of [view, components, files, code].entries()) {
+    const { nodes, frames, edges } = buildSequence(level).model
+    const [pmo] = frames
+    assert.equal(frames.length, i + 1)
+    assert.deepEqual(
+      frames.filter((f) => f.current),
+      [frames.at(-1)],
+    )
+    assert.ok(nodes.find((n) => n.kind === 'person').x < pmo.x)
+    assert.ok(nodes.find((n) => n.kind === 'external').x > pmo.x + pmo.width)
+    const db = nodes.find((n) => n.kind === 'database')
+    assert.ok(db && db.x > pmo.x && db.x + db.w < pmo.x + pmo.width)
+    for (const [j, f] of frames.entries()) {
+      assert.ok(!nodes.some((n) => n.id === f.id))
+      if (j) {
+        const outer = frames[j - 1]
+        assert.ok(f.x > outer.x && f.y >= outer.y + outer.header)
+        assert.ok(f.x + f.width < outer.x + outer.width && f.y + f.height < outer.y + outer.height)
+      }
+    }
+    const input = edges.find((e) => e.source === web.id && e.label === 'HTTP')
+    const point = [api.id, part.id, file.id, code.nodes.find((n) => n.name === 'projects').id][i]
+    assert.equal(input.target, point)
+    assert.equal(input.items[0].refs[0].target.file, 'backend/routers/portfolio.py')
+    const output = edges.find((e) => nodes.find((n) => n.id === e.target).kind === 'external')
+    assert.equal(output.source, i === 3 ? code.nodes.find((n) => n.name === 'send').id : point)
+    assert.equal(output.items[0].refs[0].source.file, 'backend/routers/portfolio.py')
+    for (const e of edges)
+      assert.ok([e.source, e.target].every((id) => nodes.some((n) => n.id === id)))
+  }
+  assert.equal(scopeTitle(files), 'Файлы компонента')
+  assert.equal(scopeTitle(code), 'Функции файла')
+  const noUI = await project(t, { 'backend/main.py': 'def worker():\n    return 3' })
+  assert.ok(!buildSequence(noUI.view).model.nodes.some((n) => n.kind === 'person'))
+})
+
+test('Две ветки сохраняются при выборе метода, показе шагов и восстановлении проекта', async (t) => {
+  const { view, request, p } = await project(t, {
+    ...example,
+    'frontend/src/main.js': "import './api.js'\ncreateApp(App)\nfunction other() { return 2 }",
+  })
+  const file = 'file:backend/routers/portfolio.py'
+  const entry = 'file:frontend/src/main.js'
+  const web = await request({ scope: entry })
+  const expanded = web.canvas.levels.map((f) => f.id)
+  const input = buildSequence(web).model.edges.find((e) => e.source === '@user')
+  assert.equal(input.target, '@body:' + entry)
+  const bodyPacket = await request({ action: 'packet', scope: entry })
+  assert.ok(bodyPacket.nodes.find((n) => n.id === input.target).refs.length)
+  const combined = await request({ scope: file, expanded, action: 'view', snapshot: 'accepted' })
+  const plan = buildSequence(combined)
+  assert.ok(plan.model.frames.some((f) => f.key === entry))
+  assert.equal(plan.model.activeFrame.key, file)
+  const first = frameAt(plan, 0)
+  for (const n of plan.model.nodes.filter((n) => n.frameKey !== file))
+    assert.ok(
+      first.nodes.some((item) => item.id === n.id),
+      n.name,
+    )
+  assert.ok(first.edges.some((e) => e.source === '@user' && e.target === input.target))
+  assert.ok(
+    plan.model.edges.some((e) =>
+      e.items.some(
+        (l) =>
+          l.type === 'HTTP_REQUEST' && l.refs[0].target.file === 'backend/routers/portfolio.py',
+      ),
+    ),
+  )
+  const coordinates = ({ model }) => model.nodes.map((n) => [n.id, n.x, n.y])
+  for (const n of combined.nodes.filter((n) => n.kind === 'method')) {
+    assert.deepEqual(coordinates(buildSequence(combined, n.id)), coordinates(plan))
+  }
+  const restored = await hierarchyRequest(
+    { root: p.root, file: p.file },
+    { action: 'restore', scope: file, expanded },
+  )
+  assert.deepEqual(coordinates(buildSequence(restored)), coordinates(plan))
+  const folded = await request({ scope: file, expanded: [], action: 'view', snapshot: 'accepted' })
+  assert.ok(!folded.canvas.levels.some((f) => f.id === entry))
+  assert.equal(buildSequence(folded).model.activeFrame.key, file)
+  assert.ok(
+    buildSequence(folded).model.edges.some(
+      (e) => e.source === '@user' && e.target === view.nodes.find((n) => n.kind === 'client').id,
+    ),
+  )
+})
+
+test('Большой компонент показывает выборку и весь список внутри каждой рамки', () => {
+  const nodes = Array.from({ length: 100 }, (_, i) => ({
+    id: 'file:' + i,
+    name: 'service' + i + '.py',
+    kind: 'file',
+  }))
+  const view = {
+    level: 'C4',
+    nodes,
+    links: [],
+    canvas: {
+      levels: [
+        {
+          id: '@system',
+          level: 'C2',
+          name: 'PMO',
+          nodes: [{ id: 'client', name: 'Приложение', kind: 'client' }],
+        },
+        { id: 'api', level: 'C3', name: 'Сервер', nodes: [] },
+        { id: 'part', level: 'C4', name: 'Задачи' },
+      ],
+      links: [],
+    },
+  }
+  const selection = nodes[76].id
+  const brief = buildSequence(view, selection)
+  assert.ok(brief.model.nodes.some((n) => n.id === selection))
+  assert.ok(brief.model.nodes.length <= 6)
+  for (const narrow of [true, false]) {
+    const { model } = buildSequence(view, selection, true, narrow)
+    assert.equal(model.nodes.filter((n) => n.kind === 'file').length, 100)
+    assert.equal(new Set(model.nodes.map((n) => n.x + ',' + n.y)).size, model.nodes.length)
+    for (const f of model.frames)
+      for (const n of model.nodes.filter((n) => n.kind === 'file')) {
+        assert.ok(n.y >= f.y + f.header && n.y + n.h <= f.y + f.height)
+        assert.ok(n.x >= f.x && n.x + n.w <= f.x + f.width)
+      }
+  }
+})
+
+test('Слежение раскрывает только файл и метод актуального сохранения', async (t) => {
+  const { p, request } = await project(t, catalog)
+  const file = 'backend/services/catalog.py'
+  await writeFile(join(p.root, file), catalog[file].replace('Atlas', 'Solaris'))
+  p.at = 0
+  const view = await request({ action: 'sync', snapshot: 'accepted' })
+  const {
+    changes: [row],
+  } = await request({ action: 'changes' })
+  const target = writingTarget(view, row)
+  assert.equal(target.selection, row.selection)
+  const cursor = editorPosition(p.index, file, row.focusLine)
+  assert.deepEqual(writingTarget(view, cursor), target)
+  assert.equal(cursor.kind, 'focus')
+  assert.equal(editorPosition(p.index, 'missing', 1), undefined)
+  assert.equal(editorPosition(p.index, file, -10), undefined)
+  assert.equal((await request({ action: 'changes' })).changes.length, 1)
+  const source = await projectApi(p, '/source', { file })
+  assert.equal(source.version, row.version)
+  assert.ok(source.text.includes('Solaris'))
+  assert.equal(writingTarget(view, { ...row, kind: 'deleted' }), undefined)
+  assert.equal(writingTarget(view, { ...row, version: 'stale' }), undefined)
+  assert.equal(writingTarget(view, { ...row, added: 0 }).scope, 'file:' + file)
+  const opened = await request({
+    action: 'view',
+    scope: target.scope,
+    snapshot: 'preview',
+    version: row.version,
+  })
+  assert.equal(scopeTitle(opened), 'Методы класса')
+  assert.equal(opened.nodes.find((n) => n.id === target.selection).name, 'products')
+  await writeFile(join(p.root, file), catalog[file])
+  p.at = 0
+  await assert.rejects(
+    request({ action: 'view', scope: target.scope, snapshot: 'preview', version: row.version }),
+    /Код уже изменился/,
+  )
+})
+
+const proposalAnswer = {
+  text: 'Добавлю очередь обработки.',
+  sources: [{ node: 0, ref: 0 }],
+  blocks: [{ key: 'new0', name: 'Очередь', kind: 'queue', description: 'Фоновая обработка' }],
+  links: [{ from: 'n0', to: 'new0', label: 'Отправка' }],
+  removeBlocks: [],
+  removeLinks: [],
+}
+
+test('Диалог привязан к выбранному блоку, изолированный повтор, применение только по подтверждению', async (t) => {
+  const { p, view, request } = await project(t)
+  const saved = await readFile(p.file, 'utf8')
+  const service = view.nodes.find((n) => n.kind === 'service')
+  const body = {
+    action: 'discuss',
+    mode: 'auto',
+    scope: '',
+    selection: service.id,
+    snapshot: 'accepted',
+    signature: view.signature,
+    request: 'Добавь очередь',
+  }
+  const calls = []
+  const answer = await request(body, async (schema, prompt, signal, opts, session) => {
+    calls.push(session)
+    const packet = JSON.parse(prompt.split('\n').at(-1))
+    assert.equal(packet.nodes[0].id, service.id)
+    if (session) throw Error('Тред недоступен')
+    return proposalAnswer
+  })
+  assert.equal(calls.length, 2)
+  assert.equal(answer.mode, 'once')
+  assert.deepEqual(answer.sources, [service.source])
+  assert.ok(answer.proposal.nodes.some((n) => n.planned && n.name === 'Очередь'))
+  assert.ok(
+    answer.proposal.links.some(
+      (l) => l.from === service.id && l.action === 'Отправка' && l.planned,
+    ),
+  )
+  const apply = { ...body, action: 'apply-plan', token: answer.proposal.token }
+  for (const change of [
+    { token: 'wrong' },
+    { scope: service.id },
+    { snapshot: 'preview' },
+    { signature: 'old' },
+  ])
+    await assert.rejects(request({ ...apply, ...change }), /план изменился/)
+  assert.equal(await readFile(p.file, 'utf8'), saved)
+  const after = await request({ ...apply, nodes: [{ name: 'Подмена' }] })
+  assert.equal(after.nodes.length, view.nodes.length + 1)
+  assert.equal(after.nodes.at(-1).name, 'Очередь')
+  assert.equal(after.links.at(-1).planned, true)
+  assert.deepEqual(
+    after.links.filter((l) => !l.planned),
+    view.links,
+  )
+  await assert.rejects(request(apply), /план изменился/)
+  const restored = await hierarchyRequest(
+    { root: p.root, file: p.file },
+    { action: 'restore', scope: '' },
+  )
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(restored.nodes)),
+    JSON.parse(JSON.stringify(after.nodes)),
+  )
+  const packet = await request({ action: 'packet', scope: '' })
+  assert.ok(!packet.nodes.some((n) => n.name === 'Очередь'))
+  const edit = await request({ ...body, selection: after.nodes.at(-1).id }, async () => ({
+    ...proposalAnswer,
+    sources: [],
+    blocks: [],
+    links: [],
+    removeBlocks: ['n0'],
+  }))
+  const original = await request({ ...apply, token: edit.proposal.token })
+  assert.deepEqual(original.nodes, view.nodes)
+  assert.deepEqual(original.links, view.links)
+})
+
+test('Изменённая в диалоге подпись не заменяет имя из исходников в данных анализа', async (t) => {
+  const { view, request } = await project(t)
+  const api = view.nodes.find((n) => n.kind === 'service')
+  const body = {
+    action: 'discuss',
+    scope: '',
+    selection: api.id,
+    mode: 'once',
+    snapshot: 'accepted',
+    signature: view.signature,
+    request: 'Назови блок иначе',
+  }
+  const next = await request(body, async () => ({
+    ...proposalAnswer,
+    links: [],
+    blocks: [{ key: 'n0', name: 'Портал', kind: 'service', description: 'Работа с проектами' }],
+  }))
+  const updated = await request({ ...body, action: 'apply-plan', token: next.proposal.token })
+  assert.equal(updated.nodes.find((n) => n.id === api.id).name, 'Портал')
+  const packet = await request({ action: 'packet', scope: '' })
+  assert.equal(packet.nodes.find((n) => n.id === api.id).name, api.name)
+  assert.ok(packet.links.every((l) => l.from !== 'Портал' && l.to !== 'Портал'))
+})
+
+test('Чат отклоняет выдуманные ссылки, удаление данных из кода и устаревшие предложения', async (t) => {
+  const { p, view, request } = await project(t)
+  const before = await readFile(p.file, 'utf8')
+  const body = {
+    action: 'discuss',
+    scope: '',
+    selection: view.nodes[0].id,
+    mode: 'once',
+    snapshot: 'accepted',
+    signature: view.signature,
+    request: 'Уточни схему',
+  }
+  await assert.rejects(
+    request(body, async () => ({ ...proposalAnswer, sources: [{ node: 41, ref: 10 }] })),
+    /пределами выборки/,
+  )
+  await assert.rejects(
+    request(body, async () => ({ ...proposalAnswer, removeBlocks: ['n0'] })),
+    /Нельзя удалить/,
+  )
+  await assert.rejects(
+    request(body, async () => ({ ...proposalAnswer, removeLinks: [64] })),
+    /Из плана можно убрать/,
+  )
+  const answer = await request(body, async () => proposalAnswer)
+  await writeFile(
+    join(p.root, 'backend/services/projects.py'),
+    example['backend/services/projects.py'] + '\n# правка\n',
+  )
+  await assert.rejects(
+    request({ ...body, action: 'apply-plan', token: answer.proposal.token }),
+    /план изменился/,
+  )
+  assert.equal(await readFile(p.file, 'utf8'), before)
 })

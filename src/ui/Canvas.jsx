@@ -25,6 +25,7 @@ import {
   Minus,
   Plus,
   Scan,
+  Focus,
   UserRound,
   FileCode,
   Braces,
@@ -33,7 +34,7 @@ import {
 } from 'lucide-react'
 import { kinds } from '../shared/model.mjs'
 import { edgeKey } from '../shared/graph.mjs'
-import { routeLink } from '../diagram/routing.mjs'
+import { routeLink, routeNested } from '../diagram/routing.mjs'
 import { Mark, Review } from './Review.jsx'
 const icons = {
   class: Box,
@@ -73,11 +74,15 @@ export function Tool({ icon: Icon, label, ...props }) {
 function Block({ data: { n, tall, language, diagram } }) {
   const person = n.kind === 'person'
   let style = person ? 'block entryBlock' : 'block'
+  if (n.w) style += ' nestedBlock'
+  if (n.kind === 'file' && n.name.length >= 16) style += ' codeName'
+  if (n.planned) style += ' plannedBlock'
   if (!person && n.name.length > 20) style += ' longName'
   if (!person && n.name.length > 45) style += ' denseName'
   return (
     <div
       className={style}
+      style={n.w ? { width: n.w, height: n.h } : undefined}
       title={(n.original || n.name) + ' · ' + (n.purpose || n.tech || kinds[n.kind] || 'Компонент')}
     >
       <Handle type="target" position={tall ? Position.Top : Position.Left} />
@@ -94,10 +99,10 @@ function Block({ data: { n, tall, language, diagram } }) {
               ))
             : n.name}
         </strong>
-        <small>
+        <small className={n.connectionHint && !n.delta ? 'connectionHint' : undefined}>
           {n.delta
             ? { added: 'Новый блок', removed: 'Удалён из кода', changed: 'Есть изменения' }[n.delta]
-            : language || n.tech || kinds[n.kind]}
+            : n.connectionHint || language || n.tech || kinds[n.kind]}
         </small>
       </div>
       {n.expandable && <ChevronRight className="drillCue" aria-hidden />}
@@ -108,6 +113,57 @@ function Block({ data: { n, tall, language, diagram } }) {
 const nodeTypes = {
   block: Block,
   boundary: ({ data }) => <div className="containerFrame">{data.name}</div>,
+  level: ({ data: { frame, collapse, visit } }) => (
+    <div
+      className="layerFrame"
+      data-level={frame.level}
+      data-kind={frame.kind}
+      data-current={frame.current || undefined}
+    >
+      <button
+        type="button"
+        className="nopan nodrag foldBranch"
+        aria-label={'Свернуть ' + frame.name}
+        title={'Свернуть ' + frame.name}
+        onClick={(event) => {
+          event.stopPropagation()
+          collapse(frame)
+        }}
+      >
+        <Minus aria-hidden />
+      </button>
+      <button
+        type="button"
+        className="nopan nodrag"
+        title={frame.name}
+        aria-label={'Выбрать блок ' + frame.name}
+        aria-pressed={frame.current}
+        onClick={(event) => {
+          event.stopPropagation()
+          if (!frame.current) visit(frame.key)
+        }}
+      >
+        <b>{{ file: 'Файл', class: 'Класс' }[frame.kind] || frame.level}</b>{' '}
+        <span>{frame.name}</span>
+        {frame.current && frame.level !== 'C2' && (
+          <small>
+            <span>
+              {frame.level === 'C3'
+                ? 'Компоненты'
+                : frame.kind === 'class'
+                  ? 'Методы'
+                  : frame.kind === 'file'
+                    ? 'Код'
+                    : 'Файлы'}{' '}
+              ·{' '}
+            </span>
+            {frame.shown}
+            {frame.shown < frame.total ? ' из ' + frame.total : ''}
+          </small>
+        )}
+      </button>
+    </div>
+  ),
 }
 
 function boundaryNode(name, parts) {
@@ -129,12 +185,12 @@ function boundaryNode(name, parts) {
     focusable: false,
   }
 }
-// В коротких колонках у каждой ветви собственная кривая и середина для подписи.
 function branchPath(p) {
   const { boxes, tall } = p.data
   const from = boxes.find((n) => n.id === p.source)
   const to = boxes.find((n) => n.id === p.target)
   if (!from || !to) return routeLink(p)
+  if (p.data.layers) return routeNested(from, to, boxes, p.data.layers)
   const sign = Math.sign(tall ? to.y - from.y : to.x - from.x)
   if (!sign || (tall ? Math.abs(to.y - from.y) < 95 : Math.abs(to.x - from.x) < 225))
     return routeLink(p)
@@ -334,6 +390,8 @@ export function Canvas({
   plainLinks,
   sel,
   pick,
+  collapse,
+  visit: activateFrame,
   edit,
   wire,
   locked,
@@ -347,14 +405,15 @@ export function Canvas({
   children,
 }) {
   const graph = React.useRef(null)
-  const [camera] = useState(() => {
+  const camera = useMemo(() => {
     if (!cameraKey) return
     try {
       const v = JSON.parse(localStorage.getItem(cameraKey))
       if (Number.isFinite(v?.x) && Number.isFinite(v.y) && v.zoom >= 0.01 && v.zoom <= 2.2) return v
     } catch {}
-  })
+  }, [cameraKey])
   const manualCamera = React.useRef(!!camera)
+  const cameraScope = React.useRef(cameraKey)
   const [busMenu, mountMenu] = useState(null)
   const pinned = !!React.useContext(BusDock)?.selection?.pinned
   const [flow, init] = useState(null),
@@ -365,7 +424,11 @@ export function Canvas({
       : innerWidth < 680 || (innerWidth <= 1000 && innerHeight > innerWidth)
   const [portraitScreen, vertical] = useState(portrait)
   const tall = useMemo(
-    () => portraitScreen && needsPortraitLayout(layout || model),
+    () =>
+      portraitScreen &&
+      !layout?.frames &&
+      !layout?.horizontal &&
+      needsPortraitLayout(layout || model),
     [portraitScreen, model, layout],
   )
   const compact = tall && active?.recorded
@@ -408,8 +471,8 @@ export function Canvas({
     const blocks = m.nodes.map((n) => ({
       id: n.id,
       type: 'block',
-      initialWidth: layout ? 212 : undefined,
-      initialHeight: layout ? 88 : undefined,
+      initialWidth: n.w || (layout ? 212 : undefined),
+      initialHeight: n.h || (layout ? 88 : undefined),
       draggable: !n.context && !locked,
       connectable: !n.context && !locked && !!wire,
       domAttributes: {
@@ -431,10 +494,38 @@ export function Canvas({
         (kinds[n.kind] || n.tech || 'Компонент') +
         (n.expandable ? ', открыть' : ''),
     }))
+    if (layout?.frames) {
+      const frames = layout.frames.map((frame, i) => ({
+        id: '@layer:' + i,
+        type: 'level',
+        data: { frame, collapse, visit: activateFrame },
+        domAttributes: { 'data-writing': active?.writing === frame.key || undefined },
+        position: { x: frame.x, y: frame.y },
+        style: { width: frame.width, height: frame.height, pointerEvents: 'none' },
+        zIndex: i - layout.frames.length,
+        draggable: false,
+        connectable: false,
+        selectable: false,
+        focusable: false,
+      }))
+      return [...frames, ...blocks]
+    }
     if (!m.boundary) return [...blocks, ...peopleBlocks]
     const parts = blocks.filter((block) => !block.data.n.context || block.id === '@empty')
     return [boundaryNode(m.boundary, parts), ...blocks]
-  }, [m, tall, sel, active, locked, problem, destination, peopleBlocks, layout])
+  }, [
+    m,
+    tall,
+    sel,
+    active,
+    locked,
+    problem,
+    destination,
+    peopleBlocks,
+    layout,
+    collapse,
+    activateFrame,
+  ])
   const [nodes, setNodes] = useState(data)
   React.useLayoutEffect(() => setNodes(data), [data])
   const connections = useMemo(() => {
@@ -465,15 +556,17 @@ export function Canvas({
     for (const { id, position, data } of nodes) {
       if (!data.n) continue
       const large = data.n.context && id !== '@empty'
-      const w = large ? 126 : 106
-      const h = large ? 56 : 44
-      result.set(id, { id, x: position.x + w, y: position.y + h, w, h })
+      const w = data.n.w / 2 || (large ? 126 : 106)
+      const h = data.n.h / 2 || (large ? 56 : 44)
+      result.set(id, { id, x: position.x + w, y: position.y + h, w, h, overflow: data.n.overflow })
     }
     // Зарезервировать место под ещё не показанные блоки, в том числе для обхода стрелок.
     for (const n of layout?.nodes || []) {
       if (result.has(n.id)) continue
       const p = point(n, tall)
-      result.set(n.id, { id: n.id, x: p.x + 106, y: p.y + 44, w: 106, h: 44 })
+      const w = n.w / 2 || 106,
+        h = n.h / 2 || 44
+      result.set(n.id, { id: n.id, x: p.x + w, y: p.y + h, w, h, overflow: n.overflow })
     }
     return result
   }, [nodes, layout, tall])
@@ -522,6 +615,7 @@ export function Canvas({
             arrow,
             observed: Boolean(e.proof),
             branch: layout?.compact,
+            layers: layout?.frames,
             singleColumn,
             both: e.both,
             tall,
@@ -563,7 +657,8 @@ export function Canvas({
                   : '#87949f',
             ...emphasis,
           },
-          label: bundled && hot ? '' : shortLabel,
+          label:
+            (bundled && hot) || (layout?.frames && (!e.caption || layout.narrow)) ? '' : shortLabel,
           labelStyle: { fontSize: layout ? 16 : 14, fontWeight: 500, fill: 'var(--muted)' },
           labelBgStyle: { fill: 'var(--paper)' },
           labelBgPadding: [6, 4],
@@ -592,19 +687,51 @@ export function Canvas({
     if (automatic !== true) manualCamera.current = !!cameraKey
     const layout = layoutRef.current
     if (layout?.nodes.length) {
-      const points = layout.nodes.map((n) => point(n, tall))
+      const points = layout.nodes
+        .filter((n) => !n.overflow || !automatic)
+        .map((n) => point(n, tall))
       const xs = points.map((p) => p.x),
         ys = points.map((p) => p.y)
-      const x = Math.min(...xs),
-        y = Math.min(...ys)
-      const width = Math.max(...xs) - x + 212,
-        height = Math.max(...ys) - y + 88
+      const outer = layout.frames?.[0]
+      const x = Math.min(outer?.x ?? Infinity, ...xs),
+        y = Math.min(outer?.y ?? Infinity, ...ys)
+      const width = Math.max(
+        (outer?.width || 0) - x,
+        Math.max(...xs) + (layout.nodes[0].w || 212) - x,
+      )
+      const height = Math.max(
+        (outer?.height || 0) - y,
+        Math.max(...ys) + (layout.nodes[0].h || 88) - y,
+      )
       const host = graph.current
       if (!host?.clientWidth || !host.clientHeight) return
-      const zoom = Math.max(
-        automatic === true ? 0.82 : 0.03,
-        Math.min(1.12, (host.clientWidth - 36) / width, (host.clientHeight - 144) / height),
+      let zoom = Math.max(
+        automatic === true && !outer && !layout.horizontal ? 0.82 : 0.03,
+        Math.min(
+          1.12,
+          (host.clientWidth - (outer && host.clientWidth > 800 ? 50 : 26)) / width,
+          (host.clientHeight - (outer ? 136 : 144)) / height,
+        ),
       )
+      const frame = layout.activeFrame
+      // На большом холсте сохраняем читаемым открытый блок. Весь граф
+      // остаётся доступен панорамированием и по кнопке «Вписать в окно».
+      if (automatic === true && frame && zoom < 0.48) {
+        const center = layout.nodes.find((n) => n.id === sel && n.frameKey === frame.key)
+        zoom = Math.min(1, Math.max(0.64, (host.clientWidth - 80) / Math.max(frame.width, 600)))
+        const px = center
+          ? center.x + center.w / 2
+          : frame.x + Math.min(frame.width / 2, host.clientWidth / (2 * zoom))
+        const py = center
+          ? center.y + center.h / 2
+          : frame.y + Math.min(frame.height / 2, (host.clientHeight - 130) / (2 * zoom))
+        flow?.setViewport({
+          x: host.clientWidth / 2 - px * zoom,
+          y: host.clientHeight / 2 - py * zoom,
+          zoom,
+        })
+        return
+      }
       const center = layout.nodes.find((n) => n.id === layout.hub)
       const focus =
         center &&
@@ -614,7 +741,7 @@ export function Canvas({
       const py = focus ? point(center, tall).y + 44 : y + height / 2
       flow?.setViewport({
         x: host.clientWidth / 2 - px * zoom,
-        y: host.clientHeight / 2 - py * zoom,
+        y: host.clientHeight / 2 - py * zoom - (outer ? 12 : 0),
         zoom,
       })
       return
@@ -641,12 +768,40 @@ export function Canvas({
   React.useLayoutEffect(() => {
     if (pinned) return
     if (layout) {
+      if (cameraScope.current !== cameraKey) {
+        cameraScope.current = cameraKey
+        manualCamera.current = !!camera
+        if (camera) flow?.setViewport(camera)
+      }
       if (!manualCamera.current) fit(true)
       return
     }
     const t = setTimeout(() => fit(true), 70)
     return () => clearTimeout(t)
-  }, [flow, epoch, tall, focusKey, pinned, destination, layout?.nodes.length])
+  }, [
+    flow,
+    epoch,
+    tall,
+    focusKey,
+    pinned,
+    destination,
+    layout?.nodes.length,
+    layout?.narrow,
+    cameraKey,
+  ])
+  // Список или слежение могут выбрать блок за пределами окна. Видимый блок
+  // оставляем на месте, даже если выделение изменило набор подсвеченных стрелок.
+  React.useLayoutEffect(() => {
+    if (!flow || !layout?.frames || !sel || pinned) return
+    const node = layout.nodes.find((n) => n.id === sel)
+    const host = graph.current
+    if (!host || !node) return
+    const { x, y, zoom } = flow.getViewport()
+    const px = x + (node.x + node.w / 2) * zoom
+    const py = y + (node.y + node.h / 2) * zoom
+    if (px >= 0 && py >= 0 && px <= host.clientWidth && py <= host.clientHeight) return
+    flow.setCenter(node.x + node.w / 2, node.y + node.h / 2, { zoom })
+  }, [flow, sel, layout?.activeFrame?.key, active?.writing])
   useEffect(() => {
     if (!flow || pinned) return
     let timer
@@ -715,6 +870,17 @@ export function Canvas({
         }}
       />
       <Tool icon={Scan} label="Вписать в окно" onClick={fit} />
+      {layout?.frames?.length > 1 && (
+        <Tool
+          icon={Focus}
+          label={'Приблизить блок · ' + layout.activeFrame.name}
+          onClick={() => {
+            const { x, y, width, height } = layout.activeFrame
+            manualCamera.current = true
+            flow.fitBounds({ x, y, width, height }, { padding: 0.16, maxZoom: 1.25 })
+          }}
+        />
+      )}
       {showBusMenu && <div ref={mountMenu} className="busMenu" />}
     </div>
   )
@@ -723,7 +889,18 @@ export function Canvas({
       ref={graph}
       className="graph"
       {...handlers}
-      data-overview={percent < 68 || undefined}
+      data-overview={percent < (layout?.frames ? 85 : 68) || undefined}
+      data-compact={layout?.narrow || undefined}
+      data-tiny={percent < 68 || undefined}
+      data-mini={percent < 58 || undefined}
+      style={
+        layout?.frames
+          ? {
+              '--label-size':
+                Math.min(23, Math.max(16, Math.ceil(1300 / Math.max(1, percent)))) + 'px',
+            }
+          : undefined
+      }
       onKeyDownCapture={(e) => {
         const id = e.target.dataset.id
         const opensDialog = id && e.target.getAttribute('aria-haspopup') === 'dialog'
@@ -770,7 +947,7 @@ export function Canvas({
         onNodesChange={move}
         onConnect={wire}
         multiSelectionKeyCode={null}
-        onNodeClick={(_, n) => visit(n.id)}
+        onNodeClick={(_, n) => n.type !== 'level' && visit(n.id)}
         onEdgeClick={(_, e) => visit(e.id)}
         onPaneClick={() => pick('')}
       >

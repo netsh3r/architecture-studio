@@ -451,11 +451,42 @@ function localView(map, scope = '') {
             (level !== 2 || members[0].methods.length > 0 || members[0].types.length > 0),
     }
   })
+  // Вызов или вход уровня модуля нельзя приписывать ближайшему методу.
+  let body
+  if (file && !type) {
+    const entry = map.context?.links.find((l) => l.type === 'ENTRY')?.refs[0]?.source
+    const startsHere =
+      entry?.file === file.file &&
+      !file.methods.some((m) => m.line <= entry.line && m.end >= entry.line)
+    const moduleLink = map.links.find((e) => !e.support && e.from === file.id)
+    if (
+      !nodes.length ||
+      startsHere ||
+      moduleLink ||
+      map.links.some((e) => !e.support && e.to === file.id)
+    ) {
+      body = {
+        id: '@body:' + file.id,
+        name: !nodes.length
+          ? 'Содержимое файла'
+          : startsHere || moduleLink
+            ? 'Код модуля'
+            : 'Импорт файла',
+        source: startsHere ? entry : moduleLink?.source || location(file.file),
+        kind: 'file',
+        body: true,
+        description: nodes.length
+          ? 'Эти связи относятся к файлу целиком. Конкретный метод не установлен.'
+          : 'В файле не распознаны классы и методы.',
+      }
+      nodes.push(body)
+    }
+  }
   const names = new Map(nodes.map((n) => [n.id, n.name]))
   const owners = new Map()
   for (const f of map.files) {
     const id = children(f)
-    owners.set(f.id, id)
+    owners.set(f.id, f === file && body ? body.id : id)
     for (const m of f.methods)
       owners.set(m.id, level === 3 ? (!type && f === file && m.owner) || m.id : id)
   }
@@ -511,6 +542,7 @@ function localView(map, scope = '') {
     methods: !!file,
     file: file?.file,
     className: type?.name,
+    classLine: type?.line,
     version: map.version,
     signature: map.signature,
     trail,
@@ -548,7 +580,7 @@ function slice(map, scope) {
 export function resetViews(map) {
   views.delete(map)
 }
-export function hierarchyView(map, scope = '') {
+export function hierarchyView(map, scope = '', expanded = []) {
   if (scope === '@system') scope = ''
   const view = slice(map, scope)
   const parents = []
@@ -558,9 +590,139 @@ export function hierarchyView(map, scope = '') {
       const id = current.id || '@system'
       const parent = slice(map, view.trail[i - 1].id)
       const links = parent.links.filter((l) => l.from === id || l.to === id)
-      if (links.length)
-        parents.push({ level: parent.level, scope: parent.scope, id, name: current.name, links })
+      const node = parent.nodes.find((n) => n.id === id)
+      parents.push({
+        level: parent.level,
+        scope: parent.scope,
+        id,
+        kind: node?.kind,
+        name: node?.name || current.name,
+        links,
+      })
     }
   }
-  return { ...view, parents, analysis: map.analyses.find((a) => a.scope === scope) }
+  return {
+    ...view,
+    parents,
+    canvas: parents.length ? projectCanvas(map, view, expanded) : undefined,
+    analysis: map.analyses.find((a) => a.scope === scope),
+  }
+}
+
+// При раскрытии один конец вызова может быть методом, а другой всё ещё приложением.
+// Приводим оба к ближайшим видимым владельцам, не меняя исходные строки вызова.
+const owners = new WeakMap()
+function parentIndex(map) {
+  if (owners.has(map)) return owners.get(map)
+  const index = new Map()
+  for (const part of map.components) index.set(part.id, part.unit)
+  for (const f of map.files) {
+    index.set(f.id, f.part || f.unit)
+    for (const type of f.types) index.set(type.id, f.id)
+    for (const m of f.methods) index.set(m.id, m.owner || f.id)
+  }
+  owners.set(map, index)
+  return index
+}
+
+// Раскрытые ветки образуют дерево. Выбор блока для инспектора не меняет
+// соседние ветки. Повторно открываем только потомков уже проверенных узлов.
+function projectCanvas(map, view, expanded) {
+  const owners = parentIndex(map)
+  const requested = new Set([...expanded, ...view.trail.slice(2).map((n) => n.id)])
+  const context = slice(map, '@context')
+  const root = context.nodes.find((n) => n.id === '@system') || { id: '@system', name: map.project }
+  const levels = [],
+    visible = new Map(),
+    local = new Set(view.nodes.map((n) => n.id))
+  const open = new Map()
+  const planned = []
+  function collect(parent, scope, key) {
+    const level = key === view.scope ? view : slice(map, key)
+    const frame = {
+      id: parent.id,
+      scope,
+      key,
+      name: parent.name,
+      kind: parent.kind,
+      level: level.level,
+      current: key === view.scope,
+      nodes: key === view.scope ? undefined : level.nodes,
+      topology: level.links.map(({ from, to, count, type }) => ({ from, to, count, type })),
+    }
+    levels.push(frame)
+    open.set(parent.id, frame)
+    for (const l of level.links) if (l.planned) planned.push(l)
+    for (const n of level.nodes) {
+      if (
+        requested.has(n.id) &&
+        (n.expandable || (n.kind === 'file' && !n.body && !n.planned)) &&
+        !open.has(n.id)
+      )
+        collect(n, key, n.id)
+      else visible.set(n.id, n)
+    }
+  }
+  collect(root, '@context', '')
+  const resolved = new Map()
+  function owner(id) {
+    if (resolved.has(id)) return resolved.get(id)
+    let node = id
+    while (node && !visible.has(node) && !open.has(node)) node = owners.get(node)
+    const result = visible.get(node) || visible.get('@body:' + node)
+    resolved.set(id, result)
+    return result
+  }
+
+  // Связываем концы из одного исходного вызова. Нельзя склеивать
+  // две агрегированные связи разных веток по совпадению имени.
+  const grouped = new Map()
+  for (const e of map.links) {
+    if (e.support) continue
+    const from = owner(e.from),
+      to = owner(e.to)
+    if (!from || !to || from.id === to.id || (local.has(from.id) && local.has(to.id))) continue
+    const action = e.action || e.type
+    const key = JSON.stringify([from.id, to.id, e.type, action])
+    if (!grouped.has(key))
+      grouped.set(key, {
+        id: digest(key),
+        type: e.type,
+        action,
+        from: from.id,
+        to: to.id,
+        fromName: from.name,
+        toName: to.name,
+        count: 0,
+        refs: [],
+      })
+    const link = grouped.get(key)
+    link.count++
+    if (link.refs.length < 8)
+      link.refs.push({ source: e.source, target: e.target, via: e.via, route: e.route })
+  }
+  const links = [...grouped.values()].sort(
+    (a, b) => rank[a.type] - rank[b.type] || b.count - a.count,
+  )
+  for (const l of planned) {
+    if (visible.has(l.from) && visible.has(l.to) && !(local.has(l.from) && local.has(l.to)))
+      links.push(l)
+  }
+  const entry = context.links.find((l) => l.type === 'ENTRY')
+  const person = context.nodes.find((n) => n.id === entry?.from)
+  if (entry && person) {
+    const src = entry.refs[0].source
+    const file = map.files.find((f) => f.file === src.file)
+    const method = file?.methods.find((m) => m.line <= src.line && m.end >= src.line)
+    const target = owner(method?.id || file?.id)
+    if (target) {
+      links.unshift({ ...entry, to: target.id, toName: target.name })
+      // Закрепляем вход на каждом уровне до раскрытого файла.
+      for (let id = target.id; id; id = id.startsWith('@body:') ? id.slice(6) : owners.get(id)) {
+        const parent = levels.find((l) => (l.nodes || view.nodes).some((n) => n.id === id))
+        parent?.topology.unshift({ from: person.id, to: id, type: 'ENTRY', count: 1 })
+      }
+    }
+  }
+  return { levels, links, person }
 }

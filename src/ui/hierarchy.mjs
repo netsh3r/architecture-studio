@@ -1,3 +1,4 @@
+import { nestedLayout } from './nested.mjs'
 import { arrange, edgeKey } from '../shared/graph.mjs'
 
 // Два независимых канала для навигации и предпросмотра. Отмена действует и после разбора JSON.
@@ -24,6 +25,40 @@ export function latestRequest() {
     }
   }
   return { start, cancel }
+}
+
+export function writingTarget(view, row) {
+  if (!row || !row.scope || row.kind === 'deleted' || view.liveVersion !== row.version) return
+  return row.added || row.kind === 'focus'
+    ? { scope: row.scope, selection: row.selection || '' }
+    : { scope: 'file:' + row.file, selection: '' }
+}
+
+export const shortName = (name) => name.replace(/^(frontend|backend) · /, '')
+
+// При проекции на общий уровень несколько файлов оказываются в одной паре.
+// Все исходные ссылки и основания остаются в раскрываемой записи.
+export function groupConnections(rows) {
+  const groups = Map.groupBy(rows, (e) =>
+    JSON.stringify([e.from, e.to, e.type, e.action, e.planned, e.inferred, e.delta]),
+  )
+  return Array.from(groups.values(), (items) => ({
+    ...items[0],
+    ids: items.map((e) => e.id),
+    count: items.reduce((sum, e) => sum + e.count, 0),
+    refs: items.flatMap((e) => e.refs),
+  }))
+}
+
+export function scopeTitle(view) {
+  if (view.levelTitle) return view.levelTitle
+  if (view.nodes[0]?.body) return 'Файл'
+  if (view.className) return 'Методы класса'
+  if (view.methods)
+    return view.nodes.some((n) => n.kind === 'class') ? 'Классы и функции файла' : 'Функции файла'
+  return { C1: 'Контекст', C2: 'Приложения и сервисы', C3: 'Компоненты', C4: 'Файлы компонента' }[
+    view.level
+  ]
 }
 
 export function neighborhood(view, selection) {
@@ -120,7 +155,7 @@ function caption(node) {
 }
 
 function diagramNode(n, analysis) {
-  const name = n.name.replace(/^(frontend|backend) · /, '')
+  const name = shortName(n.name)
   const short =
     n.kind === 'database'
       ? name.split(' · ')[0]
@@ -130,10 +165,10 @@ function diagramNode(n, analysis) {
   const block = analysis?.blocks.find((b) => b.id === n.id)
   return {
     ...n,
-    name: block && n.kind === 'component' ? block.name : short,
+    name: block && n.kind === 'component' && !n.sourceName ? block.name : short,
     original: n.name,
     tech: caption(n),
-    purpose: block?.purpose || n.description,
+    purpose: n.description || block?.purpose,
   }
 }
 
@@ -274,9 +309,17 @@ function includeLevel(view, model) {
 // Порядок раскрытия не изменяет ни состав уже открытых блоков, ни их координаты.
 // Продолжаем известную цепочку. Несвязанные части добавляются без вымышленных стрелок.
 function buildSteps(model) {
-  const remaining = new Set(model.nodes.map((n) => n.id))
+  const layer = model.activeFrame
+  const retained = new Set(
+    layer && (layer.depth > 0 || model.frames.length > 1)
+      ? model.nodes.filter((n) => n.frameKey !== layer.key).map((n) => n.id)
+      : [],
+  )
+  const remaining = new Set(model.nodes.filter((n) => !retained.has(n.id)).map((n) => n.id))
   const steps = []
-  const edges = new Set(model.edges)
+  const edges = new Set(
+    model.edges.filter((e) => remaining.has(e.source) || remaining.has(e.target)),
+  )
   function add(ids) {
     const added = ids.filter((id) => remaining.delete(id))
     const lines = []
@@ -297,10 +340,29 @@ function buildSteps(model) {
   const rest = [...remaining]
   const batch = Math.max(1, Math.ceil(rest.length / 5))
   for (let i = 0; i < rest.length; i += batch) add(rest.slice(i, i + batch))
+  if (retained.size) {
+    if (!steps.length) add([])
+    steps[0].added.unshift(...retained)
+  }
   return steps
 }
 
-export function buildSequence(view, selection = '', all = false) {
+function compactRoutes(links, analysis) {
+  const directed = routes(links, analysis)
+  const pairs = Map.groupBy(directed, (e) => JSON.stringify([e.source, e.target].sort()))
+  return Array.from(pairs.values(), ([first, back]) =>
+    back
+      ? {
+          ...first,
+          both: true,
+          items: [...first.items, ...back.items],
+          ariaLabel: first.ariaLabel + ' · ' + back.ariaLabel,
+        }
+      : first,
+  )
+}
+
+export function buildSequence(view, selection = '', all = false, narrow = false) {
   const graph = neighborhood(view, selection)
   const local = new Set(view.nodes.map((n) => n.id))
   const internal = view.links.filter((e) => local.has(e.from) && local.has(e.to))
@@ -313,10 +375,33 @@ export function buildSequence(view, selection = '', all = false) {
       (!internal.length && view.links.length && view.level === 'C4'))
   const expanded = all && view.nodes.length > 12
   const around = focused || expanded
+  if (view.canvas) {
+    const nested = nestedLayout(view, internal, selection, all, narrow)
+    nested.activeFrame = nested.frames.find((f) => f.current)
+    const model = {
+      ...nested,
+      nodes: nested.nodes.map((n) => diagramNode(n, view.analysis)),
+      edges: compactRoutes(nested.links, view.analysis),
+    }
+    for (const e of model.edges) {
+      const a = model.nodes.find((n) => n.id === e.source),
+        b = model.nodes.find((n) => n.id === e.target)
+      e.caption =
+        e.label.length <= 6 &&
+        Math.abs(a.x - b.x) > a.w + 65 &&
+        (a.depth < 0 || b.depth < 0 || view.level === 'C2')
+    }
+    const steps = expanded
+      ? [{ added: model.nodes.map((n) => n.id), lines: model.edges.map(edgeKey) }]
+      : buildSteps(model)
+    const omitted = model.activeFrame.shown < model.activeFrame.total
+    return { model, steps, focused: omitted, graph, expanded }
+  }
   const source = around ? neighborsView(graph, expanded) : { nodes: view.nodes, links: internal }
   const edges = routes(source.links, view.analysis)
   const nodes = source.nodes.map((n) => diagramNode(n, view.analysis))
   const model = placement(nodes, edges, around && graph.current.id)
+  if (view.level === 'C1') model.horizontal = true
   if (expanded) includeLevel(view, model)
   const steps = expanded
     ? [{ added: model.nodes.map((n) => n.id), lines: model.edges.map(edgeKey) }]
@@ -330,7 +415,7 @@ export function frameAt(plan, position) {
   const edges = plan.model.edges.filter((e) => ids.has(e.source) && ids.has(e.target))
   const step = plan.steps[position]
   const current = edges.find((e) => step?.lines.includes(edgeKey(e)))
-  return { nodes, edges, step, current }
+  return { nodes, edges, step, current, frames: plan.model.frames }
 }
 
 export function levelSummary(view, plan) {
@@ -345,7 +430,7 @@ export function levelSummary(view, plan) {
   if (view.design) return view.summary || 'Опишите, что нужно добавить внутрь выбранного блока.'
   if (view.analysis?.summary) return view.analysis.summary
   const { model, graph } = plan
-  const system = model.nodes.find((n) => n.kind === 'system')
+  const system = view.level === 'C1' && model.nodes.find((n) => n.kind === 'system')
   const names = (ids) =>
     new Intl.ListFormat('ru').format(model.nodes.filter((n) => ids.has(n.id)).map((n) => n.name))
   if (system) {
@@ -359,6 +444,31 @@ export function levelSummary(view, plan) {
     if (peers.size)
       return '«' + system.name + '» обращается к внешним сервисам ' + names(peers) + '.'
     return 'В проекте «' + system.name + '» не найдено обращений к внешним сервисам.'
+  }
+  const active = model.activeFrame
+  if (active && view.level === 'C3' && active.inputs.length) {
+    const clients = active.inputs.filter((l) => l.type === 'HTTP_REQUEST')
+    const targets = [...new Set(active.outputs.map((l) => shortName(l.toName).split(' · ')[0]))]
+    const source = clients[0]?.fromName
+    const count = new Set(clients.filter((l) => l.fromName === source).map((l) => l.to)).size
+    const form = new Intl.PluralRules('ru').select(count)
+    const noun = { one: 'компонент', few: 'компонента', many: 'компонентов' }[form]
+    const ingress = source
+      ? shortName(source) + ' отправляет HTTP-запросы в ' + count + ' ' + noun + '.'
+      : ''
+    const exits = targets.length
+      ? 'Компоненты обращаются к ' + new Intl.ListFormat('ru').format(targets.slice(0, 4)) + '.'
+      : ''
+    if (ingress || exits) return [ingress, exits].filter(Boolean).join(' ')
+  }
+  if (active && view.level === 'C4') {
+    if (view.className)
+      return 'Выберите метод, чтобы увидеть его связи. В режиме «Рядом» откроется и соответствующая строка кода.'
+    if (view.nodes[0]?.body)
+      return 'Классы и методы не распознаны. Текст файла доступен в режимах «Рядом» и «Код».'
+    if (view.methods)
+      return 'Выберите функцию, чтобы увидеть её связи. Режим «Рядом» покажет код и схему одновременно.'
+    return 'Внутри рамки видны файлы компонента. Откройте файл, чтобы увидеть его классы и функции.'
   }
   if (plan.focused) {
     const { current, inputs, outputs } = graph
@@ -375,7 +485,9 @@ export function levelSummary(view, plan) {
       '. На холсте показаны ближайшие соседи.'
     )
   }
-  const first = model.edges.find((e) => e.items[0]?.type === 'HTTP_REQUEST')
+  const first = model.edges.find(
+    (e) => e.items[0]?.type === 'HTTP_REQUEST' && view.links.includes(e.items[0]),
+  )
   if (first) {
     const from = model.nodes.find((n) => n.id === first.source)
     const targets = new Set(
@@ -385,9 +497,7 @@ export function levelSummary(view, plan) {
     )
     return '«' + from.name + '» отправляет HTTP-запросы в ' + names(targets) + '.'
   }
-  return (
-    'На этом уровне блоков · ' + model.nodes.length + ' · связей между ними · ' + model.edges.length
-  )
+  return 'На этом уровне блоков · ' + view.nodes.length + ' · связей · ' + view.links.length
 }
 
 export function stepText(view, frame) {

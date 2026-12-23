@@ -171,7 +171,7 @@ export function designView(doc) {
     const node = view.nodes.find((n) => n.id === id)
     if (!node?.expandable) break
     const links = view.links.filter((e) => e.from === id || e.to === id)
-    if (links.length) parents.unshift({ id, level: view.level, scope, links, name: node.name })
+    parents.unshift({ id, level: view.level, scope, links, name: node.name })
     scope = node.child
     trail.push({ id: scope, name: node.name })
     view = projectLevel(doc, scope, i)

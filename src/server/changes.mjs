@@ -58,7 +58,9 @@ function* hunks(old, next) {
   if (hunk) yield hunk
 }
 
+const locations = new WeakMap()
 function lookup(index) {
+  if (locations.has(index)) return locations.get(index)
   const files = new Map(index.facts.nodes.filter((n) => n.type === 'FILE').map((n) => [n.file, n]))
   const units = new Map(index.sourceModel.nodes.map((n) => [n.id, n.name]))
   const functions = Map.groupBy(index.functions, (f) => f.file)
@@ -69,7 +71,7 @@ function lookup(index) {
   const members = new Map(
     index.facts.nodes.filter((n) => n.ownerType).map((n) => [n.id, n.ownerType]),
   )
-  return (file, line) => {
+  const locate = (file, line) => {
     const item = files.get(file)
     if (!item) return {}
     const fn = methodAt(functions.get(file) || [], { file, unit: item.unit, line })
@@ -86,6 +88,26 @@ function lookup(index) {
       scope: members.get(method?.id) || item.id,
       selection: method?.id || type?.id,
     }
+  }
+  locations.set(index, locate)
+  return locate
+}
+
+// Перемещение курсора в подключённом VS Code не попадает в историю правок.
+export function editorPosition(index, file, line, time = Date.now()) {
+  if (!index.entries.has(file) || !Number.isSafeInteger(line) || line < 1) return
+  const place = lookup(index)(file, line)
+  if (!place.scope) return
+  return {
+    ...place,
+    id: 'focus:' + time,
+    kind: 'focus',
+    version: index.version,
+    time,
+    at: time,
+    file,
+    line,
+    focusLine: line,
   }
 }
 

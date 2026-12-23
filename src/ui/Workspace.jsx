@@ -101,21 +101,26 @@ export function ProjectFiles({ browser, close }) {
   )
 }
 
-export function useSourceFile(file, version) {
+export function useSourceSnapshot(file, version) {
   const [result, setResult] = useState(null)
   useEffect(() => {
     if (!file) return
     const controller = new AbortController()
     request('/source', { file }, controller.signal)
-      .then(({ text }) => {
-        if (!controller.signal.aborted) setResult({ file, text })
+      .then(({ text, version: actual }) => {
+        if (!controller.signal.aborted) setResult({ file, version, actual, text })
       })
       .catch((error) => {
-        if (!controller.signal.aborted) setResult({ file, text: error.message })
+        if (!controller.signal.aborted) setResult({ file, version, error: error.message })
       })
     return () => controller.abort()
   }, [file, version])
-  return result && result.file === file ? result.text : 'Читаю файл…'
+  return result?.file === file ? result : null
+}
+
+export function useSourceFile(file, version) {
+  const result = useSourceSnapshot(file, version)
+  return result && result.version === version ? (result.error ?? result.text) : 'Читаю файл…'
 }
 
 export function useMethodSource(fn, version) {
@@ -132,12 +137,13 @@ export function useMethodSource(fn, version) {
 const syntax =
   /("[^"\n]*"|'[^'\n]*'|\b(?:import|from|export|const|let|var|def|func|fn|async|await|function|return|class|static|public|private|readonly|case|if|else|for|new|in|type|val|fun|pub|struct|void|using)\b)/g
 
-export function CodePreview({ text, lineNumber, explain, offset = 0 }) {
+export function CodePreview({ text, lineNumber, explain, offset = 0, edited }) {
   if (!explain && text.length > 100000) return text
   return text.split('\n').map((line, index) => (
     <div
       key={index}
       data-line={offset + index + 1}
+      data-edited={edited || undefined}
       data-current={offset + index + 1 === lineNumber || undefined}
     >
       {explain ? (

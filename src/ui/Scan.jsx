@@ -85,15 +85,29 @@ export function FileTree({ project, paths, results, active, inspect, onSearch, b
   const tree = useMemo(() => folders(paths, records, query), [paths, records, query])
   useLayoutEffect(() => {
     if (active && !active.toLowerCase().includes(query.toLowerCase())) search('')
+    if (active && browsing)
+      toggle((old) => {
+        const closed = Object.keys(old).filter(
+          (path) => !old[path] && active.startsWith(path + '/'),
+        )
+        if (!closed.length) return old
+        const next = { ...old }
+        for (const path of closed) delete next[path]
+        return next
+      })
   }, [active])
   useLayoutEffect(() => {
     if (!browsing) toggle({})
   }, [active, query])
   useLayoutEffect(() => {
-    if (browsing) return
-    const current = list.current.querySelector('[aria-current="true"]')
-    current?.scrollIntoView({ block: 'nearest' })
-  }, [active, manual])
+    const reveal = () =>
+      list.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
+    if (!browsing) return reveal()
+    if (!active) return
+    const observer = new ResizeObserver(reveal)
+    observer.observe(list.current)
+    return () => observer.disconnect()
+  }, [active, browsing ? paths : manual])
 
   function branch(node, depth) {
     return [...node.children]
