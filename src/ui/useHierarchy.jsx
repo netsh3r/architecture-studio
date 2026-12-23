@@ -5,7 +5,19 @@ import { latestRequest, neighborhood, reconcileSelection } from './hierarchy.mjs
 export const initial = { selection: '', position: 0, all: false, playing: false }
 export const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
-export function useHierarchy(enabled, version, modelVersion) {
+const viewKey = 'kontur.view.' + projectId
+const laterKey = 'kontur.later.' + projectId
+const ready = { ...initial, position: Infinity }
+
+function restoreView() {
+  try {
+    const value = JSON.parse(localStorage.getItem(viewKey))
+    if (typeof value?.scope === 'string' && Array.isArray(value.trail)) return value
+  } catch {}
+  return { scope: '@context', trail: [] }
+}
+
+export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
   const [view, setView] = useState()
   const [dialog, show] = useState()
   const [error, fail] = useState('')
@@ -17,9 +29,16 @@ export function useHierarchy(enabled, version, modelVersion) {
   const [background] = useState(latestRequest)
   const [state, setState] = useState(initial)
   const [changes, history] = useState([])
-  const [fresh, mark] = useState([])
+  const [saved] = useState(restoreView)
+  const [deferred, defer] = useState(() => localStorage.getItem(laterKey))
+  const [depth, setDepth] = useState(
+    () => Number(localStorage.getItem('kontur.depth.' + projectId)) || 2,
+  )
   const currentModel = useRef()
+  const firstSession = useRef(false)
+  const previewOrigin = useRef()
   const visited = useRef(new Map())
+  const snapshot = view?.preview ? 'preview' : 'accepted'
   const graph = useMemo(() => view && neighborhood(view, state.selection), [view, state.selection])
   function change(fields) {
     setState((old) => ({ ...old, ...fields }))
@@ -33,15 +52,34 @@ export function useHierarchy(enabled, version, modelVersion) {
     wait('')
     if (!view) fail('Анализ остановлен.')
   }
-  function load(scope, action = 'view', selected = '', ai = explain) {
+  function load(
+    scope,
+    action = 'view',
+    selected = '',
+    ai = explain,
+    target = snapshot,
+    limit = depth,
+    renew = false,
+  ) {
+    if (busy === 'accept') return
     close()
     background.cancel()
     fail('')
     wait(action)
     update({ stage: 'folders' })
     const refresh = action === 'refresh'
-    if (view) visited.current.set(view.scope, { ...state, playing: false })
-    const body = { scope, action, summaryOnly: true }
+    const accept = action === 'accept'
+    if (view && !view.preview)
+      visited.current.set(view.scope, { ...ready, selection: state.selection, all: state.all })
+    const body = {
+      scope,
+      action,
+      summaryOnly: true,
+      snapshot: target,
+      trail: view?.trail.map((n) => n.id) || saved.trail,
+      token:
+        accept || (target === 'preview' && view?.preview && !renew) ? view.review.token : undefined,
+    }
     return navigation.start(
       async (signal) => {
         const result = await request(
@@ -57,6 +95,9 @@ export function useHierarchy(enabled, version, modelVersion) {
         signal.throwIfAborted()
         if (
           !ai ||
+          result.restored ||
+          result.review ||
+          Number(result.level[1]) > limit ||
           !result.nodes.some((n) => !n.planned) ||
           result.trail.some((n) => n.id === '@support') ||
           (result.analysis && !refresh)
@@ -65,7 +106,7 @@ export function useHierarchy(enabled, version, modelVersion) {
         update({ stage: 'ai', scope: result.scope })
         wait('analyze')
         try {
-          return await request(
+          const answer = await request(
             '/hierarchy',
             {
               action: 'analyze',
@@ -76,6 +117,7 @@ export function useHierarchy(enabled, version, modelVersion) {
             },
             signal,
           )
+          return { ...result, analysis: answer.analysis, thread: answer.thread }
         } catch (err) {
           signal.throwIfAborted()
           fail(err.message + ' Показываю локальный анализ.')
@@ -83,15 +125,31 @@ export function useHierarchy(enabled, version, modelVersion) {
         }
       },
       (result) => {
-        if (refresh) visited.current.clear()
-        const saved = visited.current.get(result.scope)
-        setState(
-          selected
-            ? { ...initial, selection: selected, position: Infinity }
-            : saved || { ...initial, playing: !reduced() },
+        if (result.restored) enable(false)
+        if (result.preview && !view?.preview) previewOrigin.current = view?.scope
+        const focus = visited.current.get(result.scope)
+        let next = focus || ready
+        if (view?.scope === result.scope)
+          next = reconcileSelection(view, result, { ...state, playing: false, position: Infinity })
+        if (!view && result.scope === saved.scope)
+          next = {
+            ...ready,
+            selection: result.nodes.some((n) => n.id === saved.selection) ? saved.selection : '',
+            all: !!saved.all,
+          }
+        if (action === 'restore') firstSession.current = !result.restored
+        if (
+          firstSession.current &&
+          !focus &&
+          !result.review &&
+          Number(result.level[1]) <= limit &&
+          !reduced() &&
+          (action === 'restore' || action === 'view')
         )
+          next = { ...initial, playing: true }
+        if (selected) next = { ...ready, selection: selected }
+        setState(next)
         currentModel.current = modelVersion
-        mark([])
         setView(result)
       },
       fail,
@@ -107,18 +165,19 @@ export function useHierarchy(enabled, version, modelVersion) {
     change({ playing: false })
     preview.cancel()
     show({ action, ...options, back })
-    if (action !== 'code' && action !== 'packet') return
+    if (!['code', 'packet', 'destinations'].includes(action)) return
     preview.start(
       (signal) =>
         request(
           '/hierarchy',
-          { scope: view.scope, signature: view.signature, action, ...options },
+          { scope: view.scope, signature: view.signature, snapshot, action, ...options },
           signal,
         ),
-      (content) => show({ action, content, back }),
+      (content) => show({ action, content, back, level: options.level }),
       (message) => show({ action, message, back }),
     )
   }
+
   useEffect(() => {
     if (!enabled) return
     if (!view) {
@@ -126,10 +185,11 @@ export function useHierarchy(enabled, version, modelVersion) {
       const ai = sessionStorage.getItem(key) === 'explain'
       sessionStorage.removeItem(key)
       enable(ai)
-      load('@context', 'view', '', ai)
+      load(saved.scope, 'restore', '', ai, 'accepted')
     }
     return () => {
       navigation.cancel()
+      background.cancel()
       preview.cancel()
       wait('')
       show(null)
@@ -138,30 +198,81 @@ export function useHierarchy(enabled, version, modelVersion) {
   }, [enabled])
 
   useEffect(() => {
+    if (!view || view.preview) return
+    try {
+      localStorage.setItem(
+        viewKey,
+        JSON.stringify({
+          scope: view.scope,
+          trail: view.trail.map((n) => n.id),
+          selection: state.selection,
+          all: state.all,
+        }),
+      )
+    } catch {
+      fail('Не удалось запомнить открытый блок в этом браузере.')
+    }
+  }, [view?.scope, view?.preview, state.selection, state.all])
+
+  useEffect(() => {
     if (
       !enabled ||
       busy ||
       !view ||
       !version ||
-      (version === view.version && currentModel.current === modelVersion)
+      (version === view.liveVersion &&
+        currentModel.current === modelVersion &&
+        (!acceptedVersion || acceptedVersion === view.acceptedVersion))
     )
       return
     background.start(
       (signal) =>
         request(
           '/hierarchy',
-          { action: 'sync', scope: view.scope, trail: view.trail.map((n) => n.id) },
+          {
+            action: 'sync',
+            snapshot: 'accepted',
+            scope: view.scope,
+            trail: view.trail.map((n) => n.id),
+          },
           signal,
         ),
       (next) => {
+        const modelChanged = currentModel.current !== modelVersion
         currentModel.current = modelVersion
-        const known = new Set(view.nodes.map((n) => n.id))
-        const added = next.nodes.filter((n) => !known.has(n.id)).map((n) => n.id)
-        if (next.signature !== view.signature || added.length) mark(added)
-        if (next.signature !== view.signature) {
-          visited.current.clear()
+        if (
+          view.preview &&
+          next.review &&
+          next.acceptedVersion === view.acceptedVersion &&
+          !modelChanged
+        ) {
+          // Не подменяем открытое сравнение, пока пользователь читает его.
+          setView({
+            ...view,
+            liveVersion: next.liveVersion,
+            outdated: next.review.token !== view.review.token,
+          })
+          return
+        }
+        if (
+          !modelChanged &&
+          !view.preview &&
+          next.signature === view.signature &&
+          next.review?.token === view.review?.token
+        ) {
+          setView({
+            ...view,
+            liveVersion: next.liveVersion,
+            workingSignature: next.workingSignature,
+          })
+          return
+        }
+        if (next.signature !== view.signature) visited.current.clear()
+        if (next.signature !== view.signature || next.review?.token !== view.review?.token) {
           preview.cancel()
-          show((old) => (['code', 'packet', 'links'].includes(old?.action) ? null : old))
+          show((old) =>
+            ['code', 'packet', 'links', 'destinations'].includes(old?.action) ? null : old,
+          )
         }
         setState((old) => reconcileSelection(view, next, old))
         setView(next)
@@ -169,7 +280,16 @@ export function useHierarchy(enabled, version, modelVersion) {
       fail,
     )
     return () => background.cancel()
-  }, [enabled, busy, version, modelVersion, view?.scope, view?.version])
+  }, [
+    enabled,
+    busy,
+    version,
+    modelVersion,
+    acceptedVersion,
+    view?.scope,
+    view?.liveVersion,
+    view?.preview,
+  ])
   useEffect(() => {
     if (!enabled || !version) return
     const channel = latestRequest()
@@ -198,15 +318,29 @@ export function useHierarchy(enabled, version, modelVersion) {
     back,
     cancel,
     inspect,
-    fresh,
     changes,
+    snapshot,
+    depth,
     visit: (scope, selected) => load(scope, 'view', selected),
-    locate: (scope, selected) => load(scope, 'view', selected, false),
-    reload: (ai = false) => {
+    locate: (scope, selected) =>
+      load(scope, 'view', selected, false, view.review ? 'preview' : snapshot),
+    review: (scope, selection = '') =>
+      load(scope ?? view.scope, 'view', selection, false, 'preview', depth, scope === undefined),
+    accept: () => load(view.scope, 'accept', '', false, 'accepted'),
+    deferred: !!view?.review && view.review.token === deferred,
+    later: () => {
+      localStorage.setItem(laterKey, view.review.token)
+      defer(view.review.token)
+      if (view.preview) load(previewOrigin.current ?? view.scope, 'view', '', false, 'accepted')
+    },
+    reload: (ai = false, limit = depth) => {
       enable(ai)
-      load('@context', 'refresh', '', ai)
+      setDepth(limit)
+      localStorage.setItem('kontur.depth.' + projectId, String(limit))
+      load(view?.scope ?? saved.scope, 'refresh', '', ai, 'accepted', limit)
     },
     skip: () => {
+      firstSession.current = false
       enable(false)
       load(progress.scope ?? '@context', 'view', '', false)
     },

@@ -94,7 +94,11 @@ function Block({ data: { n, tall, language, diagram } }) {
               ))
             : n.name}
         </strong>
-        <small>{language || n.tech || kinds[n.kind]}</small>
+        <small>
+          {n.delta
+            ? { added: 'Новый блок', removed: 'Удалён из кода', changed: 'Есть изменения' }[n.delta]
+            : language || n.tech || kinds[n.kind]}
+        </small>
       </div>
       {n.expandable && <ChevronRight className="drillCue" aria-hidden />}
       <Handle type="source" position={tall ? Position.Bottom : Position.Right} />
@@ -326,6 +330,7 @@ function blockClass(node, active, problem) {
 export function Canvas({
   m: model,
   layout,
+  cameraKey,
   plainLinks,
   sel,
   pick,
@@ -342,11 +347,18 @@ export function Canvas({
   children,
 }) {
   const graph = React.useRef(null)
-  const manualCamera = React.useRef(false)
+  const [camera] = useState(() => {
+    if (!cameraKey) return
+    try {
+      const v = JSON.parse(localStorage.getItem(cameraKey))
+      if (Number.isFinite(v?.x) && Number.isFinite(v.y) && v.zoom >= 0.01 && v.zoom <= 2.2) return v
+    } catch {}
+  })
+  const manualCamera = React.useRef(!!camera)
   const [busMenu, mountMenu] = useState(null)
   const pinned = !!React.useContext(BusDock)?.selection?.pinned
   const [flow, init] = useState(null),
-    [percent, zoom] = useState(100)
+    [percent, zoom] = useState(Math.round((camera?.zoom || 1) * 100))
   const portrait = () =>
     layout
       ? (graph.current?.clientWidth || innerWidth) < 835
@@ -401,6 +413,7 @@ export function Canvas({
       draggable: !n.context && !locked,
       connectable: !n.context && !locked && !!wire,
       domAttributes: {
+        'data-change': n.delta,
         'data-context': n.context && n.id !== '@empty' ? 'true' : undefined,
         'data-writing': active?.writing === n.id || undefined,
       },
@@ -524,7 +537,11 @@ export function Canvas({
           domAttributes: e.entry
             ? { 'aria-haspopup': 'dialog', 'aria-describedby': undefined }
             : undefined,
-          className: [e.entry && 'entryLink', focus && !direction ? 'fadedLink' : idleClass]
+          className: [
+            e.delta && 'edge-' + e.delta,
+            e.entry && 'entryLink',
+            focus && !direction ? 'fadedLink' : idleClass,
+          ]
             .filter(Boolean)
             .join(' '),
           ariaLabel: e.ariaLabel || e.source + ' → ' + e.target + ' ' + e.label,
@@ -537,8 +554,13 @@ export function Canvas({
           },
           style: {
             strokeWidth: 1.75,
-            strokeDasharray: e.proof || e.estimated ? '7 5' : undefined,
-            stroke: e.entry || e.proof || e.fn || selected ? 'var(--accent)' : '#87949f',
+            strokeDasharray: e.delta === 'added' || e.proof || e.estimated ? '7 5' : undefined,
+            stroke:
+              e.delta === 'removed'
+                ? 'var(--red)'
+                : e.delta || e.entry || e.proof || e.fn || selected
+                  ? 'var(--accent)'
+                  : '#87949f',
             ...emphasis,
           },
           label: bundled && hot ? '' : shortLabel,
@@ -567,7 +589,7 @@ export function Canvas({
   const layoutRef = React.useRef(layout)
   layoutRef.current = layout
   const fit = (automatic = false) => {
-    if (automatic !== true) manualCamera.current = false
+    if (automatic !== true) manualCamera.current = !!cameraKey
     const layout = layoutRef.current
     if (layout?.nodes.length) {
       const points = layout.nodes.map((n) => point(n, tall))
@@ -729,6 +751,13 @@ export function Canvas({
         maxZoom={2.2}
         deleteKeyCode={null}
         fitView={!layout}
+        defaultViewport={camera}
+        onMoveEnd={(event, v) => {
+          if (!cameraKey || (!event && !manualCamera.current)) return
+          try {
+            localStorage.setItem(cameraKey, JSON.stringify(v))
+          } catch {}
+        }}
         autoPanOnNodeFocus={!layout}
         fitViewOptions={viewportOptions}
         onMove={(event, v) => {

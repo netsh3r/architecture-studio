@@ -150,6 +150,13 @@ function routes(links, analysis) {
       target: first.to,
       label: label === 'IndexedDB' ? 'Данные' : label,
       items,
+      delta: items.every((e) => e.delta === 'removed')
+        ? 'removed'
+        : items.every((e) => e.delta === 'added')
+          ? 'added'
+          : items.some((e) => e.delta)
+            ? 'changed'
+            : undefined,
       estimated: !!first.inferred || !!first.planned,
       priority: Math.min(...items.map((item) => order.get(item.id) ?? Infinity)),
       ariaLabel: first.fromName + ' → ' + first.toName + ' · ' + [...actions].join(', '),
@@ -227,7 +234,12 @@ function neighborsView(graph, localOnly = false) {
         kind: 'part',
         tech: 'Вне блока',
         outside: true,
-        source: incoming ? ref.source : ref.target || ref.via || ref.source,
+        source:
+          edge.delta === 'removed'
+            ? undefined
+            : incoming
+              ? ref.source
+              : ref.target || ref.via || ref.source,
       }
       source.set(row.id, { ...other, side: incoming ? 'in' : 'out' })
     }

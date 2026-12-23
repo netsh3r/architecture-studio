@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { Radio, LocateFixed } from 'lucide-react'
+import { Radio, LocateFixed, ArrowRight } from 'lucide-react'
 import { explainLine } from './code/Replay.jsx'
 import { request } from './store.jsx'
 import { latestRequest } from './hierarchy.mjs'
@@ -38,19 +38,14 @@ function ChangeDetail({ data, row }) {
     wait(true)
     fail('')
     analysis.start(
-      (signal) =>
-        request(
-          '/hierarchy',
-          { action: 'explain-change', id: row.id, signature: data.view.signature },
-          signal,
-        ),
+      (signal) => request('/hierarchy', { action: 'explain-change', id: row.id }, signal),
       setReason,
       fail,
       () => wait(false),
     )
   }
-  useEffect(() => () => analysis.cancel(), [analysis, data.view.signature])
-  const actual = data.view.version === row.version
+  useEffect(() => () => analysis.cancel(), [analysis, data.view.liveVersion])
+  const actual = data.view.liveVersion === row.version
   useEffect(() => {
     if (!actual || !row.added) return
     const channel = latestRequest()
@@ -90,7 +85,17 @@ function ChangeDetail({ data, row }) {
       {actual && row.kind !== 'deleted' && (
         <div className="archLine">
           {row.added > 0 && (
-            <button onClick={() => data.inspect('code', { file: row.file, line: row.focusLine })}>
+            <button
+              onClick={() =>
+                data.inspect('code', {
+                  file: row.file,
+                  line: row.focusLine,
+                  snapshot: 'preview',
+                  signature: undefined,
+                  version: row.version,
+                })
+              }
+            >
               К строке
             </button>
           )}
@@ -115,6 +120,7 @@ function ChangeDetail({ data, row }) {
         <Diff lines={row.before} total={row.removed} start={row.oldLine} sign="−" />
         <Diff lines={row.after} total={row.added} start={row.line} sign="+" />
       </div>
+      {!!row.hints?.length && <LogicHint hints={row.hints} row={row} />}
       <h3>Зачем</h3>
       {note ? (
         <small>Follow Codex · совпадение по строке</small>
@@ -178,11 +184,210 @@ function ChangeDetail({ data, row }) {
   )
 }
 
-export function Changes({ data, pinned, pin }) {
+const behavior = {
+  formula: 'Изменился расчёт. Для тех же исходных данных результат может оказаться другим.',
+  condition: 'Изменилось условие. Проверьте, когда выполняется эта ветка.',
+  filter: 'Изменился отбор данных. Проверьте, какие записи попадут в результат.',
+  result: 'Изменилось выражение, которое возвращает результат или завершает операцию.',
+}
+
+function LogicHint({ hints, row }) {
+  const before = row?.before[0]?.trim()
+  const after = row?.after[0]?.trim()
+  const subtraction = before?.match(/^return\s+(\w+)\s*-\s*(\w+)\s*;?$/)
+  const removed = subtraction && after?.replace(/;$/, '') === 'return ' + subtraction[1]
+  return (
+    <div className="logicHint">
+      <strong>Возможно, изменилось поведение</strong>
+      <p>
+        {removed ? (
+          <>
+            Из расчёта убрали вычитание <code>{subtraction[2]}</code>. При положительном значении
+            результат может вырасти.
+          </>
+        ) : (
+          behavior[hints[0]]
+        )}
+      </p>
+    </div>
+  )
+}
+
+function Review({ data, leave }) {
+  const { view, review, later, accept, busy } = data
+  const { preview, outdated } = view
+  const { files, blocks, links, structural, logic, technical, legacy } = view.review
+  const [selected, select] = useState('')
+  const row = files.find((r) => r.file === selected)
+  const [diff, setDiff] = useState()
+  const [error, fail] = useState('')
+  useEffect(() => {
+    if (!row || outdated) return
+    const channel = latestRequest()
+    fail('')
+    setDiff(null)
+    channel.start(
+      (signal) =>
+        request(
+          '/hierarchy',
+          { action: 'review-file', token: view.review.token, file: row.file },
+          signal,
+        ),
+      setDiff,
+      fail,
+    )
+    return () => channel.cancel()
+  }, [selected, view.review.token, outdated])
+  const edited = blocks.added || blocks.removed || links.added || links.removed || structural
+  return (
+    <section className="snapshotReview" aria-label="Изменения относительно схемы">
+      <h2>
+        {outdated
+          ? 'Код снова изменился'
+          : preview
+            ? 'Предпросмотр изменений'
+            : 'С последнего обновления'}
+      </h2>
+      {outdated ? (
+        <p>Обновите сравнение перед применением. Схема сохранена.</p>
+      ) : (
+        <>
+          {legacy && (
+            <p>
+              В старом индексе нет контрольных сумм. Видны различия структуры, часть правок внутри
+              методов могла остаться незамеченной.
+            </p>
+          )}
+          {edited ? (
+            <p>
+              {structural > 0 && (
+                <>
+                  Изменилась структура файлов · {structural}
+                  <br />
+                </>
+              )}
+              Блоки C2–C3 · +{blocks.added} −{blocks.removed}
+              <br />
+              Связи · +{links.added} −{links.removed}
+            </p>
+          ) : (
+            !legacy && <p>Состав блоков и связей прежний.</p>
+          )}
+          {!!logic && <p className="possible">Возможно, изменилась логика · {logic}</p>}
+          {!!technical && <small>Прочие правки в файлах · {technical}</small>}
+          {preview && (
+            <>
+              {files.length > 0 && (
+                <div className="reviewFiles">
+                  {files.map((f) => (
+                    <button
+                      key={f.file}
+                      title={f.file}
+                      onClick={() => select(f.file === selected ? '' : f.file)}
+                      aria-expanded={selected === f.file}
+                    >
+                      <span>{f.file}</span>
+                      <small>
+                        {f.kind === 'added'
+                          ? 'Новый файл'
+                          : f.kind === 'removed'
+                            ? 'Удалён'
+                            : f.hints.length
+                              ? {
+                                  formula: 'Расчёт',
+                                  filter: 'Фильтр',
+                                  condition: 'Условие',
+                                  result: 'Результат',
+                                }[f.hints[0]]
+                              : f.formatting
+                                ? 'Оформление'
+                                : f.structure
+                                  ? 'Структура'
+                                  : 'Правка'}
+                      </small>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {row && (
+                <div className="reviewDetail">
+                  <strong>{row.file}</strong>
+                  {row.method && (
+                    <p>
+                      {[row.method.type, row.method.name + '()'].filter(Boolean).join('.')} · строка{' '}
+                      {row.method.line}
+                      {row.methodCount > 1 ? ' и ещё ' + (row.methodCount - 1) : ''}
+                    </p>
+                  )}
+                  {row.kind !== 'removed' && (
+                    <button onClick={() => review(row.method?.scope || row.scope, row.method?.id)}>
+                      <ArrowRight />
+                      Перейти к блоку
+                    </button>
+                  )}
+                  {error ? (
+                    <p role="alert">{error}</p>
+                  ) : diff?.file !== row.file ? (
+                    <small>Сверяю строки…</small>
+                  ) : diff.rows ? (
+                    <div className="mapDiff">
+                      {diff.rows.map((h, i) => (
+                        <React.Fragment key={i}>
+                          <Diff lines={h.before} total={h.removed} start={h.oldLine} sign="−" />
+                          <Diff lines={h.after} total={h.added} start={h.line} sign="+" />
+                        </React.Fragment>
+                      ))}
+                      {diff.more && <small>Показаны первые 10 правок файла.</small>}
+                    </div>
+                  ) : (
+                    <small>
+                      Прежний текст не сохранился. После перезапуска доступны структура и отпечатки
+                      кода.
+                    </small>
+                  )}
+                  {!!row.hints.length && (
+                    <LogicHint
+                      hints={row.hints}
+                      row={diff?.file === row.file && diff.rows?.length === 1 ? diff.rows[0] : null}
+                    />
+                  )}
+                </div>
+              )}
+              <small>Обновится только схема. Файлы проекта останутся как есть.</small>
+            </>
+          )}
+        </>
+      )}
+      <div className="reviewActions">
+        {preview && !outdated ? (
+          <button className="primary" disabled={!!busy} onClick={accept}>
+            {busy === 'accept' ? 'Сверяю файлы…' : 'Актуализировать'}
+          </button>
+        ) : (
+          <button className="primary" disabled={!!busy} onClick={() => review()}>
+            {outdated ? 'Обновить сравнение' : 'Посмотреть изменения'}
+          </button>
+        )}
+        <button
+          disabled={!!busy}
+          onClick={() => {
+            later()
+            leave()
+          }}
+        >
+          Позже
+        </button>
+      </div>
+    </section>
+  )
+}
+
+export function Changes({ data, pinned, pin, leave }) {
   const rows = data.changes
   const row = rows.find((r) => r.id === pinned) || rows[0]
   return (
     <div className="changeLog">
+      {data.view.review && <Review key={data.view.review.token} data={data} leave={leave} />}
       <div className="archLine">
         <strong>
           <Radio /> Изменения кода
@@ -218,6 +423,7 @@ export function Changes({ data, pinned, pin }) {
           <ChangeDetail key={row.id} data={data} row={row} />
         </>
       )}
+      {data.tools}
     </div>
   )
 }

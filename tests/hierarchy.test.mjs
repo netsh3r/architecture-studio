@@ -17,6 +17,7 @@ import {
   stepText,
 } from '../src/ui/hierarchy.mjs'
 import { scan } from '../src/server/repository.mjs'
+import { logicHints } from '../src/server/review.mjs'
 import { routeBetween } from '../src/diagram/routing.mjs'
 
 const example = {
@@ -817,4 +818,259 @@ test('SQLx находит отдельное основание для PostgreSQ
   assert.equal(link.count, 1)
   assert.equal(link.refs[0].source.line, 4)
   assert.equal(view.stats.unboundSQL, 1)
+})
+
+test('Принятая схема восстанавливается до сканирования, правку можно отложить и отменить без записи', async (t) => {
+  const file = 'backend/services/catalog.py'
+  const { p, view, request } = await project(t, catalog)
+  const baseline = await readFile(view.path, 'utf8')
+  const model = await readFile(p.file, 'utf8')
+  const type = (await request({ scope: 'file:' + file })).nodes[0].id
+  const added = '    def available(self):\n        return self.count() > 0\n'
+  await writeFile(join(p.root, file), catalog[file] + '\n' + added)
+  p.at = 0
+  const current = await request({ action: 'sync', snapshot: 'accepted', scope: type })
+  assert.equal(current.nodes.length, 2)
+  assert.equal(current.review.structural, 1)
+  const preview = await request({ action: 'view', snapshot: 'preview', scope: type })
+  assert.equal(preview.nodes.find((n) => n.name === 'available').delta, 'added')
+  assert.ok(preview.links.some((e) => e.delta === 'added'))
+  assert.equal(await readFile(view.path, 'utf8'), baseline)
+  const cold = { root: p.root, file: p.file }
+  const restored = await hierarchyRequest(cold, {
+    action: 'restore',
+    snapshot: 'accepted',
+    scope: type,
+  })
+  assert.equal(cold.index, undefined)
+  assert.equal(restored.nodes.length, 2)
+  const later = await hierarchyRequest(cold, {
+    action: 'sync',
+    snapshot: 'accepted',
+    scope: '@context',
+  })
+  assert.equal(later.nodes.find((n) => n.id === '@system').delta, 'changed')
+  assert.equal(later.review.token, preview.review.token)
+  await writeFile(join(p.root, file), catalog[file])
+  cold.at = 0
+  const reverted = await hierarchyRequest(cold, {
+    action: 'sync',
+    snapshot: 'accepted',
+    scope: type,
+  })
+  assert.ok(!reverted.review)
+  assert.equal(reverted.signature, view.signature)
+  assert.equal(await readFile(p.file, 'utf8'), model)
+  assert.equal(await readFile(view.path, 'utf8'), baseline)
+})
+
+test('Правка формулы внутри метода видна без изменения схемы, комментарии и пробелы не меняют логику', async (t) => {
+  const path = 'backend/services/capacity.py'
+  const code = 'def capacity(days, vacation):\n    return days - vacation\n'
+  const { p, request, view } = await project(t, { [path]: code })
+  const file = join(p.root, path)
+  const check = async (text) => {
+    await writeFile(file, text)
+    p.at = 0
+    return request({ action: 'sync', snapshot: 'preview', scope: 'file:' + path })
+  }
+  const comment = await check(
+    '# if paid: return 500\n' + code.replace('days - vacation', 'days-vacation  # note'),
+  )
+  assert.equal(comment.review.logic, 0)
+  assert.equal(comment.review.files[0].formatting, true)
+  assert.equal(comment.review.structural, 0)
+  assert.equal(comment.nodes.length, 1)
+  const next = await check(code.replace(' - vacation', ''))
+  assert.equal(next.review.structural, 0)
+  assert.equal(next.review.logic, 1)
+  assert.equal(next.review.files[0].method.name, 'capacity')
+  assert.ok(next.review.files[0].hints.includes('formula'))
+  assert.equal(next.nodes[0].delta, 'changed')
+  assert.equal(
+    next.review.blocks.added +
+      next.review.blocks.removed +
+      next.review.links.added +
+      next.review.links.removed,
+    0,
+  )
+  const changes = (await request({ action: 'changes' })).changes.filter(
+    (c) => c.version === next.version,
+  )
+  assert.ok(changes.some((c) => c.hints.includes('formula')))
+  assert.ok(changes.some((c) => !c.hints.length && c.before[0].startsWith('#')))
+  const reopened = await hierarchyRequest(
+    { root: p.root, file: p.file },
+    { action: 'sync', snapshot: 'accepted' },
+  )
+  assert.equal(reopened.review.logic, 1)
+  const details = { action: 'review-file', token: next.review.token, file: path }
+  const diff = await request(details)
+  assert.deepEqual(diff.rows[0].before, ['    return days - vacation'])
+  assert.deepEqual(diff.rows[0].after, ['    return days'])
+  assert.equal((await hierarchyRequest({ root: p.root, file: p.file }, details)).rows, undefined)
+  assert.doesNotMatch(await readFile(view.path, 'utf8'), /return days|vacation/)
+})
+
+test('Подтверждается только просмотренная версия, включая удаление и добавление файлов', async (t) => {
+  const { p, request, view } = await project(t, catalog)
+  const path = 'backend/services/catalog.py'
+  const before = await readFile(view.path, 'utf8')
+  const original = await request({ scope: 'file:' + path })
+  const part = original.trail.at(-2).id
+  await writeFile(join(p.root, 'backend/services/other.py'), 'def ship():\n    return True')
+  p.at = 0
+  const first = await request({ action: 'sync', snapshot: 'preview', scope: part })
+  const accept = (token) => request({ action: 'accept', snapshot: 'accepted', scope: part, token })
+  await rm(join(p.root, path))
+  await assert.rejects(accept(first.review.token), /изменились/)
+  assert.equal(await readFile(view.path, 'utf8'), before)
+  const next = await request({ action: 'sync', snapshot: 'preview', scope: part })
+  assert.ok(next.nodes.some((n) => n.delta === 'removed' && n.source.file === path))
+  assert.ok(next.nodes.some((n) => n.delta === 'added' && n.source.file.endsWith('other.py')))
+  assert.equal(next.review.files.length, 2)
+  const ok = await accept(next.review.token)
+  assert.ok(!ok.review)
+  assert.ok(!ok.nodes.some((n) => n.source.file === path))
+  assert.ok(ok.nodes.some((n) => n.source.file.endsWith('other.py')))
+  await assert.rejects(accept(next.review.token), /изменились/)
+  const restored = await hierarchyRequest(
+    { root: p.root, file: p.file },
+    { action: 'restore', snapshot: 'accepted', scope: part },
+  )
+  assert.deepEqual(restored.nodes, ok.nodes)
+  assert.equal(restored.signature, next.signature)
+})
+
+test('Новое сохранение или изменение ручного плана не подменяет сравнение и ссылки на код', async (t) => {
+  const { p, request, view } = await project(t, catalog)
+  const file = 'backend/services/catalog.py'
+  const path = join(p.root, file)
+  await writeFile(path, catalog[file].replace('Atlas', 'Solaris'))
+  p.at = 0
+  const current = await request({ action: 'sync', snapshot: 'accepted' })
+  await assert.rejects(
+    request({ snapshot: 'accepted', action: 'code', file, line: 3, signature: view.signature }),
+    /файл изменился/i,
+  )
+  const live = await request({
+    snapshot: 'preview',
+    action: 'code',
+    file,
+    line: 3,
+    version: current.liveVersion,
+  })
+  assert.match(live.lines[2], /Solaris/)
+  const review = await request({ action: 'view', snapshot: 'preview' })
+  const manual = JSON.parse(await readFile(p.file, 'utf8'))
+  manual.title = 'Уточнённое название'
+  const saved = JSON.stringify(manual)
+  await writeFile(p.file, saved)
+  await assert.rejects(
+    request({ action: 'accept', snapshot: 'accepted', token: review.review.token }),
+    /изменились/,
+  )
+  const updated = await request({ action: 'view', snapshot: 'preview' })
+  await writeFile(path, '\n' + catalog[file].replace('Atlas', 'Change'))
+  p.at = 0
+  await assert.rejects(
+    request({ action: 'view', snapshot: 'preview', token: updated.review.token }),
+    /сравнение/,
+  )
+  await assert.rejects(
+    request({ snapshot: 'preview', action: 'code', file, line: 3, version: current.liveVersion }),
+    /изменился/,
+  )
+  const fresh = await request({ action: 'view', snapshot: 'preview' })
+  await request({ action: 'accept', snapshot: 'accepted', token: fresh.review.token })
+  assert.equal(await readFile(p.file, 'utf8'), saved)
+})
+
+test('После изменения 50 файлов не теряется список, удалённый файл не исчезает до подтверждения', async (t) => {
+  const files = Object.fromEntries(
+    Array.from({ length: 50 }, (_, i) => [
+      'backend/services/m' + i + '.py',
+      'def count():\n    return ' + i,
+    ]),
+  )
+  const { p, request, view } = await project(t, files)
+  await Promise.all(
+    Object.entries(files).map(([file, value], i) =>
+      i === 0 ? rm(join(p.root, file)) : writeFile(join(p.root, file), value + ' + 1'),
+    ),
+  )
+  p.at = 0
+  const draft = await request({ action: 'sync', snapshot: 'preview' })
+  assert.equal(draft.review.files.length, 50)
+  assert.equal(draft.review.logic, 49)
+  assert.equal(
+    (await request({ action: 'inventory', snapshot: 'accepted', signature: view.signature }))
+      .length,
+    50,
+  )
+  assert.equal(
+    (await request({ action: 'inventory', snapshot: 'preview', signature: draft.signature }))
+      .length,
+    49,
+  )
+  const cancelled = new AbortController()
+  cancelled.abort()
+  await assert.rejects(
+    request(
+      { action: 'accept', snapshot: 'accepted', token: draft.review.token },
+      undefined,
+      cancelled.signal,
+    ),
+    { name: 'AbortError' },
+  )
+  assert.equal(JSON.parse(await readFile(view.path, 'utf8')).signature, view.signature)
+  const fresh = await hierarchyRequest(
+    { root: p.root, file: p.file },
+    { action: 'sync', snapshot: 'accepted' },
+  )
+  assert.equal(fresh.review.token, draft.review.token)
+  assert.equal(fresh.review.files.length, 50)
+})
+
+test('Условия, фильтры и формулы отделены от изменения комментариев и текста документации', () => {
+  const hints = (a, b, language = 'JavaScript') => logicHints([a], [b], language)
+  assert.ok(hints('if (age >= 18) {', 'if(age >= 21) {').includes('condition'))
+  assert.ok(hints('return users.filter(active)', 'return users').includes('filter'))
+  assert.ok(hints('return a / b', 'return a * b', 'Go').includes('formula'))
+  assert.deepEqual(hints('return a + b // if (old)', 'return a+b // if (new)'), [])
+  assert.deepEqual(hints('return a /* return old */', 'return a /* if new */'), [])
+  assert.deepEqual(hints('return days # before', 'return days # if b', 'Python'), [])
+  assert.deepEqual(hints('if the user', 'if the system', 'Markdown'), [])
+  assert.deepEqual(hints('const title = "a-b"', 'const title = "x+y"'), [])
+})
+
+test('Список C3 и C4 открывает рабочие блоки и доступен из сохранённой схемы до сканирования', async (t) => {
+  const { p, view } = await project(t, catalog)
+  const cold = { root: p.root, file: p.file }
+  const request = (level) =>
+    hierarchyRequest(cold, {
+      action: 'destinations',
+      snapshot: 'accepted',
+      signature: view.signature,
+      level,
+    })
+  const apps = await request('C3')
+  const components = await request('C4')
+  assert.ok(apps.length && components.length)
+  assert.equal(cold.index, undefined)
+  for (const [level, targets] of [
+    ['C3', apps],
+    ['C4', components],
+  ]) {
+    for (const target of targets) {
+      const inside = await hierarchyRequest(cold, {
+        action: 'view',
+        snapshot: 'accepted',
+        scope: target.id,
+      })
+      assert.equal(inside.level, level)
+      assert.ok(inside.nodes.length > 0)
+    }
+  }
+  assert.equal(cold.index, undefined)
 })

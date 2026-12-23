@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
   ArrowLeft,
+  GitCompareArrows,
   ChevronDown,
   ChevronRight,
   CodeXml,
@@ -12,7 +13,6 @@ import {
   Pause,
   SkipBack,
   SkipForward,
-  RotateCcw,
   Pencil,
   PanelRight,
   Maximize2,
@@ -25,9 +25,10 @@ import { Canvas, Tool } from './Canvas.jsx'
 import { ScanProgress } from './Scan.jsx'
 import { download } from './Source.jsx'
 import { edgeKey } from '../shared/graph.mjs'
-import { buildSequence, frameAt, stepText, levelSummary } from './hierarchy.mjs'
+import { buildSequence, frameAt, stepText, levelSummary, latestRequest } from './hierarchy.mjs'
 import { Connections, Inspect, Insight, Line, MapDialog, Outline, titles } from './MapPanels.jsx'
 import { Changes } from './Changes.jsx'
+import { CodePreview, useSourceFile } from './Workspace.jsx'
 import '../styles/map.css'
 
 function ContextBar({ data }) {
@@ -71,7 +72,51 @@ function ContextBar({ data }) {
   )
 }
 
-function BuildPanel({ data, plan, frame, position, running, choose }) {
+function FileNotes({ data }) {
+  const { view } = data
+  const [notes, show] = useState()
+  const [error, fail] = useState('')
+  const [reading, read] = useState(false)
+  useEffect(() => {
+    if (!reading) return
+    const channel = latestRequest()
+    channel.start(
+      (signal) => request('/hierarchy', { action: 'file-notes', file: view.file }, signal),
+      show,
+      fail,
+    )
+    return () => channel.cancel()
+  }, [reading, view.file])
+  return (
+    <section className="fileNotes">
+      <button onClick={() => read(!reading)} aria-expanded={reading}>
+        <CodeXml />
+        Пояснения агента к файлу
+      </button>
+      {reading &&
+        (error ? (
+          <p role="alert">{error}</p>
+        ) : !notes ? (
+          <small>Ищу пояснения…</small>
+        ) : !notes.length ? (
+          <small>Нет записей Follow Codex, совпадающих со строками этого файла.</small>
+        ) : (
+          notes.map((n) => (
+            <div key={n.line}>
+              <Line data={data} source={{ file: view.file, line: n.line }}>
+                Строка {n.line}
+              </Line>
+              <p>{n.what}</p>
+              {n.why && <p>{n.why}</p>}
+              {n.goal && <p>{n.goal}</p>}
+            </div>
+          ))
+        ))}
+    </section>
+  )
+}
+
+function BuildPanel({ data, plan, frame, position, running, choose, showCode }) {
   const { view, change, inspect } = data
   const [showScenarios, setShowScenarios] = useState(false)
   const last = plan.steps.length - 1
@@ -82,9 +127,16 @@ function BuildPanel({ data, plan, frame, position, running, choose }) {
   return (
     <section className="mapSteps" aria-label="Построение схемы">
       {data.composer}
+      {view.file && !view.design && <FileNotes key={view.file + view.liveVersion} data={data} />}
       {last >= 0 && (
         <>
-          {last > 0 && (
+          {last > 0 && full && !showCode && (
+            <button className="replaySteps" onClick={() => change({ position: 0, playing: true })}>
+              <Play />
+              Показать по шагам
+            </button>
+          )}
+          {last > 0 && !full && (
             <div className="mapControls">
               <span>
                 Шаг {position + 1} из {last + 1}
@@ -96,9 +148,9 @@ function BuildPanel({ data, plan, frame, position, running, choose }) {
                 onClick={() => seek(position - 1)}
               />
               <Tool
-                icon={full ? RotateCcw : running ? Pause : Play}
-                label={full ? 'Собрать заново' : running ? 'Пауза' : 'Продолжить'}
-                onClick={() => change({ position: full ? 0 : position, playing: !running })}
+                icon={running ? Pause : Play}
+                label={running ? 'Пауза' : 'Продолжить'}
+                onClick={() => change({ playing: !running })}
               />
               <Tool
                 icon={SkipForward}
@@ -108,7 +160,7 @@ function BuildPanel({ data, plan, frame, position, running, choose }) {
               />
             </div>
           )}
-          {last > 0 && (
+          {last > 0 && !full && (
             <progress value={position + 1} max={last + 1} aria-label="Построено шагов" />
           )}
           <div className="mapNarration">
@@ -121,11 +173,13 @@ function BuildPanel({ data, plan, frame, position, running, choose }) {
             {!full && <button onClick={() => seek(Infinity)}>Показать целиком</button>}
             {full && !view.design && (
               <small>
-                {view.methods
-                  ? 'Откройте класс или нажмите на метод, чтобы увидеть код.'
-                  : view.level === 'C1'
-                    ? 'Откройте блок системы, чтобы увидеть приложения и сервисы.'
-                    : 'Нажмите на блок для погружения. Нажмите на стрелку, чтобы увидеть основания связи.'}
+                {showCode
+                  ? 'Нажмите номер строки, чтобы увидеть пояснение.'
+                  : view.methods
+                    ? 'Откройте класс или нажмите на метод, чтобы увидеть код.'
+                    : view.level === 'C1'
+                      ? 'Откройте блок системы, чтобы увидеть приложения и сервисы.'
+                      : 'Нажмите на блок для погружения. Нажмите на стрелку, чтобы увидеть основания связи.'}
               </small>
             )}
           </div>
@@ -137,7 +191,7 @@ function BuildPanel({ data, plan, frame, position, running, choose }) {
                 <ChevronRight />
               </button>
               {current.description && <p>{current.description}</p>}
-              <Line data={data} source={current.source} />
+              {current.delta !== 'removed' && <Line data={data} source={current.source} />}
               <button onClick={() => inspect('links', { id: current.id })}>
                 Все связи блока · {plan.graph.links.length}
               </button>
@@ -170,9 +224,14 @@ function BuildPanel({ data, plan, frame, position, running, choose }) {
 }
 
 function MapDock({ data, mode, select, report, children }) {
-  const { dialog, view, changes } = data
+  const { dialog, view } = data
   const [pinned, pin] = useState()
-  const titles = { code: 'Строка в исходнике', find: 'Поиск по проекту', packet: 'Данные для ИИ' }
+  const titles = {
+    code: 'Строка в исходнике',
+    find: 'Поиск по проекту',
+    packet: 'Данные для ИИ',
+    destinations: dialog?.level === 'C3' ? 'Выберите приложение' : 'Выберите компонент',
+  }
   const detail = titles[dialog?.action]
   const active = dialog?.action === 'links' ? 'links' : mode
   const modes = [
@@ -186,7 +245,7 @@ function MapDock({ data, mode, select, report, children }) {
         {modes.map(([key, title]) => (
           <button key={key} aria-pressed={!detail && active === key} onClick={() => select(key)}>
             {title}
-            {key === 'changes' && !!changes?.length && <i aria-hidden="true" />}
+            {key === 'changes' && !!view.review && <i aria-hidden="true" />}
           </button>
         ))}
       </div>
@@ -205,7 +264,7 @@ function MapDock({ data, mode, select, report, children }) {
         ) : active === 'links' ? (
           <Connections data={data} />
         ) : active === 'changes' ? (
-          <Changes data={data} pinned={pinned} pin={pin} />
+          <Changes data={data} pinned={pinned} pin={pin} leave={() => select('build')} />
         ) : (
           children
         )}
@@ -244,6 +303,7 @@ function MovableGraph({ plan, position, choose, active, selection, storageKey, e
     <>
       <Canvas
         m={frame}
+        cameraKey={storageKey + '.camera'}
         layout={layout}
         plainLinks
         edit={save}
@@ -274,18 +334,97 @@ function MovableGraph({ plan, position, choose, active, selection, storageKey, e
   )
 }
 
+function FileContents({ data }) {
+  const { view, state, inspect } = data
+  const text = useSourceFile(view.file, view.liveVersion)
+  const box = React.useRef()
+  const changed = !view.preview && view.review?.files.some((f) => f.file === view.file)
+  const line =
+    changed || view.outdated
+      ? undefined
+      : view.nodes.find((n) => n.id === state.selection && n.delta !== 'removed')?.source?.line
+  const lines = useMemo(() => text.split('\n'), [text])
+  const size = 600
+  const [page, turn] = useState(() => Math.floor(((line || 1) - 1) / size))
+  const offset = Math.min(page, Math.floor((lines.length - 1) / size)) * size
+  const loading = text === 'Читаю файл…'
+  React.useLayoutEffect(() => {
+    if (loading || !box.current) return
+    const hit = box.current.querySelector('[data-current]')
+    box.current.scrollTop = hit
+      ? hit.offsetTop - box.current.offsetTop - box.current.clientHeight / 4
+      : 0
+  }, [loading, offset])
+  function explain(line) {
+    inspect('code', {
+      file: view.file,
+      line,
+      snapshot: 'preview',
+      signature: view.workingSignature,
+      version: view.liveVersion,
+    })
+  }
+  return (
+    <section className="projectPane mapSource">
+      <div>
+        <span>{view.file} · Текущий код</span>
+        {lines.length > size && (
+          <>
+            <Tool
+              disabled={!offset}
+              label="Предыдущие строки"
+              icon={ArrowLeft}
+              onClick={() => turn(offset / size - 1)}
+            />
+            <small>
+              {offset + 1}–{Math.min(offset + size, lines.length)}
+            </small>
+            <Tool
+              disabled={offset + size >= lines.length}
+              label="Следующие строки"
+              icon={ArrowRight}
+              onClick={() => turn(offset / size + 1)}
+            />
+          </>
+        )}
+      </div>
+      <pre ref={box} tabIndex={0}>
+        {loading ? (
+          text
+        ) : (
+          <CodePreview
+            text={lines.slice(offset, offset + size).join('\n')}
+            offset={offset}
+            lineNumber={line}
+            explain={explain}
+          />
+        )}
+      </pre>
+    </section>
+  )
+}
+
 export function MapLevel({ data, edit, report }) {
   const { view, state, change, inspect, busy, visit, dialog } = data
   const { selection, all, playing } = state
   const [mode, setMode] = useState('build')
+  const [preferCode, code] = useState(
+    () => localStorage.getItem('kontur.files.' + projectId) === 'code',
+  )
+  function fileMode(source) {
+    code(source)
+    localStorage.setItem('kontur.files.' + projectId, source ? 'code' : 'map')
+  }
+  const showCode =
+    !!view.file && !view.design && !view.className && (preferCode || !view.nodes.length)
   const [open, toggle] = useState(() => innerWidth > 760 || !!view.design)
   const [wide, resize] = useState(false)
   const plan = useMemo(() => buildSequence(view, selection, all), [view, selection, all])
   const last = plan.steps.length - 1
-  const position = Math.min(last, state.position)
+  const position = showCode ? last : Math.min(last, state.position)
   const frame = useMemo(() => frameAt(plan, position), [plan, position])
   const { graph, focused } = plan
-  const running = playing && position < last && !dialog && !busy && mode === 'build'
+  const running = playing && !showCode && position < last && !dialog && !busy && mode === 'build'
   useEffect(() => {
     if (!running) return
     const timer = setTimeout(() => {
@@ -298,8 +437,8 @@ export function MapLevel({ data, edit, report }) {
     if (dialog && !['refresh', 'index'].includes(dialog.action)) toggle(true)
   }, [dialog])
   useEffect(() => {
-    if (mode !== 'build') change({ playing: false, position: Infinity })
-  }, [mode, view.scope])
+    if (mode !== 'build' || showCode) change({ playing: false, position: Infinity })
+  }, [mode, view.scope, showCode])
   useEffect(() => {
     if (busy === 'refresh') setMode('build')
   }, [busy])
@@ -314,7 +453,8 @@ export function MapLevel({ data, edit, report }) {
     }
     const node = frame.nodes.find((n) => n.id === id)
     if (!node) return
-    if (node.outside && node.source) return inspect('code', node.source)
+    if (node.delta === 'removed') return select('changes')
+    if (node.outside) return node.source ? inspect('code', node.source) : select('changes')
     if (node.expandable) return visit(node.id)
     if (node.source && ['method', 'file', 'class'].includes(node.kind))
       return inspect('code', node.source)
@@ -326,7 +466,7 @@ export function MapLevel({ data, edit, report }) {
       : { ids: data.fresh || [] }
   function exportMap() {
     if (data.exportMap) return data.exportMap()
-    request('/hierarchy', { action: 'export', signature: view.signature })
+    request('/hierarchy', { action: 'export', signature: view.signature, snapshot: data.snapshot })
       .then((map) => download('architecture-index.json', JSON.stringify(map)))
       .catch((err) => report(err.message))
   }
@@ -385,19 +525,52 @@ export function MapLevel({ data, edit, report }) {
             </React.Fragment>
           ))}
         </div>
+        {view.file && !view.design && !view.className && !!view.nodes.length && (
+          <div className="fileModes" role="group" aria-label="Вид файла">
+            {['Схема', 'Код'].map((label, i) => (
+              <button key={label} aria-pressed={!!i === showCode} onClick={() => fileMode(!!i)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         {!view.design && (
           <Tool icon={Search} label="Поиск по всему проекту" onClick={() => inspect('find')} />
         )}
         <Tool icon={Download} label="Скачать схему и связи в JSON" onClick={exportMap} />
         {edit && <Tool icon={Pencil} label="Редактировать схему" onClick={edit} />}
-        {!view.design && (
+        {view.review && (
           <button
-            aria-label="Обновить схему"
-            title="Обновить схему"
+            className={'openReview' + (data.deferred && !view.preview ? ' deferred' : '')}
+            onClick={() => {
+              toggle(true)
+              select('changes')
+              if (!view.preview || view.outdated) data.review()
+            }}
+            title="Посмотреть изменения"
+            aria-label="Посмотреть изменения"
+          >
+            <GitCompareArrows />
+            <span>
+              {view.outdated
+                ? 'Новые изменения'
+                : view.preview
+                  ? 'Предпросмотр'
+                  : data.deferred
+                    ? 'Отложено'
+                    : 'Изменения'}
+            </span>
+            {!!view.review.files.length && <b>{view.review.files.length}</b>}
+          </button>
+        )}
+        {!view.design && !view.preview && (
+          <button
+            aria-label="Проверить проект"
+            title="Проверить проект"
             onClick={() => inspect('refresh')}
           >
             <RefreshCw />
-            <span>Обновить схему</span>
+            {!view.review && <span>Проверить проект</span>}
           </button>
         )}
         {open && (
@@ -420,7 +593,9 @@ export function MapLevel({ data, edit, report }) {
       <div className="mapStage">
         <ContextBar data={data} />
         <div className="levelGraph">
-          {!!view.nodes.length ? (
+          {showCode ? (
+            <FileContents key={JSON.stringify([view.file, selection])} data={data} />
+          ) : !!view.nodes.length ? (
             <MovableGraph
               key={storageKey}
               storageKey={storageKey}
@@ -453,7 +628,7 @@ export function MapLevel({ data, edit, report }) {
               )}
             </div>
           )}
-          {!!selected && view.nodes.length > 1 && (focused || all) && (
+          {!showCode && !!selected && view.nodes.length > 1 && (focused || all) && (
             <div className="mapScope tools">
               <button
                 onClick={() => {
@@ -471,8 +646,9 @@ export function MapLevel({ data, edit, report }) {
         </div>
       </div>
       {open && (
-        <MapDock data={data} mode={mode} select={select} report={report}>
+        <MapDock data={{ ...data, fileMode }} mode={mode} select={select} report={report}>
           <BuildPanel
+            showCode={showCode}
             data={data}
             plan={plan}
             frame={frame}
@@ -505,14 +681,14 @@ export function MapCanvas({ data, edit, report }) {
   return (
     <>
       {view && <MapLevel data={data} report={report} edit={edit} />}
-      {(!view || busy) && (
-        <div className={'mapLoading' + (view && busy === 'view' ? ' mapWaiting' : '')}>
+      {(!view || busy === 'analyze' || busy === 'refresh') && (
+        <div className="mapLoading">
           <div>
             <ScanProgress
               job={
                 busy === 'analyze' || busy === 'refresh'
                   ? progress
-                  : { title: 'Собираю схему по коду', detail: 'Проверяю связи текущего уровня' }
+                  : { title: 'Открываю схему', detail: 'Восстанавливаю рабочее место' }
               }
             />
             {busy === 'analyze' ? (

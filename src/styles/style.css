@@ -531,12 +531,15 @@ aside .line + .section {
   color: color-mix(in srgb, var(--tone, var(--accent)) 47%, white);
 }
 .react-flow__attribution {
-  font-size: 10px !important;
+  font-size: 13px !important;
   background: var(--paper) !important;
   margin: 0 14px 4px !important;
 }
 .react-flow__attribution a {
   color: var(--muted) !important;
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
 }
 .requestSlot {
   position: absolute;

@@ -74,7 +74,8 @@ export function Designs() {
 
 export function ProjectPicker({ start, close, report }) {
   const [creating, create] = useState(false)
-  const [explain, setExplain] = useState(true)
+  const [explain, setExplain] = useState(false)
+  const [depth, setDepth] = useState(2)
   const [path, setPath] = useState('')
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
@@ -91,7 +92,7 @@ export function ProjectPicker({ start, close, report }) {
         setPath(folder)
       }
       close()
-      scan = beginScan(start)
+      scan = beginScan(start, 350)
       const { controller, progress } = scan
       const project = await request(
         '/projects',
@@ -104,7 +105,8 @@ export function ProjectPicker({ start, close, report }) {
       localStorage.setItem(recentKey, JSON.stringify([project, ...others.slice(0, 5)]))
       const key = 'kontur.analyze.' + project.id
       // Одноразовый выбор для этой загрузки. Исходники и список файлов остаются на сервере.
-      sessionStorage.setItem(key, explain ? 'explain' : 'local')
+      if (!project.restored) localStorage.setItem('kontur.depth.' + project.id, String(depth))
+      sessionStorage.setItem(key, explain && !project.restored ? 'explain' : 'local')
       if (project.id === projectId) location.reload()
       else location.hash = 'project=' + project.id
     } catch (reason) {
@@ -114,6 +116,7 @@ export function ProjectPicker({ start, close, report }) {
         report(reason.message)
       } else setError(reason.message)
     } finally {
+      scan?.finish()
       setProgress('')
     }
   }
@@ -122,7 +125,7 @@ export function ProjectPicker({ start, close, report }) {
     <fieldset className="projectPicker" disabled={!!progress}>
       <NewProject open={creating} close={() => create(true)} />
       <Designs />
-      <AnalysisOption value={explain} change={setExplain} />
+      <AnalysisOption value={explain} change={setExplain} depth={depth} choose={setDepth} />
       <button className="primary" onClick={() => openFolder()}>
         <FolderOpen /> Выбрать папку в Finder
       </button>
@@ -173,17 +176,31 @@ export function ProjectPicker({ start, close, report }) {
   )
 }
 
-export function AnalysisOption({ value, change }) {
+export function AnalysisOption({ value, change, depth, choose }) {
   return (
-    <label className="analysisOption">
-      <input type="checkbox" checked={value} onChange={(e) => change(e.target.checked)} />
-      <span>
-        Объяснять связи с помощью ИИ
-        <small>
-          При запуске и раскрытии блоков Codex получит связи и фрагменты кода текущего уровня. Без
-          этой опции анализ останется локальным.
-        </small>
-      </span>
-    </label>
+    <>
+      <label className="analysisOption">
+        <input type="checkbox" checked={value} onChange={(e) => change(e.target.checked)} />
+        <span>
+          Объяснять связи с помощью ИИ
+          <small>
+            Локально индексируются все уровни до методов. С этой опцией Codex получит связи и
+            фрагменты кода при первом анализе и раскрытии блоков.
+          </small>
+        </span>
+      </label>
+      {choose && (
+        <label className="depthChoice">
+          Глубина пошагового разбора
+          <select value={depth} onChange={(e) => choose(Number(e.target.value))}>
+            <option value="1">C1 · Только общая картина</option>
+            <option value="2">C2 · До приложений и сервисов</option>
+            <option value="3">C3 · До компонентов</option>
+            <option value="4">C4 · До классов и методов</option>
+          </select>
+          <small>При первом открытии блока. Дальше можно погружаться вручную.</small>
+        </label>
+      )}
+    </>
   )
 }

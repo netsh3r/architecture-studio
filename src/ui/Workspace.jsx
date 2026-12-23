@@ -107,7 +107,9 @@ export function useSourceFile(file, version) {
     if (!file) return
     const controller = new AbortController()
     request('/source', { file }, controller.signal)
-      .then(({ text }) => setResult({ file, text }))
+      .then(({ text }) => {
+        if (!controller.signal.aborted) setResult({ file, text })
+      })
       .catch((error) => {
         if (!controller.signal.aborted) setResult({ file, text: error.message })
       })
@@ -130,11 +132,24 @@ export function useMethodSource(fn, version) {
 const syntax =
   /("[^"\n]*"|'[^'\n]*'|\b(?:import|from|export|const|let|var|def|func|fn|async|await|function|return|class|static|public|private|readonly|case|if|else|for|new|in|type|val|fun|pub|struct|void|using)\b)/g
 
-function CodePreview({ text }) {
-  if (text.length > 100000) return text
+export function CodePreview({ text, lineNumber, explain, offset = 0 }) {
+  if (!explain && text.length > 100000) return text
   return text.split('\n').map((line, index) => (
-    <div key={index}>
-      <b aria-hidden>{index + 1}</b>
+    <div
+      key={index}
+      data-line={offset + index + 1}
+      data-current={offset + index + 1 === lineNumber || undefined}
+    >
+      {explain ? (
+        <button
+          aria-label={'Разобрать строку ' + (offset + index + 1)}
+          onClick={() => explain(offset + index + 1)}
+        >
+          {offset + index + 1}
+        </button>
+      ) : (
+        <b aria-hidden>{index + 1}</b>
+      )}
       <span>
         {line.split(syntax).map((part, position) => {
           if (position % 2 === 0) return part

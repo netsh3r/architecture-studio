@@ -1,14 +1,15 @@
 import { mkdir, readFile, writeFile, stat, realpath } from 'node:fs/promises'
 import { readFileSync, renameSync, watch, writeFileSync } from 'node:fs'
-import { recordChanges, changeNote, explainChange } from './changes.mjs'
+import { recordChanges, changeNote, explainChange, reviewedLines } from './changes.mjs'
 import { join, isAbsolute, basename, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { studioPath } from './paths.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { scan, digest } from './repository.mjs'
+import { compareArchitecture, fingerprints, reviewedView } from './review.mjs'
 import { legacyKeys, manualPlan, plannedClass } from './plan-layer.mjs'
-import { buildHierarchy, hierarchyView, resetViews, searchHierarchy } from './hierarchy.mjs'
+import { buildHierarchy, hierarchyView, searchHierarchy } from './hierarchy.mjs'
 import { evidencePacket, interpret } from './architecture-ai.mjs'
 import { simulate } from './trial.mjs'
 import { withObservations } from './facts.mjs'
@@ -70,7 +71,7 @@ export async function refresh(p, force = false, progress) {
       if (p.index !== index) {
         p.hierarchy = null
         recordChanges(p, index)
-        prepareModel(p.file, index)
+        prepareModel(p.file, index, !!readAccepted(p))
         if (p.watch && sourceChanged(p.index, index)) schedule(p)
         p.runs = []
         p.observed = new Map()
@@ -110,7 +111,7 @@ function cachedText(path) {
   }
 }
 
-function prepareModel(file, index) {
+function prepareModel(file, index, frozen = false) {
   const next = pretty(index.model)
   const directory = dirname(file)
   const baseline = join(directory, 'last-analysis.json')
@@ -118,6 +119,11 @@ function prepareModel(file, index) {
   const saved = cachedText(file)
   const imported = !previous && index.previousImport && saved === pretty(index.previousImport)
   const manual = saved !== undefined && saved !== previous && saved !== next && !imported
+  if (frozen && saved && previous) {
+    index.baseline = validate(JSON.parse(previous))
+    index.manual = manual
+    return
+  }
 
   if (imported && saved !== next) {
     const backup = join(directory, 'before-profile.json')
@@ -194,12 +200,17 @@ async function loadProject(root, id, progress) {
   const dir = join(db, id)
   const p = projects.get(id) || { root, id, file: join(dir, 'architecture.json') }
   await mkdir(dir, { recursive: true, mode: 0o700 })
+  const accepted = readAccepted(p)
+  if (accepted && cachedText(p.file)) {
+    projects.set(id, p)
+    return { id, root, name: basename(root), count: accepted.files.length, restored: true }
+  }
   const index = await refresh(p, true, progress)
   await writeNew(join(dir, 'root.json'), JSON.stringify(root))
   projects.set(id, p)
   return { id, root, name: basename(root), count: index.files.length }
 }
-export async function byId(id) {
+export async function byId(id, lazy = false) {
   if (!/^[a-f0-9]{20}$/.test(id)) throw Error('Неизвестный проект')
   if (!projects.has(id)) {
     const folder = JSON.parse(
@@ -211,7 +222,9 @@ export async function byId(id) {
       throw Error('Папка перемещена. Выберите проект заново.')
     await openProject(folder)
   }
-  return projects.get(id)
+  const p = projects.get(id)
+  if (!lazy && !p.index) await refresh(p)
+  return p
 }
 export async function openEditor(p, { folder, file, id, line }) {
   const fn = id && p.index.functions.find((f) => f.id === id),
@@ -389,42 +402,114 @@ function hierarchyFile(p) {
   return join(dirname(p.file), 'architecture-index.json')
 }
 
-function loadHierarchy(p, index) {
-  const model = cachedText(p.file)
+function readAccepted(p) {
+  if (p.accepted !== undefined) return p.accepted
   const path = hierarchyFile(p)
-  const cached = p.hierarchy?.version === index.version
-  if (cached && p.architecture === model) return p.hierarchy
-  const map = cached ? p.hierarchy : buildHierarchy(index)
-  const manual = validate(JSON.parse(model))
-  const legacyPath = join(dirname(path), 'previous-model-keys.json')
-  const previousKeys = cachedText(legacyPath)
-  const legacy = previousKeys ? JSON.parse(previousKeys) : legacyKeys(manual)
-  if (!previousKeys) replaceSnapshot(legacyPath, JSON.stringify(legacy))
-  p.architecture = model
-  const plan = manualPlan(manual, index.baseline, legacy, map)
-  if (cached && JSON.stringify(plan) === JSON.stringify(map.plan)) return map
-  map.plan = plan
-  resetViews(map)
-  if (cached) {
-    replaceSnapshot(path, JSON.stringify(map))
-    return map
-  }
   const saved = cachedText(path)
+  p.accepted = null
   if (saved) {
-    let previous
     try {
-      previous = JSON.parse(saved)
+      const map = JSON.parse(saved)
+      if (
+        map.schemaVersion === 5 &&
+        Array.isArray(map.files) &&
+        map.context &&
+        map.overview &&
+        Array.isArray(map.analyses)
+      ) {
+        p.accepted = map
+      } else throw Error('Неизвестная версия индекса')
     } catch {
       replaceSnapshot(join(dirname(path), 'damaged-architecture-index.json'), saved)
     }
-    if (previous?.signature === map.signature && Array.isArray(previous.analyses))
-      map.analyses = previous.analyses
-    else if (previous?.analyses?.length)
-      replaceSnapshot(join(dirname(path), 'previous-architecture-index.json'), saved)
   }
-  replaceSnapshot(path, JSON.stringify(map))
+  return p.accepted
+}
+
+function saveAccepted(p, map) {
+  replaceSnapshot(hierarchyFile(p), JSON.stringify(map))
+  if (p.accepted?.signature !== map.signature) p.originals?.clear()
+  p.accepted = map
+  p.diff = null
+}
+
+function loadHierarchy(p, index) {
+  const model = cachedText(p.file)
+  const cached = !!p.hierarchy && p.hierarchyIndex === index.version
+  const accepted = readAccepted(p)
+  if (cached && p.architecture === model) return p.hierarchy
+  let map = cached ? p.hierarchy : buildHierarchy(index)
+  const manual = validate(JSON.parse(model))
+  const legacyPath = join(dirname(p.file), 'previous-model-keys.json')
+  const previousKeys = cachedText(legacyPath)
+  const legacy = previousKeys ? JSON.parse(previousKeys) : legacyKeys(manual)
+  if (!previousKeys) replaceSnapshot(legacyPath, JSON.stringify(legacy))
+  function withPlan(target) {
+    const plan = manualPlan(manual, index.baseline, legacy, target)
+    if (JSON.stringify(plan) === JSON.stringify(target.plan)) return target
+    return { ...target, plan }
+  }
+  map = withPlan(map)
+  if (!cached) fingerprints(map, index)
+  // Миграция прежнего индекса допустима только для той же ревизии исходников.
+  if (!accepted || (!accepted.checks && accepted.version === index.version)) {
+    if (accepted?.signature === map.signature) map.analyses = accepted.analyses
+    saveAccepted(p, map)
+  } else {
+    const previous = withPlan(accepted)
+    const diff = compareArchitecture(previous, map, model)
+    if (previous !== accepted) saveAccepted(p, previous)
+    p.diff = diff
+    if (!diff) map = previous
+  }
+  p.architecture = model
+  p.hierarchyIndex = index.version
   p.hierarchy = map
   return map
+}
+
+function snapshotView(p, body, scope, working) {
+  const base = p.accepted
+  const before = syncView(base, scope, body.trail)
+  const preview = body.snapshot === 'preview' && !!p.diff
+  const after = preview ? syncView(working, scope, body.trail) : before
+  // При удалении открытой области остаёмся в ней до явного подтверждения.
+  const empty = (view) => ({ ...view, nodes: [], links: [], analysis: undefined })
+  const removed = preview && before.scope === scope && after.scope !== scope
+  const left = preview && before.scope !== after.scope && !removed ? empty(after) : before
+  const right = removed
+    ? { ...empty(before), signature: working.signature, version: working.version }
+    : after
+  return {
+    ...reviewedView(left, right, p.diff, preview),
+    path: hierarchyFile(p),
+    liveVersion: p.index?.version,
+    acceptedVersion: base.signature,
+    workingSignature: working?.signature,
+  }
+}
+
+async function acceptChanges(p, body, index, signal) {
+  const stale = 'Код или схема изменились. Посмотрите свежие изменения перед подтверждением.'
+  if (!p.diff || p.diff.review.token !== body.token) throw Error(stale)
+  if (index.errors.length)
+    throw Error('Не все файлы доступны для разбора. Проверьте ошибки индекса и повторите проверку.')
+  const candidate = p.hierarchy
+  const base = p.accepted
+  const revision = p.revision
+  const current = await refresh(p, true)
+  signal?.throwIfAborted()
+  if (
+    index !== current ||
+    p.revision !== revision ||
+    p.hierarchy !== candidate ||
+    p.accepted !== base ||
+    cachedText(p.file) !== p.architecture ||
+    p.diff?.review.token !== body.token
+  )
+    throw Error(stale)
+  saveAccepted(p, candidate)
+  if (!index.manual) prepareModel(p.file, index)
 }
 
 function syncView(map, scope, trail = []) {
@@ -447,16 +532,75 @@ function syncView(map, scope, trail = []) {
   return hierarchyView(map, target)
 }
 
+function inventory(map) {
+  return map.files.map((f) => ({
+    file: f.file,
+    id: f.id,
+    expandable: !!(f.methods.length || f.types.length),
+  }))
+}
+
+function destinations(map, level) {
+  const units = new Map(map.units.filter((n) => !n.support).map((n) => [n.id, n.name]))
+  const components = map.components.filter((n) => n.source && units.has(n.unit))
+  if (level === 'C3') {
+    const counts = Map.groupBy(components, (n) => n.unit)
+    return Array.from(counts, ([id, parts]) => ({ id, name: units.get(id), count: parts.length }))
+  }
+  return components.map((n) => ({
+    id: n.id,
+    name: n.name,
+    parent: units.get(n.unit),
+    count: n.files.length,
+  }))
+}
+
 export async function hierarchyRequest(p, body, signal, run, progress) {
+  const { action, signature } = body
+  const scope = body.scope === '@system' ? '' : (body.scope ?? '')
+  if (
+    (action === 'restore' || (action === 'view' && body.snapshot === 'accepted' && !p.index)) &&
+    readAccepted(p)
+  ) {
+    const result = snapshotView(p, body, scope, p.hierarchy)
+    if (!p.hierarchy) result.liveVersion = undefined
+    return { ...result, restored: true }
+  }
+  if (
+    (action === 'inventory' || action === 'destinations') &&
+    body.snapshot === 'accepted' &&
+    readAccepted(p) &&
+    p.accepted.signature === signature
+  )
+    return action === 'inventory' ? inventory(p.accepted) : destinations(p.accepted, body.level)
   const index = await refresh(
     p,
-    ['refresh', 'packet', 'analyze', 'export'].includes(body.action),
+    ['refresh', 'packet', 'analyze', 'export', 'accept'].includes(action),
     progress,
   )
   signal?.throwIfAborted()
-  const map = loadHierarchy(p, index)
-  const { action, signature } = body
-  const scope = body.scope === '@system' ? '' : (body.scope ?? '')
+  if (action === 'changes') return { version: index.version, changes: p.changes || [] }
+  if (action === 'note') return changeNote(p, body.id)
+  if (action === 'file-notes') {
+    if (!index.entries.has(body.file)) throw Error('Файл недоступен')
+    const notes = await followNotes(p, body.file)
+    signal?.throwIfAborted()
+    if (index !== p.index) throw Error('Файл изменился. Откройте подсказки ещё раз.')
+    return Object.entries(notes).map(([line, note]) => ({ line: Number(line), ...note }))
+  }
+  const working = loadHierarchy(p, index)
+  if (action === 'review-file') return reviewedLines(p, body)
+  if (action === 'accept') await acceptChanges(p, body, index, signal)
+  if (
+    action === 'view' &&
+    body.snapshot === 'preview' &&
+    body.token &&
+    body.token !== p.diff?.review.token
+  )
+    throw Error('Код изменился. Обновите сравнение, чтобы перейти к блоку.')
+  if (body.snapshot && ['restore', 'view', 'sync', 'refresh', 'accept'].includes(action))
+    return snapshotView(p, body, scope, working)
+  const map = body.snapshot === 'accepted' ? p.accepted : working
   const path = hierarchyFile(p)
   const threadPath = join(dirname(path), 'architecture-thread.json')
   let thread
@@ -468,17 +612,20 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
   if (!['refresh', 'sync'].includes(action) && signature && signature !== map.signature)
     throw Error('Изменились исходники. Обновите обзор.')
   if (action === 'explain-change') return explainChange(p, body.id, signal, run)
-  if (action === 'note') return changeNote(p, body.id)
-  if (action === 'changes') return { version: index.version, changes: p.changes || [] }
   if (action === 'export') return map
-  if (action === 'inventory')
-    return map.files.map((f) => ({
-      file: f.file,
-      id: f.id,
-      expandable: !!(f.methods.length || f.types.length),
-    }))
+  if (action === 'inventory') return inventory(map)
+  if (action === 'destinations') return destinations(map, body.level)
   if (action === 'search') return searchHierarchy(map, body.query)
+  if (map !== working && (action === 'analyze' || action === 'packet'))
+    throw Error('Сначала откройте изменения кода.')
   if (action === 'code') {
+    if (body.version && index.version !== body.version)
+      throw Error('Файл изменился. Выберите строку ещё раз.')
+    if (
+      map !== working &&
+      (p.diff.review.legacy || p.diff.review.files.some((f) => f.file === body.file))
+    )
+      throw Error('Этот файл изменился. Откройте изменения, чтобы увидеть актуальные строки.')
     const entry = index.entries.get(body.file)
     if (!entry || !Number.isSafeInteger(body.line) || body.line < 1)
       throw Error('Нет строки в индексе')
@@ -488,6 +635,7 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     return {
       file: body.file,
       line: body.line,
+      language: entry.language,
       start,
       lines: lines.slice(start - 1, body.line + 12),
     }
@@ -542,7 +690,7 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     }
     const analyses = [...map.analyses.filter((item) => item.scope !== scope), analysis]
     if (session?.started) replaceSnapshot(threadPath, JSON.stringify({ id: session.started }))
-    replaceSnapshot(path, JSON.stringify({ ...map, analyses }))
+    if (map === p.accepted) replaceSnapshot(path, JSON.stringify({ ...map, analyses }))
     map.analyses = analyses
     return { ...result, analysis, thread: !!session || !!thread }
   } finally {
@@ -607,6 +755,7 @@ export async function projectApi(p, url, body, progress) {
   if (url.startsWith('/live?'))
     return {
       version: idx.version,
+      acceptedVersion: p.accepted?.signature,
       edit: idx.edit,
       errors: idx.errors,
       manual: idx.manual,

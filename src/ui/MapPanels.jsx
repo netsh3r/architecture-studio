@@ -17,9 +17,10 @@ import { SheetDialog } from './SheetDialog.jsx'
 import { Badge, Tool } from './Canvas.jsx'
 import { FileTree } from './Scan.jsx'
 import { AnalysisOption } from './ProjectPicker.jsx'
+import { explainLine } from './code/Replay.jsx'
 import { latestRequest, neighborhood, relationName as label } from './hierarchy.mjs'
 
-export const titles = { C1: 'Контекст', C2: 'Контейнеры', C3: 'Компоненты', C4: 'Файлы' }
+export const titles = { C1: 'Контекст', C2: 'Приложения и сервисы', C3: 'Компоненты', C4: 'Файлы' }
 const next = {
   C1: 'Открыть приложения',
   C2: 'Открыть компоненты',
@@ -29,7 +30,88 @@ const next = {
 const number = (n) => n.toLocaleString('ru-RU')
 const short = (name) => name.split('/').at(-1)
 
-export function MapSide({ data, close }) {
+const levels = [
+  ['C1', 'Контекст'],
+  ['C2', 'Приложения'],
+  ['C3', 'Компоненты'],
+  ['C4', 'Код'],
+]
+
+export function LevelNavigation({ data }) {
+  const { view, busy, visit, inspect } = data
+  function select(level) {
+    if (level === 'C1') return visit('@context')
+    if (level === 'C2') return visit('')
+    if (level === 'C3' && view.trail[2] && view.trail[2].id !== '@support')
+      return visit(view.trail[2].id)
+    if (level === 'C4' && view.level === 'C4' && view.trail[3] && view.trail[2].id !== '@support')
+      return visit(view.trail[3].id)
+    inspect('destinations', { level })
+  }
+  return (
+    <nav className="levelNavigation" aria-label="Уровни схемы">
+      {levels.map(([level, name]) => (
+        <button
+          key={level}
+          disabled={!view || !!busy}
+          aria-label={level + ' · ' + name}
+          title={level + ' · ' + name}
+          aria-current={view?.level === level ? 'step' : undefined}
+          onClick={() => select(level)}
+        >
+          {level}
+          <span>{name}</span>
+        </button>
+      ))}
+    </nav>
+  )
+}
+
+function Destinations({ data, rows }) {
+  const [query, search] = useState('')
+  const [limit, more] = useState(40)
+  const matches = rows.filter((r) =>
+    [r.parent, r.name].join(' ').toLowerCase().includes(query.trim().toLowerCase()),
+  )
+  return (
+    <>
+      {rows.length > 8 && (
+        <input
+          type="search"
+          autoFocus
+          aria-label="Найти блок"
+          placeholder="Найти блок"
+          value={query}
+          onChange={(e) => {
+            search(e.target.value)
+            more(40)
+          }}
+        />
+      )}
+      {!matches.length && (
+        <small>
+          {query
+            ? 'Совпадений нет'
+            : 'Для этого уровня пока нет блоков. Можно открыть файл в дереве слева.'}
+        </small>
+      )}
+      {matches.slice(0, limit).map((r) => (
+        <button key={r.id} className="archResult" onClick={() => data.visit(r.id)}>
+          <span>
+            {r.name}
+            <small>
+              {r.parent ? r.parent + ' · файлов ' + r.count : 'Компонентов · ' + r.count}
+            </small>
+          </span>
+          <ChevronRight />
+        </button>
+      ))}
+      {matches.length > limit && <button onClick={() => more(limit + 40)}>Показать ещё</button>}
+    </>
+  )
+}
+
+export function MapSide({ data, close, children }) {
   const { view, busy, inspect, visit } = data
   const [records, set] = useState([])
   const [error, fail] = useState('')
@@ -37,7 +119,12 @@ export function MapSide({ data, close }) {
     if (!view) return
     const channel = latestRequest()
     channel.start(
-      (signal) => request('/hierarchy', { action: 'inventory', signature: view.signature }, signal),
+      (signal) =>
+        request(
+          '/hierarchy',
+          { action: 'inventory', signature: view.signature, snapshot: data.snapshot },
+          signal,
+        ),
       (result) => {
         fail('')
         set(result)
@@ -51,8 +138,7 @@ export function MapSide({ data, close }) {
   function open(file) {
     if (busy) return
     const record = records.find((n) => n.file === file)
-    if (record?.expandable) visit(record.id)
-    else inspect('code', { file, line: 1 })
+    if (record) visit(record.id)
     close()
   }
   return (
@@ -105,6 +191,7 @@ export function MapSide({ data, close }) {
           <FolderTree />
           Тесты и материалы
         </button>
+        {children}
       </details>
     </section>
   )
@@ -151,7 +238,9 @@ export function Outline({ data }) {
               {view.analysis?.blocks.find((b) => b.id === n.id && n.kind === 'component')?.name ||
                 n.name}
             </span>
-            {data.fresh?.includes(n.id) && <small>Новый</small>}
+            {n.delta && (
+              <small>{{ added: 'Новый', removed: 'Удалён', changed: 'Изменён' }[n.delta]}</small>
+            )}
           </button>
           {n.expandable && (
             <Tool
@@ -239,23 +328,36 @@ function Links({ data, expanded = false }) {
                 <strong>ИИ</strong> · {relations.get(l.id)}
               </p>
             )}
-            {l.refs.map((ref, i) => (
-              <div className="archExamples" key={i}>
-                {ref.route && <strong>{ref.route.endpoint}</strong>}
-                <Line source={ref.source} data={data} />
-                {ref.route &&
-                  (ref.route.line !== ref.target?.line || ref.route.file !== ref.target?.file) && (
-                    <Line source={ref.route} data={data} />
+            {l.delta && (
+              <small>
+                {
+                  {
+                    added: 'Новая связь',
+                    changed: 'Изменилось число обращений',
+                    removed: 'Связь удалена. Номера строк относятся к прежней версии.',
+                  }[l.delta]
+                }
+              </small>
+            )}
+            {l.delta !== 'removed' &&
+              l.refs.map((ref, i) => (
+                <div className="archExamples" key={i}>
+                  {ref.route && <strong>{ref.route.endpoint}</strong>}
+                  <Line source={ref.source} data={data} />
+                  {ref.route &&
+                    (ref.route.line !== ref.target?.line ||
+                      ref.route.file !== ref.target?.file) && (
+                      <Line source={ref.route} data={data} />
+                    )}
+                  <Line source={ref.target} data={data} />
+                  {ref.via && (
+                    <Line source={ref.via} data={data}>
+                      Через {ref.via.file}:{ref.via.line}
+                    </Line>
                   )}
-                <Line source={ref.target} data={data} />
-                {ref.via && (
-                  <Line source={ref.via} data={data}>
-                    Через {ref.via.file}:{ref.via.line}
-                  </Line>
-                )}
-              </div>
-            ))}
-            {!l.planned && l.count > l.refs.length && (
+                </div>
+              ))}
+            {l.delta !== 'removed' && !l.planned && l.count > l.refs.length && (
               <small>
                 Здесь {l.refs.length} примеров из {number(l.count)}. Все строки есть в JSON.
               </small>
@@ -335,7 +437,7 @@ function Find({ data }) {
           (signal) =>
             request(
               '/hierarchy',
-              { signature: data.view.signature, action: 'search', query },
+              { signature: data.view.signature, snapshot: data.snapshot, action: 'search', query },
               signal,
             ),
           show,
@@ -410,6 +512,8 @@ export function Inspect({ data, report }) {
         <p className="danger">{message}</p>
       ) : !content ? (
         <p role="status">Загружаю…</p>
+      ) : action === 'destinations' ? (
+        <Destinations data={data} rows={content} />
       ) : action === 'packet' ? (
         <>
           <p>
@@ -427,6 +531,13 @@ export function Inspect({ data, report }) {
           <strong>
             {content.file}:{content.line}
           </strong>
+          <p>
+            {explainLine(content.lines[content.line - content.start], {
+              name: content.file,
+              module: true,
+              language: content.language,
+            })}
+          </p>
           <pre ref={snippet} className="mapCode">
             {content.lines.map((line, i) => (
               <span key={i} data-hit={i + content.start === content.line}>
@@ -436,7 +547,12 @@ export function Inspect({ data, report }) {
             ))}
           </pre>
           <div className="archLine">
-            <button onClick={() => data.visit('file:' + content.file)}>
+            <button
+              onClick={() => {
+                data.fileMode(false)
+                data.visit('file:' + content.file)
+              }}
+            >
               Открыть файл на схеме
             </button>
             <button
@@ -459,16 +575,18 @@ export function Inspect({ data, report }) {
 
 export function MapDialog({ data }) {
   const { dialog, view, close, inspect, reload } = data
-  const [ai, enable] = useState(true)
+  const [ai, enable] = useState(data.explain)
+  const [depth, setDepth] = useState(data.depth)
   if (dialog.action === 'refresh')
     return (
-      <SheetDialog title="Обновить схему" className="archDialog scanProgressDialog" close={close}>
+      <SheetDialog title="Проверить проект" className="archDialog scanProgressDialog" close={close}>
         <p>
-          Контур перечитает проект и начнёт построение с C1. Ручные изменения и сценарии сохранятся.
+          Контур сверит файлы с принятой схемой. Вы останетесь в текущем блоке. Изменения можно
+          будет посмотреть до применения.
         </p>
-        <AnalysisOption value={ai} change={enable} />
-        <button className="primary" onClick={() => reload(ai)}>
-          Начать анализ
+        <AnalysisOption value={ai} change={enable} depth={depth} choose={setDepth} />
+        <button className="primary" onClick={() => reload(ai, depth)}>
+          {ai ? 'Проверить и объяснить уровень' : 'Проверить файлы'}
         </button>
       </SheetDialog>
     )

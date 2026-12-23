@@ -132,7 +132,9 @@ createServer(async (req, res) => {
     }
     if (req.method === 'GET' && req.url === '/models') return send(await modelOptions())
     const projectKey = req.headers['x-kontur-project']
-    const project = projectKey ? await byId(projectKey) : null
+    const project = projectKey
+      ? await byId(projectKey, req.url === '/model' || req.url === '/hierarchy')
+      : null
     if (req.method === 'GET' && req.url === '/model')
       return send({
         ...current(project?.file),

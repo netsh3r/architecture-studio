@@ -3,16 +3,22 @@ import { Check, CircleAlert, FileCode, Folder, FolderOpen, ScanSearch, X } from 
 import { Tool } from './Canvas.jsx'
 import '../styles/scan.css'
 
-export function beginScan(start) {
+export function beginScan(start, delay = 0) {
   const controller = new AbortController()
   let state = { controller, stage: 'folders' }
+  let pending = delay
+    ? setTimeout(() => {
+        pending = null
+        start(state)
+      }, delay)
+    : null
   function progress(event) {
     if (controller.signal.aborted) return
     state = { ...state, ...event }
-    start(state)
+    if (!pending) start(state)
   }
-  start(state)
-  return { controller, progress }
+  if (!pending) start(state)
+  return { controller, progress, finish: () => clearTimeout(pending) }
 }
 
 export function ScanProgress({ job }) {

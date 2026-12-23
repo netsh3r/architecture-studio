@@ -4,6 +4,8 @@ import { diffArrays } from 'diff'
 import { methodAt } from '../shared/writing.mjs'
 import { protectedLine } from './architecture-ai.mjs'
 import { followNotes } from './follow.mjs'
+import { logicHints } from './review.mjs'
+import { digest } from './repository.mjs'
 
 const limit = 60
 const preview = (lines) =>
@@ -115,6 +117,7 @@ export function codeChanges(previous, index) {
         file,
         kind,
         ...position,
+        hints: kind === 'changed' && !range ? logicHints(removed, added, position.language) : [],
         oldLine,
         line: start,
         focusLine,
@@ -131,10 +134,43 @@ export function codeChanges(previous, index) {
   return result
 }
 export function recordChanges(project, index) {
+  if (project.index && project.accepted?.checks) {
+    project.originals ??= new Map()
+    project.accepted.files.forEach((f, i) => {
+      const old = project.index.entries.get(f.file),
+        next = index.entries.get(f.file)
+      if (old === next) return
+      const hash = project.accepted.checks[i].hash
+      if (next && digest(next.text) === hash) project.originals.delete(f.file)
+      else if (old && digest(old.text) === hash) project.originals.set(f.file, { text: old.text })
+    })
+  }
   const changes = codeChanges(project.index, index)
   if (!changes.length) return
   project.changes = [...changes, ...(project.changes || [])].slice(0, limit)
   index.edit = changes.find((c) => c.kind !== 'deleted' && c.unit)
+}
+
+export function reviewedLines(p, { file, token }) {
+  if (!p.diff || token !== p.diff.review.token) throw Error('Изменения уже обновились.')
+  const row = p.diff.review.files.find((f) => f.file === file)
+  if (!row) throw Error('Файл не входит в сравнение.')
+  const old = p.originals?.get(file),
+    next = p.index.entries.get(file)
+  if (!old && row.kind !== 'added') return { file }
+  const rows = []
+  for (const h of hunks(old, next)) {
+    if (rows.length === 10) return { file, rows, more: true }
+    rows.push({
+      line: h.line,
+      oldLine: h.oldLine,
+      before: preview(h.removed),
+      after: preview(h.added),
+      removed: h.removed.length,
+      added: h.added.length,
+    })
+  }
+  return { file, rows }
 }
 
 export async function changeNote(project, id) {

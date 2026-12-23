@@ -55,10 +55,11 @@ import { arrange, edgeKey, makeNode, callEdges, operationEvidence } from '../sha
 import { pretty } from '../shared/scaffold.mjs'
 import { ProjectFiles, ProjectPane, useWorkspace } from './Workspace.jsx'
 import { ProjectDebug } from './flow/ProjectDebug.jsx'
+import { SheetDialog } from './SheetDialog.jsx'
 import { designId } from './ProjectPicker.jsx'
 import { Design } from './Design.jsx'
 import { MapCanvas } from './MapCanvas.jsx'
-import { MapSide } from './MapPanels.jsx'
+import { MapSide, LevelNavigation } from './MapPanels.jsx'
 import { useHierarchy } from './useHierarchy.jsx'
 import { Rail, useLive } from './code/Live.jsx'
 import { Explorer, useC4, C4Side } from './C4.jsx'
@@ -75,8 +76,12 @@ import '../styles/details.css'
 import '../styles/replay.css'
 const tabs = [
   ['map', 'Схема', Workflow],
-  ['flow', 'Поток', Waypoints],
-  ...(!projectId ? [['c4', 'C4', Unplug]] : []),
+  ...(!projectId
+    ? [
+        ['flow', 'Поток', Waypoints],
+        ['c4', 'C4', Unplug],
+      ]
+    : []),
   ['json', 'Модель', Braces],
   ['code', 'Проект', FolderCode],
 ]
@@ -93,6 +98,18 @@ function restorePreview() {
   } catch {
     return null
   }
+}
+
+function DebugSheet({ close, children }) {
+  const bus = useBusDock(() => {})
+  return (
+    <SheetDialog className="debugSheet" title="Записи и отладка" close={close}>
+      <BusDock.Provider value={bus}>
+        {children}
+        <div ref={bus.host} />
+      </BusDock.Provider>
+    </SheetDialog>
+  )
 }
 
 function WorkingSheet({ reader, bus, canLocate, locate, children }) {
@@ -132,6 +149,7 @@ function App() {
   const [calls, setCalls] = useState(false)
   const [proposal, propose] = useState(restorePreview)
   const [tab, setTab] = useState('map')
+  const [debug, debugging] = useState(false)
   const [editing, setEditing] = useState(false)
   const sourceMap = !!projectId && tab === 'map' && !editing && !proposal
   const [sel, select] = useState('')
@@ -141,11 +159,16 @@ function App() {
   const [side, drawer] = useState(false)
   const [from, start] = useState('')
 
-  const raw = useLive(s.model, sourceMap)
+  const raw = useLive(s.model, sourceMap && !debug)
   const audit = useAudit(raw, s, !sourceMap)
-  const hierarchy = useHierarchy(sourceMap && !!s.model, raw.version, s.version)
+  const hierarchy = useHierarchy(
+    sourceMap && !!s.model,
+    raw.version,
+    s.version,
+    raw.acceptedVersion,
+  )
   const live = { ...raw, functions: audit.functions }
-  const run = useRun(s.model, tab === 'flow', Boolean(projectId))
+  const run = useRun(s.model, debug || tab === 'flow', Boolean(projectId))
   const [proof, selectProof] = useState(null)
   const observed = useMemo(
     () => observedGraph(s.model, live.functions, live.editor?.observed),
@@ -374,7 +397,7 @@ function App() {
       return report('Эта запись вышла из истории. Запустите тест ещё раз в VS Code.')
     }
     selectProof({ ...location, latest: runs[0].id })
-    switchTo('flow')
+    debugging(true)
   }
   function change(next) {
     try {
@@ -456,6 +479,22 @@ function App() {
       part={details?.id}
     >
       {player.job && <Assembly player={player} />}
+      {debug && (
+        <DebugSheet
+          close={() => {
+            debugging(false)
+            selectProof(null)
+          }}
+        >
+          <ProjectDebug
+            model={view}
+            live={live}
+            run={run}
+            report={report}
+            proof={proof?.latest === live.editor?.runs?.[0]?.id ? proof : null}
+          />
+        </DebugSheet>
+      )}
       <header>
         <h1 className="srOnly">
           {m.title} · {tabs.find((t) => t[0] === page)[1]}
@@ -470,21 +509,25 @@ function App() {
             onClick={() => drawer(!side)}
           />
         </div>
-        <nav>
-          {tabs.map(([t, label, Icon]) => (
-            <button
-              key={t}
-              aria-label={label}
-              title={label}
-              aria-current={page === t ? 'page' : undefined}
-              disabled={!!proposal && t !== 'map'}
-              onClick={() => (t === 'map' && projectId ? returnToSource() : switchTo(t))}
-            >
-              <Icon />
-              {label}
-            </button>
-          ))}
-        </nav>
+        {sourceMap ? (
+          <LevelNavigation data={hierarchy} />
+        ) : (
+          <nav>
+            {tabs.map(([t, label, Icon]) => (
+              <button
+                key={t}
+                aria-label={label}
+                title={label}
+                aria-current={page === t ? 'page' : undefined}
+                disabled={!!proposal && t !== 'map'}
+                onClick={() => (t === 'map' && projectId ? returnToSource() : switchTo(t))}
+              >
+                <Icon />
+                {label}
+              </button>
+            ))}
+          </nav>
+        )}
         <i />
         {projectId && <Watch live={live} model={m} inspect={openProof} />}
         <small className="status" role="status">
@@ -539,7 +582,16 @@ function App() {
           </button>
         )}
         {sourceMap ? (
-          <MapSide data={hierarchy} close={() => drawer(false)} />
+          <MapSide data={hierarchy} close={() => drawer(false)}>
+            <button onClick={() => switchTo('json')}>
+              <Braces />
+              Модель JSON
+            </button>
+            <button onClick={() => switchTo('code')}>
+              <FolderCode />
+              Исходники и генерация
+            </button>
+          </MapSide>
         ) : tab === 'flow' && !projectId ? (
           lab.mode ? (
             <LabSide lab={lab} close={() => drawer(false)} />
@@ -650,20 +702,19 @@ function App() {
       >
         {sourceMap ? (
           <MapCanvas
-            data={hierarchy}
+            data={{
+              ...hierarchy,
+              tools: (
+                <button className="debugOpen" onClick={() => debugging(true)}>
+                  Записи и отладка
+                </button>
+              ),
+            }}
             edit={() => {
               backToMap()
               setEditing(true)
             }}
             report={report}
-          />
-        ) : tab === 'flow' && projectId ? (
-          <ProjectDebug
-            model={view}
-            live={live}
-            run={run}
-            report={report}
-            proof={proof?.latest === live.editor?.runs?.[0]?.id ? proof : null}
           />
         ) : tab === 'flow' ? (
           <Lab lab={lab} m={m} r={run} live={live} report={report} go={go} />

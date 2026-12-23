@@ -129,9 +129,15 @@ export function useLive(model, overview = false) {
         if (overview) {
           update((old) =>
             old.version === data.version &&
+            old.acceptedVersion === data.acceptedVersion &&
             JSON.stringify(old.editor) === JSON.stringify(data.editor)
               ? old
-              : { ...old, editor: data.editor, version: data.version },
+              : {
+                  ...old,
+                  editor: data.editor,
+                  version: data.version,
+                  acceptedVersion: data.acceptedVersion,
+                },
           )
           return
         }

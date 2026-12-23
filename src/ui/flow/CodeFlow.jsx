@@ -12,7 +12,8 @@ function CodeStep({ model, step, version, report }) {
   const name = (id) => model.nodes.find((node) => node.id === id)?.name ?? id
   const path = reverse ? [to, fn.unit] : [fn.unit, to]
   const location = to === fn.unit ? name(to) : path.map(name).join(' → ')
-  const open = () => request('/open', { file: fn.file, line }).catch((error) => report(error.message))
+  const open = () =>
+    request('/open', { file: fn.file, line }).catch((error) => report(error.message))
   return (
     <div className="deck liveDeck codeStep">
       <strong role="status">{location}</strong>
@@ -60,7 +61,9 @@ export function CodeFlow({ model, live, report }) {
   if (!step) {
     return (
       <p className="loading">
-        Нет распознанных операций. Для живой трассировки откройте отладку VS Code.
+        {!live.files
+          ? 'Загружаю маршруты из локального индекса…'
+          : 'Нет распознанных операций. Для живой трассировки откройте отладку VS Code.'}
       </p>
     )
   }
