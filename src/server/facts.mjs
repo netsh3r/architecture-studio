@@ -85,6 +85,7 @@ export function buildFacts(index) {
       const { line, entryLine, connectionFile, connectionLine } = op
       const edge = { type, source, target, file, line, entryLine, connectionFile, connectionLine }
       if (op.registrationSource) edge.registrationSource = op.registrationSource
+      if (op.route) edge.route = op.route
       if (op.inherited) edge.inherited = op.inherited
       if (type !== 'CALLS' && op.to !== unit) {
         const [from, to] = op.reverse ? [op.to, unit] : [unit, op.to]

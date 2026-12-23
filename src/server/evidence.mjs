@@ -1,7 +1,8 @@
 import { dirname, join } from 'node:path'
 import { connections } from './resources.mjs'
 import { workerTarget } from './discovery.mjs'
-import { socketRoutes } from './sockets.mjs'
+import { axumRoutes, routeIndex, prefixedRequest } from './routes.mjs'
+import { configuredClients } from './python.mjs'
 
 const endpoint =
   /(?:\b(?:app|router|server|api|http|mux|r)\.(get|put|post|patch|delete|route|HandleFunc|MapGet|MapPost)|@(Get|Post|Put|Delete|Patch)(?:Mapping)?|\[Http(Get|Post|Put|Delete))\s*\(\s*['"]([^'"]+)/i
@@ -113,10 +114,23 @@ function resourceFor(resources, digest, file, name, kind, identity, scope) {
 const httpAction =
   /\[Http(Get|Post|Put|Delete|Patch)(?:\("([^"]*)"(?:,\s*\w+\s*=[^\]]+)?\))?(?=\s*[,\]])/
 
-function indexRoutes(entries, files) {
+function indexRoutes(entries, files, tests, { mounts: mounted, local }) {
   const routes = new Map()
+  function add(fn, path, method, file, routeLine, port) {
+    const key = pathKey(path)
+    if (!routes.has(key)) routes.set(key, [])
+    const line = fn.module || port ? routeLine : fn.line
+    routes.get(key).push({ fn, method, file, line, routeLine, port })
+    if (!port) fn.endpoint = [method || 'HTTP', key].join(' ').slice(0, 160)
+    fn.endpointLine ??= line
+    if (fn.file === file) fn.routeLine ??= routeLine
+  }
+  for (const route of local) {
+    if (!tests.has(route.fn.unit))
+      add(route.fn, route.path, '', route.fn.file, route.line, route.port)
+  }
   for (const [file, members] of files) {
-    if (members[0].unit.endsWith('_tests')) continue
+    if (tests.has(members[0].unit)) continue
     const lines = entries.get(file).text.split('\n')
     let controller
     const dotnet = file.endsWith('.cs')
@@ -124,8 +138,14 @@ function indexRoutes(entries, files) {
       if (/^\s*(?:\/\/|#|\*)/.test(text)) continue
       if (dotnet) controller = text.match(/\bRoute\("([^"]+)"\)/)?.[1] ?? controller
       const action = dotnet && text.match(httpAction)
+      if (file.endsWith('.rs') && text.includes('.route(')) {
+        for (const route of axumRoutes(file, lines, index, files)) {
+          if (!tests.has(route.fn.unit)) add(route.fn, route.path, route.method, file, index + 1)
+        }
+        continue
+      }
       const match = text.match(endpoint)
-      let path = match?.[4] ?? text.match(rawRoute)?.[1]
+      let path = match?.[4] ?? (file.endsWith('.swift') ? undefined : text.match(rawRoute)?.[1])
       if (controller && action && !action[2]?.startsWith('/')) {
         path = '/' + controller.replace(/^\/|\/$/g, '') + '/' + (action[2] || '')
       }
@@ -134,12 +154,7 @@ function indexRoutes(entries, files) {
       if (!fn) continue
       const verb = (action?.[1] || match?.[1] || match?.[2] || match?.[3] || '').toUpperCase()
       const method = verb.replace(/^MAP/, '').replace(/^(ROUTE|HANDLEFUNC)$/, '')
-      const key = pathKey(path)
-      if (!routes.has(key)) routes.set(key, [])
-      routes.get(key).push({ fn, method, line: fn.module ? index + 1 : fn.line })
-      fn.endpoint ??= [method || 'HTTP', key].join(' ').slice(0, 90)
-      fn.endpointLine ??= fn.module ? index + 1 : fn.line
-      fn.routeLine ??= index + 1
+      for (const url of mounted(file, text, path)) add(fn, url, method, file, index + 1)
     }
   }
   return routes
@@ -149,14 +164,17 @@ function proxyRoutes(entries, files) {
   const rules = []
   for (const [file, members] of files) {
     if (!/nginx.*\.conf(?:\.template)?$/i.test(file)) continue
-    let prefix
+    const locations = []
     const lines = entries.get(file).text.split('\n')
     for (const [index, text] of lines.entries()) {
-      const location = text.match(/^\s*location\s+(\/[^\s]*)\s*\{/)
-      if (location || /^\s*}/.test(text)) prefix = location?.[1]
+      const location = text.match(/^\s*location\s+([^{]*)\{/)
+      if (location) locations.push(location[1].trim().match(/^(?:\^~\s+)?(\/\S*)$/)?.[1])
+      else if (/^\s*}/.test(text)) locations.pop()
+      const prefix = locations.at(-1)
       if (!prefix || !/^\s*proxy_pass\s+https?:\/\//.test(text)) continue
       rules.push({
         folder: dirname(file) === '.' ? '' : dirname(file) + '/',
+        upstream: text.match(/proxy_pass\s+(\S+);/)?.[1],
         prefix,
         fn: members[0],
         line: index + 1,
@@ -166,8 +184,9 @@ function proxyRoutes(entries, files) {
   return rules
 }
 
-function connectHttp(state, fn, line, address, method) {
+function connectHttp(state, fn, line, address, method, via) {
   const absolute = /^https?:\/\//.test(address)
+  let port
   if (absolute) {
     const url = URL.parse(address)
     if (!url) return
@@ -175,10 +194,14 @@ function connectHttp(state, fn, line, address, method) {
       const host = state.resource(fn.file, url.hostname, 'external')
       return record(fn, line, 'HTTP', host)
     }
+    port = url.port
     address = url.pathname
   }
   const routes = state.routes.get(pathKey(address)) ?? []
-  const candidates = routes.filter((route) => !method || !route.method || route.method === method)
+  const candidates = routes.filter(
+    (route) =>
+      (!route.port || route.port === port) && (!method || !route.method || route.method === method),
+  )
   if (candidates.length !== 1) {
     state.unresolved.push({
       type: 'HTTP_REQUEST',
@@ -189,21 +212,73 @@ function connectHttp(state, fn, line, address, method) {
     return
   }
   const target = candidates[0]
-  const proxies = state.proxies.filter((proxy) => {
+  let proxies = state.proxies.filter((proxy) => {
     return fn.file.startsWith(proxy.folder) && address.startsWith(proxy.prefix)
   })
   const useProxy = !absolute && state.web.has(fn.unit)
+  if (useProxy && !proxies.length) {
+    const configured = state.proxies.filter(
+      (p) => p.folder.startsWith('deploy/') && address.startsWith(p.prefix),
+    )
+    const variants = new Set(configured.map((p) => [p.fn.unit, p.prefix, p.upstream].join('|')))
+    if (variants.size === 1 && configured[0].upstream) proxies = [configured[0]]
+  }
   if (useProxy && proxies.length > 1) {
     state.unresolved.push({ type: 'PROXY', file: fn.file, line, candidates: proxies.length })
     return
   }
   if (useProxy && proxies.length === 1) {
     const [proxy] = proxies
-    record(fn, line, 'HTTP', proxy.fn, false, proxy.line)
+    record(fn, line, 'HTTP', proxy.fn, false, proxy.line, via)
     const client = { file: fn.file, line }
-    return record(proxy.fn, proxy.line, 'HTTP', target.fn, false, target.line, client)
+    record(proxy.fn, proxy.line, 'HTTP', target.fn, false, target.line, client)
+  } else {
+    record(fn, line, 'HTTP', target.fn, false, target.line, via)
   }
-  record(fn, line, 'HTTP', target.fn, false, target.line)
+  const op = (useProxy && proxies.length ? proxies[0].fn : fn).operations.at(-1)
+  op.route = {
+    file: target.file,
+    line: target.routeLine,
+    endpoint: [target.method || method || 'HTTP', pathKey(address)].join(' '),
+  }
+}
+
+function forwardedRequest(state, fn, target, args, line) {
+  if (
+    !['Vue', 'JavaScript', 'TypeScript', 'TSX', 'HTML'].includes(fn.language) ||
+    state.tests.has(fn.unit)
+  )
+    return
+  const prefixed = prefixedRequest(state, target, args)
+  if (prefixed) return connectHttp(state, fn, line, prefixed.path, prefixed.method, target)
+  const match = args?.match(/^\(\s*['"\x60](\/[^'"\x60]*)['"\x60]([\s\S]*)/)
+  if (!match) return
+  const method =
+    match[2].match(/\bmethod\s*:\s*['"](\w+)['"]/i)?.[1].toUpperCase() ||
+    (/^\s*\)/.test(match[2]) ? 'GET' : undefined)
+  let path = match[1]
+  let via = target
+  if (!/\bfetch\s*\(\s*\w+\s*[,)]/.test(target.source)) {
+    // Разрешаем обёртку только по реальной цепочке вызовов до fetch и построителя пути.
+    const calls = target.calls.map((id) => state.symbols.get(id))
+    if (!calls.some((callee) => /\bfetch\s*\(\s*\w+\s*[,)]/.test(callee?.source))) return
+    const pattern = /return\s+\x60(\/[\w/-]+)\/\$\{[\w.]+\}\$\{\w+\}\x60/
+    const builders = calls.filter((callee) => pattern.test(callee?.source))
+    if (builders.length !== 1) return
+    const builder = builders[0]
+    const template = builder.source.match(pattern)
+    const prefix = template[1]
+    // Снимаем префикс только если код действительно нормализует входной путь.
+    const stripped = builder.source.match(/\.replace\(\s*\/\^(.+?)\/\s*,\s*['"]['"]\s*\)/)?.[1]
+    const normalized = stripped?.replaceAll('\\/', '/').replace(/\(\?=\/\)$/, '')
+    if (normalized === prefix && path.startsWith(prefix + '/')) path = path.slice(prefix.length)
+    path = prefix + '/:param' + path
+    via = {
+      file: builder.file,
+      line: builder.line + builder.source.slice(0, template.index).split('\n').length - 1,
+    }
+  }
+  connectHttp(state, fn, line, path, method, via)
 }
 
 function traceCalls(state, fn) {
@@ -215,10 +290,7 @@ function traceCalls(state, fn) {
       const { registrationSource, inherited } = site
       const operation = { line, label: name + '()', to: target.unit, next: target.id }
       fn.operations.push({ ...operation, registrationSource, inherited })
-      const path = args?.match(/^\(\s*['"]([^'"]+)/)?.[1]
-      if (path && /\bfetch\s*\(\s*\w+\s*[,)]/.test(target.source)) {
-        connectHttp(state, fn, line, path)
-      }
+      forwardedRequest(state, fn, target, args, line)
     } else if (transforms.test(name)) {
       fn.operations.push({ line, label: name + '()', to: fn.unit })
     }
@@ -287,7 +359,7 @@ const forwardsOptions =
   /\binit[^=;\n]*=\s*\{\}\s*\)\s*=>\s*\{\s*const \w+ = await apiRequest\(\w+,\s*\{\s*\.\.\.init([^}]*)\}/
 
 function traceIO(state, entry, members, files) {
-  if (members[0].unit.endsWith('_tests')) return
+  if (state.tests.has(members[0].unit)) return
   const context = entry.text
   const httpOptions = /\bhttps?\.request\(/.test(context)
   const overrides = context.match(forwardsOptions)?.[1]
@@ -332,9 +404,39 @@ function traceIO(state, entry, members, files) {
       entry.language === 'Swift' &&
       text.match(/URLSession\b.*\.(data|dataTask)\(.*URL\(string:\s*"(https?:\/\/[^"]+)"/)
     const platformRequest = clientRequest(entry, lines, index, client)
-    const request = text.match(outgoing) || swiftRequest || platformRequest
+    if (entry.language === 'Python') {
+      const arg = text.match(
+        /\bawait\s+(?:client|session|http|self\._?client)\.(?:get|post|put|patch|delete)\(\s*(f["']\{self\.base_url\}\/|\w+)(?=[,\s)]|.*["'])/,
+      )?.[1]
+      const fn = arg && ownerAt(members, index + 1)
+      const binding = fn && state.configured(fn, arg, index + 1)
+      if (binding) {
+        const service = state.resource(
+          entry.file,
+          binding.name,
+          'external',
+          'settings:' + binding.key,
+        )
+        record(fn, index + 1, 'HTTP', service, false, undefined, binding)
+      }
+    }
+    const direct = text.match(outgoing)
+    const valid =
+      direct?.[1] !== 'fetch' ||
+      ['Vue', 'JavaScript', 'TypeScript', 'TSX', 'HTML'].includes(entry.language)
+    const request = (valid && direct) || swiftRequest || platformRequest
     const option = httpOptions && text.match(/\bpath:\s*['"](\/[^'"]*)/)
-    const data = dataOperation(text, context)
+    const sqlx =
+      entry.language === 'Rust' &&
+      text.match(
+        /\bsqlx::query(?:_as|_scalar)?!?\s*(?:<[^>]+>)?\(\s*(?:\w+,\s*)?r?#*"\s*(select|insert|update|delete)\b/i,
+      )
+    const data = sqlx
+      ? dataOperation(
+          '.execute("' + sqlx[1],
+          /PgPool|Postgres/.test(context) ? 'postgres' : context,
+        )
+      : dataOperation(text, context)
     if (!request && !option && !data) continue
     const line = index + 1
     const fn = ownerAt(members, line) ?? (data && members[0])
@@ -362,7 +464,10 @@ function traceIO(state, entry, members, files) {
     if (address) {
       const explicit = text.match(/\bmethod\s*:\s*['"](\w+)/i)?.[1]
       const inferred = client.dart && platformRequest ? request[1] : request?.[1]?.split('.')[1]
-      const method = explicit ?? inferred
+      const method =
+        explicit ??
+        inferred ??
+        (request?.[1] === 'fetch' && /['"\x60]\s*\)/.test(text) ? 'GET' : undefined)
       connectHttp(state, fn, line, address, method?.toUpperCase())
     }
   }
@@ -371,11 +476,16 @@ function traceIO(state, entry, members, files) {
 export function analyze(entries, functions, unresolved, digest, dependencies, groups) {
   const files = Map.groupBy(functions, (fn) => fn.file)
   const resources = new Map()
+  const tests = new Set(groups.filter((group) => group.role === 'tests').map((group) => group.id))
+  const paths = routeIndex(entries, files, ownerAt)
   const state = {
     unresolved,
-    routes: indexRoutes(entries, files),
+    tests,
+    entries,
+    routes: indexRoutes(entries, files, tests, paths),
+    configured: configuredClients(entries, dependencies, files, tests),
     proxies: proxyRoutes(entries, files),
-    socket: socketRoutes(entries, files),
+    socket: paths.socket,
     web: new Set(groups.filter((group) => group.role === 'web').map((group) => group.id)),
     messages: [],
     symbols: new Map(functions.map((fn) => [fn.id, fn])),

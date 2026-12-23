@@ -19,7 +19,7 @@ const labels = {
   conflict: ['Расхождения', AlertTriangle],
   new: ['Обнаружено', Plus],
   unknown: ['Не определено', CircleHelp],
-  planned: ['В плане', SquareDashed],
+  planned: ['Без подтверждения', SquareDashed],
   inferred: ['Предположения', Waves],
   allowed: ['Исключения', ShieldCheck],
   confirmed: ['Утверждено вручную', ShieldCheck],
@@ -28,13 +28,13 @@ const labels = {
 const order = Object.keys(labels)
 const deviation = (row) => ['conflict', 'new', 'unknown', 'planned'].includes(row.status)
 
-export function useAudit(live, studio) {
+export function useAudit(live, studio, enabled = true) {
   const [data, update] = useState()
   const [error, fail] = useState('')
   const [busy, wait] = useState(false)
   const [attempt, retry] = useState(0)
   useEffect(() => {
-    if (!projectId || !live.version || !studio.version || studio.dirty) return
+    if (!enabled || !projectId || !live.version || !studio.version || studio.dirty) return
     const controller = new AbortController()
     fail('')
     request('/audit', {}, controller.signal)
@@ -43,7 +43,7 @@ export function useAudit(live, studio) {
         if (!controller.signal.aborted) fail(e.message)
       })
     return () => controller.abort()
-  }, [live.version, studio.version, studio.dirty, attempt])
+  }, [enabled, live.version, studio.version, studio.dirty, attempt])
   async function save(action, item, extra) {
     if (busy || studio.dirty || !data) return
     wait(true)

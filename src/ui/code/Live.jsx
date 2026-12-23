@@ -79,7 +79,7 @@ function editedSource(functions, files, position) {
   }
 }
 
-export function useLive(model) {
+export function useLive(model, overview = false) {
   const prev = useRef(),
     [snap, update] = useState({ functions: [], errors: [] }),
     [flash, signal] = useState(null)
@@ -124,8 +124,17 @@ export function useLive(model) {
     let suites = []
     async function read() {
       try {
-        const data = await request('/live?' + version)
+        const data = await request('/live?' + (overview ? 'overview' : version))
         if (closed) return
+        if (overview) {
+          update((old) =>
+            old.version === data.version &&
+            JSON.stringify(old.editor) === JSON.stringify(data.editor)
+              ? old
+              : { ...old, editor: data.editor, version: data.version },
+          )
+          return
+        }
         const next = data.functions || list
         const baseline = version && data.functions ? new Map(list.map((f) => [f.id, f])) : null
         if (data.files) files = data.files
@@ -184,7 +193,11 @@ export function useLive(model) {
             ':' +
             (hit?.line || fn?.line) +
             (delta.length ? ' · вызовы ' + delta.join(', ') : '')
-          signal({ ids: [fn?.unit || unit, ...delta.map((id) => id.split('.')[0])], fn: fn?.id, text })
+          signal({
+            ids: [fn?.unit || unit, ...delta.map((id) => id.split('.')[0])],
+            fn: fn?.id,
+            text,
+          })
         }
         version = data.version
         list = next
@@ -192,7 +205,10 @@ export function useLive(model) {
       } catch {
       } finally {
         if (!closed)
-          timer = setTimeout(read, projectId && document.visibilityState === 'visible' ? 280 : 600)
+          timer = setTimeout(
+            read,
+            overview ? 3000 : projectId && document.visibilityState === 'visible' ? 280 : 600,
+          )
       }
     }
     read()
@@ -200,7 +216,7 @@ export function useLive(model) {
       closed = true
       clearTimeout(timer)
     }
-  }, [])
+  }, [overview])
   useEffect(() => {
     if (!flash) return
     const t = setTimeout(() => signal(null), 5000)

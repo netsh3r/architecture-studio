@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -101,7 +102,8 @@ const analysisTask = [
   'Не выдумывай ссылки. Если подходящих документов нет, верни пустой references и укажи причину.',
 ].join(' ')
 
-export async function runCodex(format, prompt, signal, options) {
+// Тред принадлежит проекту и выбирается сервером. Внешний запрос не может подставить чужой ID.
+export async function runCodex(format, prompt, signal, options, session = null) {
   const cwd = await mkdtemp(join(tmpdir(), 'studio-'))
   try {
     await writeFile(join(cwd, 'schema.json'), JSON.stringify(format))
@@ -109,9 +111,9 @@ export async function runCodex(format, prompt, signal, options) {
     const args = [
       'exec',
       ...selection,
-      '--ephemeral',
+      ...(session ? [] : ['--ephemeral']),
       '--ignore-user-config',
-      '--no-subagents',
+      ...(session?.id ? [] : ['--no-subagents']),
       '--sandbox',
       'read-only',
       '--skip-git-repo-check',
@@ -119,10 +121,13 @@ export async function runCodex(format, prompt, signal, options) {
       'shell_tool',
       '-c',
       'web_search="disabled"',
+      ...(session?.id ? ['resume'] : []),
+      ...(session ? ['--json'] : []),
       '--output-schema',
       'schema.json',
       '-o',
       'answer.json',
+      ...(session?.id ? [session.id] : []),
       '-',
     ]
     await new Promise((resolve, reject) => {
@@ -130,8 +135,24 @@ export async function runCodex(format, prompt, signal, options) {
         cwd,
         signal,
         timeout: 150000,
-        stdio: ['pipe', 'ignore', 'ignore'],
+        stdio: ['pipe', session ? 'pipe' : 'ignore', 'ignore'],
       })
+      if (session) {
+        const lines = createInterface({ input: child.stdout })
+        lines.on('line', (line) => {
+          try {
+            const event = JSON.parse(line)
+            if (
+              event.type === 'thread.started' &&
+              /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(event.thread_id)
+            ) {
+              session.started = event.thread_id
+            }
+          } catch {
+            /* CLI может напечатать служебное сообщение до первой строки JSON. */
+          }
+        })
+      }
       child.stdin.on('error', () => {})
       child.stdin.end(prompt)
       child.once('error', () =>
@@ -143,13 +164,16 @@ export async function runCodex(format, prompt, signal, options) {
           : reject(Error('Codex не ответил. Проверьте вход, сеть и лимит аккаунта.')),
       )
     })
+    if (session && (!session.started || (session.id && session.id !== session.started))) {
+      throw Error('Не удалось подтвердить тред проекта. Повторите запрос в разовом режиме.')
+    }
     return JSON.parse(await readFile(join(cwd, 'answer.json'), 'utf8'))
   } finally {
     await rm(cwd, { recursive: true, force: true })
   }
 }
 
-export async function suggest(model, request, signal, options = {}, analysis) {
+export async function suggest(model, request, signal, options = {}, analysis, languageRules) {
   if (typeof request !== 'string' || !request.trim() || request.length > 4000)
     throw Error('Введите описание до 4000 символов')
   const designFormat = options.container ? responseSchema : designSchema
@@ -205,7 +229,7 @@ export async function suggest(model, request, signal, options = {}, analysis) {
     feedback: options.feedback?.slice(-10),
   }
   const instruction = analysis ? analysisTask : [task, scope || design].join('\n')
-  const prompt = [instruction, review, rules, JSON.stringify(context)].join('\n')
+  const prompt = [instruction, review, rules, languageRules, JSON.stringify(context)].join('\n')
   const answer = await runCodex(format, prompt, signal, options)
   const { model: next, references, scenarios, ...explanation } = answer
   const grounded = attachHttpFailures(scenarios, analysis?.context.httpFailures)

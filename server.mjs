@@ -11,6 +11,7 @@ import { schedule } from './src/server/watch.mjs'
 import { pretty } from './src/shared/scaffold.mjs'
 import { modelOptions, suggest } from './src/server/assistant.mjs'
 import { inspectBatch } from './src/server/inspection.mjs'
+import { rulesFor, rulesPath } from './src/server/rules.mjs'
 import { demoRequest } from './src/server/demo.mjs'
 import { codeIndex, markLine, openCode } from './src/server/index-code.mjs'
 import { subscribe, editorState, confirmLine, follow } from './src/server/editor-link.mjs'
@@ -20,6 +21,7 @@ import {
   openProject,
   pickFolder,
   projectApi,
+  hierarchyRequest,
   projectEditor,
   refresh,
 } from './src/server/projects.mjs'
@@ -31,7 +33,12 @@ const builtAt = Date.now()
 function currentBuild() {
   if (process.env.STUDIO_PROJECTS || process.env.STUDIO_MODEL) return false
   const modules = readdirSync(root + 'src', { recursive: true })
-  const paths = ['server.mjs', 'package.json', ...modules.map((path) => 'src/' + path)]
+  const paths = [
+    'server.mjs',
+    'package.json',
+    'docs/language-rules.md',
+    ...modules.map((path) => 'src/' + path),
+  ]
   return paths.every((path) => statSync(root + path).mtimeMs <= builtAt)
 }
 
@@ -118,7 +125,11 @@ createServer(async (req, res) => {
     const projectKey = req.headers['x-kontur-project']
     const project = projectKey ? await byId(projectKey) : null
     if (req.method === 'GET' && req.url === '/model')
-      return send({ ...current(project?.file), root: project?.root })
+      return send({
+        ...current(project?.file),
+        root: project?.root,
+        rulesPath: project && rulesPath,
+      })
     if (project && req.method === 'GET' && req.url.startsWith('/live?'))
       return send(await projectApi(project, req.url))
     if (req.method === 'GET' && req.url.startsWith('/live?'))
@@ -146,6 +157,11 @@ createServer(async (req, res) => {
       return await streamBuild(res, project, req.url, body)
     }
     if (req.url === '/syntax') return send(await syntaxTokens(body))
+    if (project && req.url === '/hierarchy') {
+      const job = new AbortController()
+      res.once('close', () => job.abort())
+      return send(await hierarchyRequest(project, body, job.signal))
+    }
     if (editor && req.url === '/project-editor') return await projectEditor(body, res, send)
     if (req.url === '/projects')
       return send(body.pick ? await pickFolder() : await openProject(body.folder))
@@ -231,7 +247,14 @@ createServer(async (req, res) => {
         const index = await refresh(project, true)
         analysis = { context: analysisContext(index, body.analysis), baseline: index.model }
       }
-      const result = await suggest(validate(body.model), body.request, job.signal, body, analysis)
+      const result = await suggest(
+        validate(body.model),
+        body.request,
+        job.signal,
+        body,
+        analysis,
+        project && rulesFor(project.index).text,
+      )
       send(body.review ? result : result.model)
     } finally {
       busy = false

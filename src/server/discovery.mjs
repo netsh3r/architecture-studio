@@ -1,4 +1,5 @@
 import { basename, dirname, join } from 'node:path'
+import { pythonImports } from './python.mjs'
 
 const runtimes = {
   web: ['client', 'Веб-интерфейс'],
@@ -39,16 +40,16 @@ const serverSignals = [
 const browser = /\bdocument\.(getElementById|querySelector)|\bwindow\.location/
 const serviceFolder = /(?:^|\/)(?:apps|services|packages|microservices|cmd)\/[^/]+$/i
 
-function scopeFor(file, roots) {
+function scopeFor(file, roots, packagesOnly = false) {
   let directory = dirname(file)
   while (directory !== '.') {
-    if (roots.has(directory) || serviceFolder.test(directory)) return directory
+    if (roots.has(directory) || (!packagesOnly && serviceFolder.test(directory))) return directory
     directory = dirname(directory)
   }
   return ''
 }
 
-function roleFor({ file, text }, extension) {
+function roleFor({ file, text, language }, extension) {
   const sample = text.slice(0, 32000)
   const testFile =
     /(^|\/)(__tests__|tests?|spec)\/|[._](test|spec)\.|test_.*\.py$|Test\.(java|kt)$/i
@@ -69,21 +70,28 @@ function roleFor({ file, text }, extension) {
   if (mobileImport.test(sample)) return 'mobile'
   const workerFile = /(^|\/)(workers?|consumers?)([./]|$)/i.test(file)
   const workerEntry = /^\s*@(RabbitListener|KafkaListener|celery\.task)\b|\bparentPort\.\w+\(/m
-  if (workerFile || workerEntry.test(sample)) return 'worker'
+  if (
+    workerEntry.test(sample) ||
+    (workerFile && (language !== 'Python' || /__name__\s*==\s*['"]__main__/.test(sample)))
+  )
+    return 'worker'
   if (/(^|\/)shared\//i.test(file)) return
   if (serverSignals.some((pattern) => pattern.test(sample))) return 'api'
   const markup = /\.(jsx|tsx|vue|svelte|html|css)$/i.test(file)
-  if (browser.test(sample) || frontend.test(sample) || markup) return 'web'
-  if (/\bfetch\s*\(/.test(sample) && !node) return 'web'
+  const script = ['JavaScript', 'TypeScript', 'TSX'].includes(language)
+  if (markup || (script && (browser.test(sample) || frontend.test(sample)))) return 'web'
+  if (script && /\bfetch\s*\(/.test(sample) && !node) return 'web'
+  if (language === 'Rust' && /\b(?:axum|actix_web|Router::new)\b/.test(sample)) return 'api'
   if (/(^|\/)(frontend|client|web|www|ui)([./]|$)/i.test(file)) return 'web'
   if (/(^|\/)(api|server|backend|controllers?)([./]|$)/i.test(file)) return 'api'
 }
 
-export function localImports({ file, imports }, entries) {
-  const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json']
+export function localImports({ file, imports, language }, entries) {
+  if (language === 'Python') return pythonImports(file, imports, entries)
+  const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.vue', '.svelte']
   const result = []
   for (const { path, line, clause, worker } of imports) {
-    if (worker || !path.startsWith('.')) continue
+    if (worker || !path?.startsWith('.')) continue
     const base = join(dirname(file), path)
     const source = base.replace(/\.js$/, '.ts')
     const candidates = [base, source]
@@ -207,7 +215,9 @@ export function discover(entries, selected, moduleId) {
   const roles = new Map()
   for (const entry of selected) {
     const { file, text } = entry
-    let root = scopeFor(file, roots)
+    const packageRoot = scopeFor(file, roots, true)
+    const python = entries.has(join(packageRoot, 'pyproject.toml'))
+    let root = python ? packageRoot : scopeFor(file, roots)
     const platform = flutter.find((app) => {
       const prefix = app ? app + '/' : ''
       return file.startsWith(prefix + 'ios/') || file.startsWith(prefix + 'android/')

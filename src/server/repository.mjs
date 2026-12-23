@@ -242,6 +242,13 @@ function linkedUnit(file, model) {
 }
 
 function moduleImports(language, imports) {
+  if (language === 'Python') {
+    const names = new Map()
+    for (const { target, binding, name } of imports) {
+      if (target && binding) names.set(binding, { path: target, name })
+    }
+    return { paths: new Set(), names, python: true }
+  }
   if (!['JavaScript', 'TypeScript', 'TSX', 'Vue', 'HTML'].includes(language)) return null
   const paths = new Set()
   const names = new Map()
@@ -349,9 +356,16 @@ function collectLinks(functions, lookup, entries, files, unresolved) {
       const typed = !imports && (site.receiverType || base || receiver === 'this')
       const importedType = imports?.names.get(receiver)
       const scope = importedType ? { paths: new Set([importedType.path]) } : imports
-      const method = typed
-        ? dispatchedMethod(dispatch, caller, site, type, candidates)
-        : memberTarget(caller, importedType?.name ?? receiver, candidates, scope)
+      const method =
+        imports?.python && importedType
+          ? resolveCall(
+              candidates.filter((fn) => fn.file === importedType.path && !fn.typeName),
+              importedType.path,
+              null,
+            )
+          : typed
+            ? dispatchedMethod(dispatch, caller, site, type, candidates)
+            : memberTarget(caller, importedType?.name ?? receiver, candidates, scope)
       if (site.ambiguous || (site.registrationSource && !method)) {
         unresolved.push({
           type: 'CALLS',
@@ -368,8 +382,10 @@ function collectLinks(functions, lookup, entries, files, unresolved) {
       const binding = imports?.names.get(name)
       const paths = binding ? new Set([binding.path]) : imports?.paths
       const candidates = lookup.get(binding?.name ?? name) ?? []
-      const compatible = candidates.filter(
-        (fn) => paths || (fn.language === caller.language && fn.unit === caller.unit),
+      const compatible = candidates.filter((fn) =>
+        imports?.python
+          ? fn.file === caller.file || binding?.path === fn.file
+          : paths || (fn.language === caller.language && fn.unit === caller.unit),
       )
       const own = compatible.filter((fn) => caller.typeName && fn.typeName === caller.typeName)
       const callee = resolveCall(own.length ? own : compatible, caller.file, paths)
@@ -413,7 +429,8 @@ function buildIndex(root, entries, version, errors) {
   const discovery = discover(entries, selected, moduleId)
   const { groups, owners } = discovery
   const scaffold =
-    original && code.some(({ file }) => file.startsWith('components/') && linkedUnit(file, original))
+    original &&
+    code.some(({ file }) => file.startsWith('components/') && linkedUnit(file, original))
 
   for (const { file, language, symbols } of selected) {
     const linked = linkedUnit(file, scaffold ? original : null)

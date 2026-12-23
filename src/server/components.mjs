@@ -1,7 +1,7 @@
 import { basename, dirname, extname } from 'node:path'
 import { componentOrigin } from '../shared/graph.mjs'
 
-const suffix = /(Controller|Repository|Service|Mapper|Page|Screen|ViewModel|Store|Form)$/
+const suffix = /(Controller|Repository|Service|Mapper|Page|Screen|ViewModel|View|Store|Form)$/
 
 function stem(name) {
   const subject = name.replace(/^I(?=[A-Z])/, '').replace(suffix, '')
@@ -9,6 +9,7 @@ function stem(name) {
     .replace(/ies$/, 'y')
     .replace(/([^s])s$/, '$1')
     .toLowerCase()
+    .replace(/[-_]/g, '')
 }
 
 function domainGroups(files) {
@@ -17,7 +18,10 @@ function domainGroups(files) {
     const feature = file.match(/(?:^|\/)(?:features|modules|domains)\/([^/]+)\//i)
     const name = basename(file, extname(file))
     const controller = name.match(/^(.+)Controller$/)
-    const subject = feature?.[1] || controller?.[1]
+    const endpoint = file.match(
+      /(?:^|\/)(?:routers|views)\/([a-zA-Z][\w-]*?)(?:View)?\.(?:py|vue)$/,
+    )
+    const subject = feature?.[1] || controller?.[1] || endpoint?.[1]
     if (!subject || subject === 'Base') continue
     domains.set(stem(subject), subject)
   }
@@ -34,6 +38,8 @@ function frameworkGroup(file, role, domains) {
     if (/(^|\/)assets\//.test(file)) return 'Ресурсы'
   }
   if (role === 'web' && domains.size) {
+    const feature = file.match(/\/components\/([^/]+)\//)
+    if (feature) return feature[1]
     const shared = file.match(/(?:^|\/)shared\/([^/]+)\//)
     if (shared) return 'Общие · ' + shared[1]
     if (/\/(pages|widgets)\//.test(file)) return 'Экраны и виджеты'
@@ -54,6 +60,14 @@ function responsibility(file, domains, callers, prefixes, role) {
   if (feature) return feature[1]
   const name = basename(file, extname(file))
   if (domains.has(stem(name))) return domains.get(stem(name))
+  if (file.endsWith('.py') && /(?:^|\/)services\//.test(file)) {
+    const words = name.split('_')
+    while (words.length > 1) {
+      words.pop()
+      const subject = domains.get(stem(words.join('_')))
+      if (subject) return subject
+    }
+  }
   const consumers = callers.get(file)
   if (consumers?.size === 1 && suffix.test(name)) return [...consumers][0]
   if (file.endsWith('.cs') && suffix.test(name)) {

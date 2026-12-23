@@ -49,6 +49,7 @@ function validEvidence(edge, target, lineCounts) {
   const valid = (file, line) => Number.isInteger(line) && line > 0 && line <= lineCounts.get(file)
   if (!valid(edge.file, edge.line)) return false
   if (edge.connectionFile && !valid(edge.connectionFile, edge.connectionLine)) return false
+  if (edge.route && !valid(edge.route.file, edge.route.line)) return false
   const registration = edge.registrationSource
   if (registration && !valid(registration.file, registration.line)) return false
   return edge.entryLine == null || valid(target.file, edge.entryLine)

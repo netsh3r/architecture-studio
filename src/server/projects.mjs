@@ -7,6 +7,8 @@ import { studioPath } from './paths.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { scan, digest } from './repository.mjs'
+import { buildHierarchy, hierarchyView, searchHierarchy } from './hierarchy.mjs'
+import { evidencePacket, interpret } from './architecture-ai.mjs'
 import { simulate } from './trial.mjs'
 import { withObservations } from './facts.mjs'
 import { reviewModel } from './levels.mjs'
@@ -79,6 +81,7 @@ export async function refresh(p, force = false, progress) {
         return p.index
       }
       if (p.index !== index) {
+        p.hierarchy = null
         index.edit = latestChange(p.index, index)
         prepareModel(p.file, index)
         if (p.watch && sourceChanged(p.index, index)) schedule(p)
@@ -156,7 +159,14 @@ function refreshPreview(file, index) {
   const previous = new Set(base.nodes.map((node) => node.id))
   const active = new Set(proposed.nodes.map((node) => node.id))
   const indexed = new Set(base.edges.map(edgeKey))
-  result.nodes = result.nodes.filter(({ id }) => active.has(id) || !previous.has(id))
+  const referenced = new Set(
+    (saved.scenarios || []).flatMap((s) => s.steps.flatMap((t) => [t.source, t.target])),
+  )
+  for (const part of saved.c4?.components || []) referenced.add(part.unit)
+  for (const person of saved.c4?.people || []) for (const id of person.uses) referenced.add(id)
+  result.nodes = result.nodes.filter(
+    ({ id }) => active.has(id) || !previous.has(id) || referenced.has(id),
+  )
   const ids = new Set(result.nodes.map((node) => node.id))
   const manual = saved.edges.filter((edge) => {
     return ids.has(edge.source) && ids.has(edge.target) && !indexed.has(edgeKey(edge))
@@ -322,7 +332,8 @@ async function createComponent(project, { language, file, preview }) {
   await mkdir(directory, { recursive: true })
   if ((await realpath(directory)) !== directory) throw Error('Нужна обычная папка без ссылок')
   await writeFile(join(directory, basename(file)), source, { flag: 'wx' }).catch((error) => {
-    if (error.code === 'EEXIST') throw Error('Файл уже есть. Его содержимое сохранено без изменений.')
+    if (error.code === 'EEXIST')
+      throw Error('Файл уже есть. Его содержимое сохранено без изменений.')
     throw error
   })
   await refresh(project, true)
@@ -384,6 +395,97 @@ function terminalOnline(project) {
 function liveSymbol(fn) {
   if (!fn.module && fn.source.length < 4096) return fn
   return { ...fn, source: '', deferred: true }
+}
+
+function hierarchyFile(p) {
+  return join(dirname(p.file), 'architecture-index.json')
+}
+
+function loadHierarchy(p, index) {
+  if (p.hierarchy?.version === index.version) return p.hierarchy
+  const map = buildHierarchy(index)
+  const path = hierarchyFile(p)
+  const saved = cachedText(path)
+  if (saved) {
+    let previous
+    try {
+      previous = JSON.parse(saved)
+    } catch {
+      replaceSnapshot(join(dirname(path), 'damaged-architecture-index.json'), saved)
+    }
+    if (previous?.signature === map.signature && Array.isArray(previous.analyses))
+      map.analyses = previous.analyses
+    else if (previous?.analyses?.length)
+      replaceSnapshot(join(dirname(path), 'previous-architecture-index.json'), saved)
+  }
+  replaceSnapshot(path, JSON.stringify(map))
+  p.hierarchy = map
+  return map
+}
+
+export async function hierarchyRequest(p, body, signal, run) {
+  const index = await refresh(p, ['refresh', 'packet', 'analyze', 'export'].includes(body.action))
+  const map = loadHierarchy(p, index)
+  const { scope = '', action, signature } = body
+  const path = hierarchyFile(p)
+  const threadPath = join(dirname(path), 'architecture-thread.json')
+  let thread
+  try {
+    thread = JSON.parse(cachedText(threadPath) || 'null')
+  } catch {
+    thread = null
+  }
+  if (action !== 'refresh' && signature && signature !== map.signature)
+    throw Error('Изменились исходники. Обновите обзор.')
+  if (action === 'export') return map
+  if (action === 'search') return searchHierarchy(map, body.query)
+  if (action === 'code') {
+    const entry = index.entries.get(body.file)
+    if (!entry || !Number.isSafeInteger(body.line) || body.line < 1)
+      throw Error('Нет строки в индексе')
+    const lines = entry.text.split('\n')
+    if (body.line > lines.length) throw Error('Строка вне файла')
+    const start = Math.max(1, body.line - 4)
+    return {
+      file: body.file,
+      line: body.line,
+      start,
+      lines: lines.slice(start - 1, body.line + 12),
+    }
+  }
+  const view = hierarchyView(map, scope)
+  const result = { ...view, path, thread: !!thread }
+  if (action === 'packet') return evidencePacket(index, map, view)
+  if (action !== 'analyze') return result
+  if (signature !== map.signature || !['once', 'thread', 'new'].includes(body.mode))
+    throw Error('Обновите обзор перед анализом.')
+  if (p.analyzing) throw Error('Анализ этого проекта уже выполняется.')
+  if (view.analysis && view.analysis.mode === body.mode && !body.retry) return result
+  const session =
+    body.mode === 'once' ? null : { id: body.mode === 'thread' ? thread?.id : undefined }
+  if (session?.id && !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(session.id))
+    throw Error('Выберите новый тред.')
+  p.analyzing = true
+  try {
+    const answer = await interpret(index, map, view, session, signal, {}, run)
+    const current = await refresh(p, true)
+    signal?.throwIfAborted()
+    if (current !== index || p.hierarchy !== map)
+      throw Error('Исходники изменились за время анализа. Обновите обзор.')
+    const analysis = {
+      ...answer,
+      scope,
+      mode: session ? 'thread' : 'once',
+      at: new Date().toISOString(),
+    }
+    const analyses = [...map.analyses.filter((item) => item.scope !== scope), analysis]
+    if (session?.started) replaceSnapshot(threadPath, JSON.stringify({ id: session.started }))
+    replaceSnapshot(path, JSON.stringify({ ...map, analyses }))
+    map.analyses = analyses
+    return { ...result, analysis, thread: !!session || !!thread }
+  } finally {
+    p.analyzing = false
+  }
 }
 
 export async function projectApi(p, url, body, progress) {
@@ -455,7 +557,7 @@ export async function projectApi(p, url, body, progress) {
         notice: p.notice,
         ...overview(p),
       },
-      ...(url.slice(6) === idx.version
+      ...(url === '/live?overview' || url.slice(6) === idx.version
         ? {}
         : {
             functions: idx.functions.map(liveSymbol),

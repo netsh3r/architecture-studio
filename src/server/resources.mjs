@@ -39,17 +39,46 @@ function clientsIn(lines, file) {
 
 export function connections(entries, dependencies) {
   const declarations = new Map()
+  const leases = new Map()
   for (const file of dependencies.keys()) {
     const lines = entries.get(file).text.split('\n')
     declarations.set(file, clientsIn(lines, file))
+    if (!file.endsWith('.py')) continue
+    const imports = dependencies.get(file)?.names
+    const owners = new Map()
+    leases.set(file, owners)
+    for (const line of lines) {
+      const lease = line.match(/\bwith\s+(\w+)\.connection\(\)\s+as\s+(\w+)/)
+      const binding = lease && imports?.get(lease[1])
+      if (!binding) continue
+      const previous = owners.get(lease[2])
+      owners.set(
+        lease[2],
+        previous === undefined || previous?.path === binding.path ? binding : null,
+      )
+    }
   }
   return (file, text, name) => {
     const clients = declarations.get(file)
     const receiver = text.match(/(\w+)\.(?:query|execute|exec|prepare|QueryRow|get|set)\s*\(/i)?.[1]
     if (clients.has(receiver)) return clients.get(receiver)
-    const binding = dependencies.get(file)?.names.get(receiver)
+    const binding = dependencies.get(file)?.names.get(receiver) || leases.get(file)?.get(receiver)
     const imported = binding && declarations.get(binding.path)?.get(binding.name)
     if (imported) return imported
+    if (binding && file.endsWith('.py') && ['SQL', 'PostgreSQL'].includes(name)) {
+      const module = entries.get(binding.path)?.text || ''
+      const pool = module.match(
+        /^.*\b(?:AsyncConnectionPool|ConnectionPool|psycopg\.connect)\s*\(/m,
+      )
+      if (pool && /\b(?:psycopg|psycopg_pool)\b/.test(module)) {
+        return {
+          name: 'PostgreSQL',
+          key: 'python:' + binding.path,
+          file: binding.path,
+          line: module.slice(0, pool.index).split('\n').length,
+        }
+      }
+    }
     const possible = [...clients.values()].filter((client) => {
       const database = ['SQLite', 'MySQL', 'PostgreSQL'].includes(client.name)
       const generic = name === 'SQL' && database

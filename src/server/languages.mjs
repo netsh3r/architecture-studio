@@ -50,6 +50,7 @@ const preferred = {
   '.json': 'JSON',
 }
 export function identify(file, text = '') {
+  if (/(^|\/)requirements(?:[-.][\w-]+)?\.txt$/i.test(file)) return 'Pip Requirements'
   const name = basename(file),
     ext = extname(name).toLowerCase()
   const tool = text
@@ -174,7 +175,9 @@ function declaredType(node, outer) {
   const key = node.type === 'impl_item' ? 'type' : 'name'
   const extension = node.childForFieldName('class')
   let name = node.childForFieldName(key)?.text || node.childForFieldName('id')?.text
-  name ||= node.namedChildren.find((child) => /^(type_identifier|identifier)$/.test(child.type))?.text
+  name ||= node.namedChildren.find((child) =>
+    /^(type_identifier|identifier)$/.test(child.type),
+  )?.text
   if (extension && !node.childForFieldName('name')) name = 'on ' + extension.text
   if (!name) return
   const qualified = outer ? outer.name + '.' + name : name
@@ -228,13 +231,16 @@ function rememberBinding(node, scope, bindings) {
   bindings.get(scope).set(key, type)
 }
 
-function collectSymbols(root, top, symbols, imports) {
+function collectSymbols(root, top, symbols, imports, grammar) {
   const bindings = new WeakMap()
   const classes = new WeakMap()
   const types = []
   const stack = [[root, top, null]]
   while (stack.length) {
     const [node, parent, outer] = stack.pop()
+    if (grammar === 'python' && ['import_from_statement', 'import_statement'].includes(node.type)) {
+      imports.push({ python: node.text, line: node.startPosition.row + 1 })
+    }
     const constructor = node.type === 'new_expression' && node.childForFieldName('constructor')
     if (constructor?.text === 'Worker') {
       const first = node.childForFieldName('arguments')?.firstNamedChild
@@ -382,7 +388,7 @@ export async function readSymbols(file, language, text, imports = []) {
     let tree
     try {
       tree = await parseTree(grammar, code)
-      types = collectSymbols(tree.rootNode, top, symbols, imports)
+      types = collectSymbols(tree.rootNode, top, symbols, imports, grammar)
     } catch (error) {
       if (language !== 'Ruby') throw error
       symbols.length = 0
@@ -392,7 +398,14 @@ export async function readSymbols(file, language, text, imports = []) {
     }
   }
   if (!symbols.length || top.sites?.length)
-    symbols.push({ ...top, name: basename(file), line: 1, end: lines.length, params: '', module: true })
+    symbols.push({
+      ...top,
+      name: basename(file),
+      line: 1,
+      end: lines.length,
+      params: '',
+      module: true,
+    })
   // Типы без методов тоже видны на схеме, их описание достаточно передать один раз на файл.
   if (types.length) symbols[0].types = types.map((type) => ({ ...type, uses: [...type.uses] }))
   return symbols.map((s) => ({

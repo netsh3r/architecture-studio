@@ -21,6 +21,7 @@ import {
   FolderOpen,
   RefreshCw,
   Maximize2,
+  Network,
 } from 'lucide-react'
 import '@xyflow/react/dist/style.css'
 import '@fontsource/ibm-plex-sans/latin-400.css'
@@ -55,6 +56,7 @@ import { arrange, edgeKey, makeNode, callEdges, operationEvidence } from '../sha
 import { pretty } from '../shared/scaffold.mjs'
 import { ProjectFiles, ProjectPane, useWorkspace } from './Workspace.jsx'
 import { ProjectDebug } from './flow/ProjectDebug.jsx'
+import { Architecture, ArchitectureSide, useHierarchy } from './Architecture.jsx'
 import { Rail, useLive } from './code/Live.jsx'
 import { Explorer, useC4, C4Side } from './C4.jsx'
 import { ReviewScope, ReviewSurface, useAudit, Mark } from './Review.jsx'
@@ -69,6 +71,7 @@ import '../styles/workspace.css'
 import '../styles/details.css'
 import '../styles/replay.css'
 const tabs = [
+  ...(projectId ? [['architecture', 'Архитектура', Network]] : []),
   ['map', 'Схема', Workflow],
   ['flow', 'Поток', Waypoints],
   ['c4', 'C4', Unplug],
@@ -125,7 +128,16 @@ function WorkingSheet({ reader, bus, canLocate, locate, children }) {
 function App() {
   const { s, edit, flush, reload } = useStudio()
   const [calls, setCalls] = useState(false)
-  const [tab, setTab] = useState('map')
+  const [proposal, propose] = useState(restorePreview)
+  const buildKey = 'kontur.analyze.' + projectId
+  const [walk] = useState(() => {
+    const saved = sessionStorage.getItem(buildKey)
+    if (!saved || proposal) return null
+    const job = JSON.parse(saved)
+    return job.stepwise || job.initialFile != null ? { play: true, ...job } : null
+  })
+  const [tab, setTab] = useState(projectId && !proposal && !walk ? 'architecture' : 'map')
+  const architecture = tab === 'architecture'
   const [sel, select] = useState('')
   const [insideId, enter] = useState('')
   const [trail, setTrail] = useState([])
@@ -133,8 +145,9 @@ function App() {
   const [side, drawer] = useState(false)
   const [from, start] = useState('')
 
-  const raw = useLive(s.model)
-  const audit = useAudit(raw, s)
+  const raw = useLive(s.model, architecture)
+  const audit = useAudit(raw, s, !architecture)
+  const hierarchy = useHierarchy(architecture && !!s.model)
   const live = { ...raw, functions: audit.functions }
   const run = useRun(s.model, tab === 'flow', Boolean(projectId))
   const [proof, selectProof] = useState(null)
@@ -152,19 +165,12 @@ function App() {
     c4.open(id)
     switchTo('c4')
   }
-  const [proposal, propose] = useState(restorePreview)
   const evidence = useMemo(
     () => (projectId && live.version ? operationEvidence(live.functions) : null),
     [live.version, live.functions],
   )
   const view = proposal ? proposal.next : observed.model
-  const buildKey = 'kontur.analyze.' + projectId
-  const initial = () => {
-    const saved = sessionStorage.getItem(buildKey)
-    if (!saved || proposal) return null
-    return { play: true, ...JSON.parse(saved) }
-  }
-  const player = useAssembly(view, live, initial)
+  const player = useAssembly(view, live, walk)
   useEffect(() => {
     sessionStorage.removeItem(buildKey)
     if (s.error || live.error) player.finish()
@@ -196,8 +202,8 @@ function App() {
   const [msg, note] = useState('')
   const timer = useRef()
   const [dark, theme] = useState(
-    (localStorage.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) ===
-      'dark',
+    (localStorage.theme ||
+      (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark',
   )
   useEffect(() => {
     document.documentElement.dataset.theme = localStorage.theme = dark ? 'dark' : 'light'
@@ -230,7 +236,8 @@ function App() {
     drawer(false)
   }
   const pickProject = () => {
-    if (draft || s.dirty || proposal) return report('Сначала примените или отмените изменения схемы.')
+    if (draft || s.dirty || proposal)
+      return report('Сначала примените или отмените изменения схемы.')
     show('projects')
   }
 
@@ -324,7 +331,8 @@ function App() {
     map = tab === 'map',
     project = tab === 'code'
   const layer = calls && !proposal ? callEdges(view, observed.functions) : verified
-  const previewUnit = proposal?.inner && s.model.nodes.find((node) => node.id === proposal.inner.unit)
+  const previewUnit =
+    proposal?.inner && s.model.nodes.find((node) => node.id === proposal.inner.unit)
   const selectedUnit = item?.id === insideId && item
   const inside = map && (proposal ? previewUnit : selectedUnit)
   const resource = isResource(inside) ? inside : null
@@ -513,13 +521,15 @@ function App() {
           {projectId && (
             <Tool
               icon={RefreshCw}
-              label="Обновить схему по коду"
-              disabled={!!proposal}
-              onClick={refreshMap}
+              label={architecture ? 'Переиндексировать проект' : 'Обновить схему по коду'}
+              disabled={!!proposal || (architecture && !!hierarchy.busy)}
+              onClick={architecture ? hierarchy.reload : refreshMap}
             />
           )}
         </div>
-        {tab === 'flow' && !projectId ? (
+        {architecture ? (
+          <ArchitectureSide data={hierarchy} close={() => drawer(false)} />
+        ) : tab === 'flow' && !projectId ? (
           lab.mode ? (
             <LabSide lab={lab} close={() => drawer(false)} />
           ) : lab.debug.run ? (
@@ -621,7 +631,9 @@ function App() {
           backToMap()
         }}
       >
-        {tab === 'flow' && projectId ? (
+        {architecture ? (
+          <Architecture data={hierarchy} version={live.version} copy={copy} report={report} />
+        ) : tab === 'flow' && projectId ? (
           <ProjectDebug
             model={view}
             live={live}
@@ -766,7 +778,14 @@ function App() {
             copy={copy}
           />
         ) : (
-          <Source m={m} draft={draft} setDraft={setDraft} edit={change} report={report} copy={copy} />
+          <Source
+            m={m}
+            draft={draft}
+            setDraft={setDraft}
+            edit={change}
+            report={report}
+            copy={copy}
+          />
         )}
       </WorkingSheet>
       {watching && (
@@ -789,6 +808,7 @@ function App() {
           m={m}
           path={s.file}
           root={s.root}
+          rulesPath={s.rulesPath}
           from={from}
           close={() => show('')}
           add={add}

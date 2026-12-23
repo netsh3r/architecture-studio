@@ -90,7 +90,8 @@ test('Обычный zsh записывает Node и Python без повтор
     throw error
   }
 
-  const output = await shell(env, 'node --test tests/notification.test.mjs')
+  // Node 26 сменил формат по умолчанию. Проверяем ровно один запуск по строке TAP.
+  const output = await shell(env, 'node --test --test-reporter=tap tests/notification.test.mjs')
   assert.equal(output.match(/ok 1 - /g)?.length, 1)
   assert.equal(project.runs.length, 1)
   const [first] = project.runs
