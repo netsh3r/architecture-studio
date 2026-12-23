@@ -875,13 +875,6 @@
     overflow: auto;
   }
 }
-.projectPicker .newDesign {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-.newDesign input {
-  width: 100%;
-}
 .description {
   display: grid;
   gap: 9px;
@@ -1156,16 +1149,6 @@
   overflow: auto;
   border-top: 1px solid var(--line);
   font-size: 13px;
-}
-.depthChoice {
-  display: grid;
-  gap: 6px;
-  font-size: 14px;
-}
-.depthChoice select {
-  font-size: 14px;
-  max-width: 100%;
-  padding: 8px;
 }
 @container (max-width:600px) {
   .mapBar > button.openReview span {

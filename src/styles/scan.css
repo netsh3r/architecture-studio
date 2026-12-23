@@ -158,26 +158,119 @@
 .indexProgress strong {
   color: var(--ink);
 }
-.indexProgress small,
-.analysisOption small,
-.projectPicker small {
+.indexProgress small {
   display: block;
   font-size: 13px;
   margin-block: 4px;
   font-weight: 400;
 }
-.dialogBody label.analysisOption {
-  display: flex;
-  align-items: start;
-  gap: 10px;
-  text-align: left;
+.analysisOptions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.analysisOptions small {
+  display: block;
+  font-size: 13px;
+  font-weight: 400;
+}
+.depthChoice small + small {
+  margin-top: 2px;
+}
+.depthChoice,
+.depthChoice legend {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-width: 0;
+}
+.depthChoice > div {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 10px 0 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+}
+.depthChoice label {
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+  padding: 8px 2px;
   cursor: pointer;
+}
+.depthChoice strong {
+  color: var(--ink);
+  font-size: 15px;
+}
+.depthChoice label:hover {
+  background: var(--hover);
+}
+.depthChoice label:has(:checked) {
+  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  box-shadow: 0 0 0 1px var(--accent);
   font-weight: 500;
 }
-.dialogBody .analysisOption input {
-  width: 17px;
-  height: 17px;
-  margin: 2px 0;
-  flex: none;
-  accent-color: var(--accent);
+.depthChoice label:has(:checked),
+.depthChoice label:has(:checked) strong {
+  color: var(--accent);
+}
+.depthChoice label:has(:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.analysisOption {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  cursor: pointer;
+}
+.analysisOption input {
+  appearance: none;
+  margin: 0;
+  padding: 3px;
+  width: 38px;
+  height: 22px;
+  background: color-mix(in srgb, var(--muted) 38%, var(--control));
+  border: 0;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.analysisOption input::before {
+  content: '';
+  display: block;
+  background: var(--paper);
+  box-shadow: var(--shadow);
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+}
+.analysisOption input:checked {
+  background: var(--accent);
+}
+.analysisOption input:checked::before {
+  margin-left: auto;
+}
+.projectPicker:disabled .analysisOptions {
+  opacity: 0.6;
+  pointer-events: none;
+}
+@media (max-width: 430px) {
+  .depthChoice > div {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .depthChoice label {
+    flex-direction: row;
+    min-height: 44px;
+    gap: 6px;
+  }
 }

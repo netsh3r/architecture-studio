@@ -4,39 +4,158 @@
   margin: -10px 0 8px;
 }
 .projectActions button,
-.projectPicker button,
 .projectPane button {
   min-height: 44px;
 }
 
+dialog:has(.projectPicker) {
+  width: min(520px, 94vw);
+}
+.dialogBody:has(> .projectPicker) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  padding: 22px 24px;
+}
+.dialogBody:has(> .projectPicker) h2 {
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+.dialogBody:has(> .projectPicker) .row button {
+  margin-right: -8px;
+  color: var(--muted);
+}
 .projectPicker {
   display: grid;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
   margin: 0;
   padding: 0;
   border: none;
   min-width: 0;
 }
-.projectPicker form {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
+.projectPicker small {
+  font-size: 13px;
+  font-weight: 400;
 }
-.projectPicker label,
-.projectPicker span,
-.projectPicker input {
+.projectPicker [role='alert'] {
+  color: var(--red);
+}
+.pickerActions {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 10px;
+}
+.pickerActions > :not(button) {
+  grid-column: 1 / -1;
+}
+.pickerActions > button {
+  min-height: 44px;
+  border-radius: 10px;
+}
+.pickerNew {
+  border: 1px solid var(--control);
+}
+.pickerActions > small {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+.pickerActions > small svg {
+  margin-top: 1px;
+}
+.pickerField {
+  display: flex;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--control);
+}
+.pickerField:has(input:focus) {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 16%, transparent);
+}
+.pickerField input {
+  flex: 1;
+  border: none;
+  outline: none;
+  padding: 4px 8px;
+}
+.pickerField button:not(.primary) {
+  color: var(--accent);
+}
+.pickerField button[disabled] {
+  color: var(--muted);
+  opacity: 0.68;
+  background: transparent;
+}
+.newDesign {
+  display: grid;
+  gap: 10px;
+}
+.newDesign > button {
+  justify-self: start;
+  margin-left: -9px;
+  color: var(--accent);
+}
+.newDesign label,
+.pickerProjects h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+.projectPicker > :is(.analysisOptions, .pickerProjects) {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.pickerProjects h3 {
+  margin-bottom: 6px;
+}
+.pickerProjects button {
+  width: 100%;
+  text-align: left;
+  gap: 12px;
+  padding: 8px;
+}
+.pickerProjects svg {
+  color: var(--muted);
+}
+.pickerProjects button > span {
   flex: 1;
   min-width: 0;
 }
-.projectPicker button:not(.primary) {
-  text-align: left;
-  justify-content: flex-start;
-}
-.projectPicker span small {
+.pickerProjects span > * {
   display: block;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.pickerDemo {
+  justify-self: center;
+  color: var(--accent);
+  margin-bottom: -6px;
+}
+@media (max-width: 480px) {
+  .dialogBody:has(> .projectPicker) {
+    padding: 14px 16px;
+    gap: 12px;
+  }
+  .pickerActions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pickerActions > button {
+    gap: 5px;
+    padding-inline: 6px;
+  }
+  .finderSuffix {
+    display: none;
+  }
+  .pickerField button {
+    min-height: 36px;
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 359px) {
+  .pickerActions {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .projectFiles {
@@ -96,8 +215,7 @@
   color: var(--accent);
   background: var(--hover);
 }
-.projectPane select,
-.projectPicker button {
+.projectPane select {
   max-width: 100%;
 }
 .connectGuide {

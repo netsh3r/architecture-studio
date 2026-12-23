@@ -1,14 +1,37 @@
 import React, { useState } from 'react'
 import { beginScan } from './Scan.jsx'
-import { FolderOpen, History, Waypoints, Plus, ChevronRight } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronRight,
+  FolderOpen,
+  History,
+  Plus,
+  ShieldCheck,
+  Waypoints,
+} from 'lucide-react'
 import { projectId, request } from './store.jsx'
 
 import { designKey, newDesign } from './design.mjs'
 
 const recentKey = 'kontur.recent'
 export const designId = location.hash.match(/^#design=([0-9a-f-]{36})$/)?.[1]
-export function NewProject({ open, close }) {
-  const [name, setName] = useState('')
+
+// При закрытии окна сохраняем только ввод и только до смены проекта или перезагрузки.
+const pickerDraft = { path: '', name: '' }
+function usePickerField(key) {
+  const [value, setValue] = useState(pickerDraft[key])
+  return [
+    value,
+    (text) => {
+      pickerDraft[key] = text
+      setValue(text)
+    },
+  ]
+}
+
+function NewProject({ open, toggle }) {
+  const [name, setName] = usePickerField('name')
   const [error, fail] = useState('')
   function create(event) {
     event.preventDefault()
@@ -22,64 +45,53 @@ export function NewProject({ open, close }) {
   }
   return open ? (
     <form onSubmit={create} className="newDesign">
-      <label>
-        Новый проект без кода
+      <button type="button" onClick={toggle}>
+        <ArrowLeft /> К выбору папки
+      </button>
+      <label htmlFor="design-name">Новый проект без кода</label>
+      <div className="pickerField">
         <input
           autoFocus
+          id="design-name"
           maxLength={64}
           placeholder="Название"
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-      </label>
-      <button className="primary" disabled={!name.trim()}>
-        Создать
-      </button>
+        <button className="primary" disabled={!name.trim()}>
+          Создать
+        </button>
+      </div>
       {error && <p role="alert">{error}</p>}
     </form>
   ) : (
-    <button onClick={close}>
-      <Plus />
-      Новый проект
+    <button className="pickerNew" onClick={toggle}>
+      <Plus /> Новый проект
     </button>
   )
 }
-export function Designs() {
-  const docs = Object.keys(localStorage)
+function savedDesigns() {
+  return Object.keys(localStorage)
     .filter((key) => key.startsWith(designKey('')) && key !== designKey(designId))
     .flatMap((key) => {
       try {
         const { id, title } = JSON.parse(localStorage.getItem(key))
-        return [{ id, title }]
+        return [{ id, name: title }]
       } catch {
         return []
       }
     })
-  return docs.map((doc) => (
-    <button
-      key={doc.id}
-      onClick={() => {
-        location.hash = 'design=' + doc.id
-      }}
-    >
-      <Waypoints />
-      <span>
-        {doc.title}
-        <small>Проект без кода</small>
-      </span>
-      <ChevronRight />
-    </button>
-  ))
 }
 
 export function ProjectPicker({ start, close, report }) {
   const [creating, create] = useState(false)
   const [explain, setExplain] = useState(false)
   const [depth, setDepth] = useState(2)
-  const [path, setPath] = useState('')
+  const [path, setPath] = usePickerField('path')
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
   const recent = JSON.parse(localStorage.getItem(recentKey) || '[]')
+  const projects = [...recent.filter((item) => item.id !== projectId), ...savedDesigns()]
 
   async function openFolder(folder) {
     setError('')
@@ -123,48 +135,71 @@ export function ProjectPicker({ start, close, report }) {
 
   return (
     <fieldset className="projectPicker" disabled={!!progress}>
-      <NewProject open={creating} close={() => create(true)} />
-      <Designs />
-      <AnalysisOption value={explain} change={setExplain} depth={depth} choose={setDepth} />
-      <button className="primary" onClick={() => openFolder()}>
-        <FolderOpen /> Выбрать папку в Finder
-      </button>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault()
-          openFolder(path.trim())
-        }}
-      >
-        <label>
-          Или вставьте путь к проекту
-          <input
-            value={path}
-            placeholder="~/Projects/…"
-            onChange={(event) => setPath(event.target.value)}
-          />
-        </label>
-        <button disabled={!path.trim()}>Открыть</button>
-      </form>
-      {typeof progress === 'string' && progress && <p role="status">{progress}</p>}
-      {error && (
-        <p role="alert" className="danger">
-          {error}
-        </p>
-      )}
-      <small>Код не запускается. Схема хранится отдельно от исходников.</small>
-      {recent
-        .filter((item) => item.id !== projectId)
-        .map((item) => (
-          <button key={item.id} title={item.root} onClick={() => openFolder(item.root)}>
-            <History />
+      <div className="pickerActions">
+        {!creating && (
+          <button className="primary" autoFocus onClick={() => openFolder()}>
+            <FolderOpen />
             <span>
-              {item.name}
-              <small>{item.root}</small>
+              Выбрать папку<span className="finderSuffix"> в Finder</span>
             </span>
           </button>
-        ))}
+        )}
+        <NewProject open={creating} toggle={() => create(!creating)} />
+        {!creating && (
+          <>
+            <form
+              className="pickerField"
+              onSubmit={(event) => {
+                event.preventDefault()
+                openFolder(path.trim())
+              }}
+            >
+              <input
+                aria-label="Путь к папке проекта"
+                value={path}
+                placeholder="Путь к папке"
+                onChange={(event) => setPath(event.target.value)}
+              />
+              <button disabled={!path.trim()}>
+                Открыть <ArrowRight />
+              </button>
+            </form>
+            {progress && <p role="status">{progress}</p>}
+            {error && <p role="alert">{error}</p>}
+            <small>
+              <ShieldCheck /> Код не запускается. Схема хранится отдельно от исходников.
+            </small>
+          </>
+        )}
+      </div>
+      {!creating && (
+        <AnalysisOption value={explain} change={setExplain} depth={depth} choose={setDepth} />
+      )}
+      {projects.length > 0 && (
+        <div className="pickerProjects">
+          <h3>Мои проекты</h3>
+          {projects.map(({ id, name, root }) => (
+            <button
+              key={id}
+              title={root || name}
+              onClick={() => {
+                if (root) openFolder(root)
+                else location.hash = 'design=' + id
+              }}
+            >
+              {root ? <History /> : <Waypoints />}
+              <span>
+                <span>{name}</span>
+                <small>{root || 'Проект без кода'}</small>
+              </span>
+              <ChevronRight />
+            </button>
+          ))}
+        </div>
+      )}
       {(projectId || designId) && (
         <button
+          className="pickerDemo"
           onClick={() => {
             location.hash = ''
           }}
@@ -176,31 +211,55 @@ export function ProjectPicker({ start, close, report }) {
   )
 }
 
+const levels = [
+  { label: 'Контекст', hint: 'Только общая схема. Блоки можно раскрыть вручную.' },
+  { label: 'Сервисы', hint: 'До приложений и сервисов. Компоненты можно раскрыть вручную.' },
+  { label: 'Компоненты', hint: 'До компонентов. Файлы можно открыть вручную.' },
+  { label: 'Код', hint: 'Все уровни, включая файлы, классы и методы.' },
+]
+
 export function AnalysisOption({ value, change, depth, choose }) {
+  const selected = levels[depth - 1] || levels[1]
   return (
-    <>
-      <label className="analysisOption">
-        <input type="checkbox" checked={value} onChange={(e) => change(e.target.checked)} />
-        <span>
-          Объяснять связи с помощью ИИ
-          <small>
-            Локально индексируются все уровни до методов. С этой опцией Codex получит связи и
-            фрагменты кода при первом анализе и раскрытии блоков.
-          </small>
-        </span>
-      </label>
+    <div className="analysisOptions">
       {choose && (
-        <label className="depthChoice">
-          Глубина пошагового разбора
-          <select value={depth} onChange={(e) => choose(Number(e.target.value))}>
-            <option value="1">C1 · Только общая картина</option>
-            <option value="2">C2 · До приложений и сервисов</option>
-            <option value="3">C3 · До компонентов</option>
-            <option value="4">C4 · До классов и методов</option>
-          </select>
-          <small>При первом открытии блока. Дальше можно погружаться вручную.</small>
-        </label>
+        <fieldset className="depthChoice">
+          <legend>Глубина пошагового разбора</legend>
+          <div>
+            {levels.map((level, i) => (
+              <label key={level.label}>
+                <input
+                  className="srOnly"
+                  type="radio"
+                  name="depth"
+                  value={i + 1}
+                  checked={level === selected}
+                  onChange={() => choose(i + 1)}
+                />
+                <strong>C{i + 1}</strong>
+                {level.label}
+              </label>
+            ))}
+          </div>
+          <small aria-live="polite">{selected.hint}</small>
+          <small>Контур всегда индексирует код локально, вплоть до методов.</small>
+        </fieldset>
       )}
-    </>
+      <label className="analysisOption">
+        Объяснять связи с помощью ИИ
+        <input
+          type="checkbox"
+          role="switch"
+          aria-label="Объяснять связи с помощью ИИ"
+          aria-describedby="analysis-hint"
+          checked={value}
+          onChange={(e) => change(e.target.checked)}
+        />
+        <small id="analysis-hint">
+          Если включить эту опцию, при первом анализе и раскрытии блоков Codex получит связи и
+          фрагменты кода.
+        </small>
+      </label>
+    </div>
   )
 }
