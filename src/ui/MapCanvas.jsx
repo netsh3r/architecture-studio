@@ -339,7 +339,7 @@ function MovableGraph({
       const frame = layout.frames?.find((f) => f.key === node.frameKey)
       const x = frame
         ? Math.max(frame.x + 5, Math.min(node.x, frame.x + frame.width - node.w - 5))
-        : node.w
+        : layout.frames && node.w
           ? layout.nodes.find((n) => n.id === node.id).x
           : node.x
       const y = frame
@@ -544,8 +544,17 @@ export function MapLevel({ data, edit, report }) {
   const previous = view.trail.at(-2)
   const full = position === last
   function choose(id, bus) {
-    if (!id || busy) return
+    if (busy) return
+    if (state.highlight && (!id || bus)) change({ highlight: undefined, selection: '' })
+    if (!id) return
     if (bus) {
+      if (bus.ends) {
+        return inspect('links', {
+          title: bus.title,
+          boundary: 'outputs',
+          items: bus.edges.flatMap((e) => e.items),
+        })
+      }
       const name = frame.nodes.find((n) => n.id === bus.owner).name
       return inspect('links', {
         id: bus.owner,
@@ -585,7 +594,14 @@ export function MapLevel({ data, edit, report }) {
             ids: target.selection ? [target.selection] : [],
             writing: cursor ? undefined : target.selection || view.scope,
           }
-        : { ids: data.fresh || [] }
+        : {
+            ids: data.fresh || [],
+            lines: state.highlight
+              ? frame.edges
+                  .filter((e) => e.items.some((item) => item.id === state.highlight))
+                  .map(edgeKey)
+              : undefined,
+          }
   function exportMap() {
     if (data.exportMap) return data.exportMap()
     request('/hierarchy', { action: 'export', signature: view.signature, snapshot: data.snapshot })

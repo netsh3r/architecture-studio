@@ -142,6 +142,40 @@ function columnsFor(items, port, i, links, focus, attachments) {
   return [first, last].filter((col) => col.length)
 }
 
+const contextCard = { w: 212, h: 88 }
+
+// На C1 оставляем место под ту же рамку C2. Приложения появятся только по клику.
+export function contextLayout(view, nodes, edges, narrow) {
+  const system = nodes.find((n) => n.kind === 'system')
+  if (
+    !view.outline ||
+    !system ||
+    nodes.some((n) => !['system', 'person', 'external'].includes(n.kind))
+  )
+    return
+  const person = nodes.find((n) => n.kind === 'person')
+  const { nodes: inside, links } = view.outline
+  const canvas = { person, levels: [{ ...system, level: 'C2', nodes: inside }], links }
+  const plan = nestedLayout({ canvas }, [], '', false, narrow)
+  const reserve = plan.frames[0]
+  const positions = new Map(
+    plan.nodes.filter((n) => n.depth < 0).map((n) => [n.id, { x: n.x, y: n.y }]),
+  )
+  positions.set(system.id, {
+    x: (reserve.w - contextCard.w) / 2,
+    y: positions.get(person?.id)?.y ?? (reserve.h - contextCard.h) / 2,
+  })
+  if (nodes.some((n) => !positions.has(n.id))) return
+  return {
+    nodes: nodes.map((n) => ({ ...n, ...positions.get(n.id), ...contextCard, depth: -1 })),
+    edges,
+    reserve,
+    compact: true,
+    horizontal: true,
+    narrow,
+  }
+}
+
 export function nestedLayout(view, internal, selection, all, narrow) {
   const { canvas } = view
   const levels = canvas.levels.map((l, i) => ({
@@ -281,15 +315,16 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     if (frame && source.x >= frame.x && source.x + source.w <= frame.x + frame.w) n.x = source.x
   }
   const target = ids.get(links.find((e) => e.type === 'ENTRY')?.to)
-  for (const p of people) place(leaf(p, null, -1), -w - gap, target?.y ?? (system.h - h) / 2)
+  const outside = (n) => ({ ...leaf(n, null, -1), ...contextCard })
+  const entryY = target ? target.y + target.h / 2 : system.h / 2
+  for (const p of people) place(outside(p), -contextCard.w - gap, entryY - contextCard.h / 2)
   const source = ids.get(
     links.find((l) => external.some((n) => n.id === l.to) && ids.has(l.from))?.from,
   )
-  const start = Math.max(
-    0,
-    (source?.y ?? system.h / 2 - h / 2) - ((external.length - 1) * (h + dy)) / 2,
-  )
-  external.forEach((n, i) => place(leaf(n, null, -1), system.w + gap, start + i * (h + dy)))
+  const center = levels.length === 1 || !source ? entryY : source.y + source.h / 2
+  const step = contextCard.h + dy
+  const start = Math.max(0, center - contextCard.h / 2 - ((external.length - 1) * step) / 2)
+  external.forEach((n, i) => place(outside(n), system.w + gap, start + i * step))
   for (const n of nodes) ids.set(n.id, n)
   const live = new Set(nodes.filter((n) => !n.overflow).map((n) => n.id))
   const shown = links.filter(
@@ -300,12 +335,13 @@ export function nestedLayout(view, internal, selection, all, narrow) {
         ids.has(l.from) &&
         ids.has(l.to)),
   )
-  const visible = visibleConnections(shown, ids, selection, view.highlight)
+  // Выбор конкретной связи не раскрывает заодно прочие импорты её источника.
+  const visible = visibleConnections(shown, ids, view.highlight ? '' : selection, view.highlight)
   const linked = new Set(visible.flatMap((l) => [l.from, l.to]))
   const degree = new Map()
   for (const l of links) for (const id of [l.from, l.to]) degree.set(id, (degree.get(id) || 0) + 1)
   for (const n of nodes) {
-    if (!linked.has(n.id) && !n.planned) {
+    if (n.depth >= 0 && !linked.has(n.id) && !n.planned) {
       n.connectionHint = degree.has(n.id) ? 'Связи · ' + degree.get(n.id) : 'Связи не найдены'
     }
   }

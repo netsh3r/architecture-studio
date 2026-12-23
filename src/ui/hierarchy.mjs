@@ -1,4 +1,4 @@
-import { nestedLayout } from './nested.mjs'
+import { contextLayout, nestedLayout } from './nested.mjs'
 import { arrange, edgeKey } from '../shared/graph.mjs'
 
 // Два независимых канала для навигации и предпросмотра. Отмена действует и после разбора JSON.
@@ -400,7 +400,9 @@ export function buildSequence(view, selection = '', all = false, narrow = false)
   const source = around ? neighborsView(graph, expanded) : { nodes: view.nodes, links: internal }
   const edges = routes(source.links, view.analysis)
   const nodes = source.nodes.map((n) => diagramNode(n, view.analysis))
-  const model = placement(nodes, edges, around && graph.current.id)
+  const model =
+    (view.level === 'C1' && !around && contextLayout(view, nodes, edges, narrow)) ||
+    placement(nodes, edges, around && graph.current.id)
   if (view.level === 'C1') model.horizontal = true
   if (expanded) includeLevel(view, model)
   const steps = expanded

@@ -352,10 +352,20 @@ function localView(map, scope = '') {
     }
   }
   if (scope === '@context') {
-    const view = localView(map)
+    const view = slice(map, '')
+    const person = map.context?.nodes.find((n) => n.kind === 'person')
+    const entry = person?.source && view.nodes.find((n) => n.source?.file === person.source.file)
     return {
       ...view,
       ...map.context,
+      // Только геометрия следующего уровня, без исходников и ссылок на методы.
+      outline: {
+        nodes: view.nodes.map(({ id, kind }) => ({ id, kind })),
+        links: [
+          ...(entry ? [{ from: person.id, to: entry.id, type: 'ENTRY', count: 1 }] : []),
+          ...view.links.map(({ from, to, type, count }) => ({ from, to, type, count })),
+        ],
+      },
       scope,
       level: 'C1',
       trail: view.trail.slice(0, 1),

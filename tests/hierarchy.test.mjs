@@ -420,6 +420,20 @@ test('C1 содержит границу системы, вход и внешн�
   const inside = await request({ scope: context.nodes.find((n) => n.expandable).id })
   assert.equal(inside.level, 'C2')
   assert.deepEqual(inside.nodes, view.nodes)
+  const exterior = (model) =>
+    model.nodes
+      .filter((n) => ['person', 'external'].includes(n.kind))
+      .map(({ id, x, y, w, h, depth, tech }) => ({ id, x, y, w, h, depth, tech }))
+  for (const width of [false, true, 'small']) {
+    const closed = buildSequence(context, '', false, width).model
+    const opened = buildSequence(inside, '', false, width).model
+    assert.deepEqual(exterior(opened), exterior(closed))
+    assert.equal(closed.reserve.w, opened.frames[0].w)
+    assert.equal(closed.reserve.h, opened.frames[0].h)
+    assert.ok(exterior(closed).every((n) => n.depth === -1 && n.tech))
+  }
+  assert.ok(context.outline.nodes.every((n) => !n.source))
+  assert.ok(context.outline.links.every((l) => !l.refs))
   assert.equal((await request({ action: 'export' })).context.nodes[1].id, '@system')
   assert.deepEqual(
     (await request({ scope: '@context', action: 'packet' })).nodes.find((n) => n.kind === 'system')
@@ -1473,6 +1487,93 @@ test('Шина ведёт пять веток в один вход API и не �
   assert.equal(out.incoming, false)
   assert.equal(out.owner, 'shell')
   assert.equal(out.edges.length, 4)
+})
+
+test('Между раскрытыми интерфейсом и API одна шина, у каждого конца только его вызовы', () => {
+  const frames = [
+    { key: '', scope: '@context', depth: 0, x: 0, y: 0, width: 940, height: 720 },
+    { key: 'web', scope: '', depth: 1, x: 30, y: 120, width: 300, height: 450 },
+    { key: 'api', scope: '', depth: 1, x: 410, y: 80, width: 500, height: 620 },
+    { key: 'file', scope: 'api', depth: 2, x: 440, y: 240, width: 320, height: 420 },
+  ].map((f) => ({ ...f, name: f.key, header: 60 }))
+  const box = (id, frameKey, x, y) => [id, { id, frameKey, x, y, w: 78, h: 42 }]
+  const boxes = new Map([
+    box('projects', 'web', 220, 250),
+    box('outcomes', 'web', 220, 370),
+    box('demo', 'web', 220, 490),
+    box('sprints', 'api', 525, 180),
+    box('get', 'file', 550, 370),
+    box('create', 'file', 550, 490),
+  ])
+  const http = (source, target) => ({ source, target, label: 'HTTP' })
+  const edges = [
+    http('outcomes', 'get'),
+    http('demo', 'create'),
+    http('outcomes', 'sprints'),
+    http('projects', 'get'),
+    http('demo', 'sprints'),
+  ]
+  const other = [
+    http('sprints', 'demo'),
+    { ...http('projects', 'create'), label: 'Импорт' },
+    { ...http('projects', 'sprints'), estimated: true },
+    { ...http('sprints', 'create'), both: true },
+  ]
+  const routes = nestedRoutes([...edges, ...other], boxes, frames)
+  const { bus } = routes.get(edges[0])
+  assert.deepEqual(bus.edges, edges)
+  assert.equal(bus.ends.length, 6)
+  assert.equal(bus.ends.filter((end) => end.incoming).length, 3)
+  assert.ok(edges.every((e) => routes.get(e).bus === bus))
+  assert.ok(other.every((e) => routes.get(e).bus !== bus))
+  const x = Number(bus.spine.match(/^M([\d.]+)/)[1])
+  assert.ok(x > 330 && x < 410)
+  for (const end of bus.ends) {
+    const links = edges.filter((e) => (end.incoming ? e.target : e.source) === end.owner)
+    assert.deepEqual(end.edges, links)
+    assert.deepEqual(
+      end.traces,
+      links.map((e) => routes.get(e).trace[0]),
+    )
+    assert.equal(end.points.at(-1).x, x)
+    assert.equal(end.points.length, 2)
+    assert.ok(!end.path.includes('NaN'))
+  }
+  assert.equal(new Set(bus.ends.map((end) => end.y)).size, bus.ends.length)
+  const singles = [edges[0], edges[1]]
+  const separate = nestedRoutes(singles, boxes, frames)
+  assert.ok(singles.every((e) => !separate.get(e).bus))
+})
+
+test('Подсветка одного HTTP-запроса не разворачивает соседний импорт компонента', () => {
+  const node = (id, kind = 'component') => ({ id, name: id, kind })
+  const link = (from, to, type = 'IMPORTS') => ({
+    id: from + '-' + to,
+    from,
+    to,
+    type,
+    count: 1,
+    refs: [],
+  })
+  const view = {
+    level: 'C3',
+    nodes: [node('shell'), node('outcomes'), node('demo')],
+    links: [link('shell', 'outcomes'), link('shell', 'demo'), link('outcomes', 'demo')],
+    canvas: {
+      person: node('person', 'person'),
+      links: [link('person', 'shell', 'ENTRY'), link('outcomes', 'api', 'HTTP_REQUEST')],
+      levels: [
+        { ...node('system'), level: 'C2', nodes: [node('web', 'client'), node('api', 'service')] },
+        { ...node('web'), level: 'C3' },
+      ],
+    },
+  }
+  const ids = (selection, highlight) =>
+    buildSequence({ ...view, highlight }, selection).model.links.map((l) => l.id)
+  assert.ok(ids('outcomes').includes('outcomes-demo'))
+  const route = ids('outcomes', 'outcomes-api')
+  assert.ok(route.includes('outcomes-api'))
+  assert.deepEqual(route, ids(''))
 })
 
 test('Раскрытие на месте сохраняет центр на экране, ручной масштаб и соседние блоки', () => {

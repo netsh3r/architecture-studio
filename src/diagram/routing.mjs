@@ -335,13 +335,22 @@ function roundedPath(best) {
 
 // Общая вертикаль проходит в свободном промежутке между колонками.
 // Узел на другой стороне рамки может выйти к ней через зазор между рядами.
-function busTap(peer, x, obstacles, taken) {
+function busTap(peer, x, obstacles, taken, stagger = false) {
   const sign = Math.sign(x - peer.x)
-  const port = ports(peer, sign > 0 ? 'right' : 'left', 0)
+  const side = sign > 0 ? 'right' : 'left'
+  const port = ports(peer, side, 0)
   const free = (points) =>
     !taken.some((y) => Math.abs(y - points.at(-1).y) < 20) && !blocked(points, obstacles)
   const straight = [port, { x, y: peer.y }]
   if (free(straight)) return straight
+  // С противоположной стороны может быть почти совпадающий вход.
+  // Разнесём точки соединения без дополнительного изгиба линии.
+  if (stagger)
+    for (const shift of [-12, 12, -22, 22]) {
+      if (Math.abs(shift) > peer.h - 12) continue
+      const branch = [ports(peer, side, shift), { x, y: peer.y + shift }]
+      if (free(branch)) return branch
+    }
   const blockers = obstacles.filter((b) => blocked(straight, [b]))
   const gaps = [peer, ...blockers]
     .flatMap((b) => [b.y - b.h - 22, b.y + b.h + 22])
@@ -356,8 +365,117 @@ function busTap(peer, x, obstacles, taken) {
   }
 }
 
-// Все ответвления остаются отдельными рёбрами для выбора и подсветки.
-// У общей части только один наконечник, а в местах слияния — точки.
+// Две крайние ветви загибаются в ствол. Остальные входят под прямым углом.
+function verticalBus(x, taps, obstacles, frames, tracks) {
+  const rows = taps.toSorted((a, b) => a.y - b.y)
+  const top = rows[0],
+    bottom = rows.at(-1)
+  const spine = [
+    { x, y: top.y },
+    { x, y: bottom.y },
+  ]
+  if (blocked(spine, obstacles) || alongBorder(spine, frames) || sharesTrack(spine, tracks)) return
+  tracks.push(spine, ...rows.map((t) => t.points))
+  const bend = (row, next) => {
+    const d = next.y - row.y
+    if (Math.abs(d) < 6) return row.y
+    const y = row.y + Math.sign(d) * Math.min(24, Math.abs(d) / 2)
+    row.turn = { x, y }
+    return y
+  }
+  const start = bend(top, rows[1])
+  const end = bend(bottom, rows.at(-2))
+  return {
+    spine: 'M' + x + ' ' + start + ' V' + end,
+    dots: [...new Set(rows.filter((t) => !t.turn).map((t) => t.y))].map((y) => ({ x, y })),
+  }
+}
+
+function arm(tap, reverse) {
+  const path = tap.turn ? [...tap.points, tap.turn] : tap.points
+  return roundedPath(reverse ? path.toReversed() : path)
+}
+
+// Если раскрыты обе стороны, группируем вызовы по границе соседних рамок.
+// Ветви хранят только исходные пары, без выдуманных связей «каждый с каждым».
+function frameBuses(candidates, boxes, frames, routes, tracks) {
+  if (frames.length < 3) return
+  const byKey = new Map(frames.map((f) => [f.key, f]))
+  const groups = new Map()
+  for (const { owner, peer, edge, incoming, sign } of candidates) {
+    if (incoming || edge.both) continue
+    let a = byKey.get(owner.frameKey)
+    let b = byKey.get(peer.frameKey)
+    while (a && b && a.scope !== b.scope) {
+      if (a.depth >= b.depth) a = byKey.get(a.scope)
+      else b = byKey.get(b.scope)
+    }
+    if (!a || !b || a === b) continue
+    const left = sign > 0 ? a : b
+    const right = sign > 0 ? b : a
+    const lo = left.x + left.width
+    const hi = right.x
+    if (hi - lo < 36) continue
+    const key = JSON.stringify([a.key, b.key, edge.label, edge.delta, edge.estimated])
+    if (!groups.has(key)) groups.set(key, { a, b, lo, hi, edges: [] })
+    groups.get(key).edges.push(edge)
+  }
+  const obstacles = [...boxes.values(), ...headers(frames)]
+  for (const { a, b, lo, hi, edges } of groups.values()) {
+    if (edges.length < 3) continue
+    const sources = Map.groupBy(edges, (e) => e.source)
+    const targets = Map.groupBy(edges, (e) => e.target)
+    if (
+      sources.size < 2 ||
+      targets.size < 2 ||
+      (edges.length === sources.size && edges.length === targets.size)
+    )
+      continue
+    const ends = [sources, targets].flatMap((side, i) =>
+      Array.from(side, ([owner, links]) => ({ owner, incoming: i === 1, edges: links })),
+    )
+    for (const ratio of [0.5, 0.32, 0.68]) {
+      const x = lo + (hi - lo) * ratio
+      const taps = new Map()
+      for (const end of ends) {
+        const peer = boxes.get(end.owner)
+        const points = busTap(
+          peer,
+          x,
+          obstacles.filter((box) => box !== peer),
+          Array.from(taps.values(), (t) => t.y),
+          true,
+        )
+        if (!points) break
+        taps.set(end.owner, { ...end, points, y: points.at(-1).y })
+      }
+      if (taps.size !== ends.length) continue
+      const branches = [...taps.values()]
+      const trunk = verticalBus(x, branches, obstacles, frames, tracks)
+      if (!trunk) continue
+      const bus = {
+        ...trunk,
+        edges,
+        ends: branches,
+        title: edges[0].label + ' · ' + a.name + ' → ' + b.name,
+      }
+      for (const end of branches) {
+        end.path = arm(end, end.incoming)[0]
+        end.traces = []
+      }
+      for (const edge of edges) {
+        const from = taps.get(edge.source)
+        const to = taps.get(edge.target)
+        const trace = roundedPath([...from.points, ...to.points.toReversed()])
+        from.traces.push(trace[0])
+        to.traces.push(trace[0])
+        routes.set(edge, { bus, trace })
+      }
+      break
+    }
+  }
+}
+
 function connectBus(group, boxes, frames, routes, tracks, offset) {
   const { owner, sign, incoming } = group[0]
   const start = owner.x + sign * owner.w
@@ -381,49 +499,21 @@ function connectBus(group, boxes, frames, routes, tracks, offset) {
     if (taps.length < 2) continue
     const joint = { x, y: port.y }
     const main = { points: [port, joint], y: port.y }
-    const rows = [...taps, main].sort((a, b) => a.y - b.y)
-    const top = rows[0],
-      bottom = rows.at(-1)
-    const spine = [
-      { x, y: top.y },
-      { x, y: bottom.y },
-    ]
     if (
       blocked(
         [port, joint],
         obstacles.filter((b) => b !== owner),
-      ) ||
-      blocked(spine, obstacles) ||
-      alongBorder(spine, frames) ||
-      sharesTrack(spine, tracks)
+      )
     )
       continue
-
-    tracks.push(
-      spine.map((p) => ({ ...p })),
-      ...rows.map((t) => t.points),
-    )
-    // Две крайние ветви загибаются в ствол. Остальные входят под прямым углом.
-    const bend = (row, next, index) => {
-      const d = next.y - row.y
-      if (Math.abs(d) < 6) return
-      const length = Math.sign(d) * Math.min(24, Math.abs(d) / 2)
-      row.turn = { x, y: row.y + length }
-      spine[index].y += length
-    }
-    bend(top, rows[1], 0)
-    bend(bottom, rows.at(-2), 1)
-    const arm = (tap, reverse) => {
-      const path = tap.turn ? [...tap.points, tap.turn] : tap.points
-      return roundedPath(reverse ? path.toReversed() : path)
-    }
+    const trunk = verticalBus(x, [...taps, main], obstacles, frames, tracks)
+    if (!trunk) continue
     const bus = {
+      ...trunk,
       owner: owner.id,
       incoming,
       edges: taps.map((t) => t.edge),
       stem: arm(main, incoming)[0],
-      spine: 'M' + x + ' ' + spine[0].y + ' V' + spine[1].y,
-      dots: [...new Set(rows.filter((t) => !t.turn).map((t) => t.y))].map((y) => ({ x, y })),
     }
     for (const tap of taps) {
       const path = tap.y === joint.y ? [...tap.points, port] : [...tap.points, joint, port]
@@ -449,6 +539,7 @@ export function nestedRoutes(edges, boxes, frames) {
     candidates.push({ edge, owner: b, peer: a, sign: -sign, incoming: true })
     candidates.push({ edge, owner: a, peer: b, sign, incoming: false })
   }
+  frameBuses(candidates, boxes, frames, routes, tracks)
   const groups = Map.groupBy(candidates, ({ edge, owner, sign, incoming }) =>
     JSON.stringify([
       owner.id,

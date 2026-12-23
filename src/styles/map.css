@@ -293,9 +293,30 @@
 .levelGraph .react-flow__edge {
   cursor: pointer;
 }
+.levelGraph .frameBus {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: -1;
+}
+.levelGraph .frameBus :is(.branchStem, .busTap) {
+  pointer-events: visibleStroke;
+  cursor: pointer;
+}
+.levelGraph [data-neighborhood] .frameBus {
+  opacity: 0.18;
+}
+.levelGraph .frameBus:has(.busTap:hover) :is(.branchStem, .busTap) {
+  opacity: 0.3;
+}
+.levelGraph .graph:has(.busTap:hover) .busFlow {
+  visibility: hidden;
+}
 .levelGraph .react-flow__edge:hover:not(:has(.branchStem:hover)) > .react-flow__edge-path,
 .levelGraph .branchStem:hover .react-flow__edge-path,
-.levelGraph .react-flow__edge:hover:not(:has(.branchStem:hover)) .branchTrace {
+.levelGraph .react-flow__edge:hover:not(:has(.branchStem:hover)) .branchTrace,
+.levelGraph .frameBus .branchTrace {
   stroke: var(--accent) !important;
   stroke-width: 3;
 }
@@ -304,7 +325,8 @@
   pointer-events: none;
   visibility: hidden;
 }
-.levelGraph .react-flow__edge:hover:not(:has(.branchStem:hover)) .branchTrace {
+.levelGraph .react-flow__edge:hover:not(:has(.branchStem:hover)) .branchTrace,
+.levelGraph .frameBus .branchTrace {
   visibility: visible;
 }
 .mapScope {
@@ -1366,18 +1388,26 @@
 .trackedFolder [role='alert'] {
   color: var(--red);
 }
+.levelGraph .block.longName .badge {
+  display: grid;
+}
+.levelGraph .block.longName:not(.nestedBlock) small {
+  display: block;
+}
 .levelGraph .nestedBlock {
   border-radius: 13px;
-  padding: 10px 12px;
-  gap: 10px;
-  justify-content: flex-start;
+  padding: 5px;
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+  gap: 4px;
 }
 .levelGraph .nestedBlock:has(.drillCue) {
   border-color: var(--control);
 }
 .levelGraph .nestedBlock .badge {
-  width: 29px;
-  height: 29px;
+  width: 23px;
+  height: 23px;
   border-radius: 8px;
 }
 .levelGraph .nestedBlock .badge svg {
@@ -1387,13 +1417,16 @@
 .levelGraph .nestedBlock .drillCue {
   width: 15px;
   height: 15px;
+  position: absolute;
+  right: 7px;
+  top: 8px;
 }
 .levelGraph .nestedBlock.codeName strong {
   hyphens: none;
 }
 .levelGraph .nestedBlock strong,
 .mapLevel .levelGraph .nestedBlock.longName.denseName > div strong {
-  font-size: var(--label-size);
+  font-size: min(var(--label-size), 18px);
   line-height: 1.18;
   -webkit-line-clamp: 2;
   overflow: hidden;
@@ -1402,43 +1435,9 @@
 .mapLevel .levelGraph .nestedBlock small {
   display: none;
 }
-.levelGraph [data-overview] .nestedBlock,
-.levelGraph [data-compact] .nestedBlock {
-  flex-direction: column;
-  justify-content: center;
-  padding: 6px 5px;
-  text-align: center;
-  gap: 5px;
-}
-.levelGraph :is([data-overview], [data-compact]) .nestedBlock .badge {
-  width: 23px;
-  height: 23px;
-}
-.levelGraph :is([data-overview], [data-compact]) .nestedBlock .drillCue {
-  position: absolute;
-  right: 7px;
-  top: 8px;
-}
-.levelGraph :is([data-overview], [data-compact]) .nestedBlock > div:has(strong) {
+.levelGraph .nestedBlock > div:has(strong) {
   flex: initial;
   width: 100%;
-}
-.levelGraph [data-tiny] .nestedBlock .badge {
-  display: none;
-}
-.levelGraph [data-tiny] .nestedBlock .drillCue {
-  display: none;
-}
-.levelGraph [data-tiny] .nestedBlock {
-  padding: 5px;
-}
-.levelGraph [data-mini] .nestedBlock.entryBlock strong {
-  hyphens: none;
-  letter-spacing: -0.8px;
-  font-size: 21px;
-}
-.levelGraph [data-tiny] .nestedBlock:has(.drillCue) {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
 }
 .levelGraph [data-tiny] .layerFrame {
   padding: 10px 11px;
@@ -1658,11 +1657,16 @@
   display: block;
   font-size: 13px;
   line-height: 1.2;
-  margin-top: 4px;
+  margin-top: 2px;
   white-space: normal;
 }
-.mapLevel .nestedBlock:has(.connectionHint) .badge {
-  display: none;
+.levelGraph .nestedBlock:has(.connectionHint) {
+  padding: 2px 5px;
+  gap: 2px;
+}
+.levelGraph .nestedBlock:has(.connectionHint) .badge {
+  height: 20px;
+  width: 20px;
 }
 .levelGraph .layerFrame[data-long] button > span,
 .levelGraph .layerFrame[data-kind='file'] button > span,
@@ -1682,19 +1686,13 @@
 .levelGraph [data-mini] .layerFrame[data-kind='class'] button {
   font-size: 21px;
 }
-.mapLevel .levelGraph [data-tiny] .nestedBlock strong {
-  -webkit-line-clamp: 3;
-  hyphens: none;
-  overflow-wrap: anywhere;
-}
-.mapLevel .levelGraph [data-tiny] .nestedBlock.longName strong,
-.mapLevel .levelGraph [data-tiny] .nestedBlock.codeName strong {
-  font-size: 19px;
+.mapLevel .levelGraph .nestedBlock:is(.longName, .codeName) > div strong {
+  font-size: 15px;
   line-height: 1.16;
   letter-spacing: -0.25px;
 }
-.mapLevel .levelGraph [data-mini] .nestedBlock:has(.connectionHint) strong {
-  font-size: 18px;
+.mapLevel .levelGraph .nestedBlock:has(.connectionHint) > div strong {
+  font-size: 15px;
 }
 @container (max-width:1060px) {
   .canvasApp .mapBar:has(.fileModes) .followCode .followDetail,

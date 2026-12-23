@@ -75,7 +75,7 @@ export function Tool({ icon: Icon, label, ...props }) {
 function Block({ data: { n, tall, language, diagram } }) {
   const person = n.kind === 'person'
   let style = person ? 'block entryBlock' : 'block'
-  if (n.w) style += ' nestedBlock'
+  if (n.w && n.depth !== -1) style += ' nestedBlock'
   if (n.kind === 'file' && n.name.length >= 16) style += ' codeName'
   if (n.planned) style += ' plannedBlock'
   if (!person && n.name.length > 20) style += ' longName'
@@ -209,6 +209,54 @@ function branchPath(p) {
   })
 }
 
+// У большой схемы React Flow убирает рёбра за пределами экрана. Общая
+// шина должна оставаться видимой, даже если первая пара узлов ушла из окна.
+function FrameBus({ bus, style, inspect }) {
+  const [hovered, point] = useState()
+  const active = bus.ends.find((end) => end.owner === hovered)
+  const arrowId = React.useId()
+  const markerEnd = 'url(#' + arrowId + ')'
+  function click(event, part) {
+    event.stopPropagation()
+    inspect(part)
+  }
+  return (
+    <svg className="frameBus" width="1" height="1">
+      <defs>
+        <marker id={arrowId} markerWidth="5" markerHeight="5" refX="5" refY="2.5" orient="auto">
+          <path d="M0 0 L5 2.5 L0 5Z" fill={style.stroke} style={{ fill: 'context-stroke' }} />
+        </marker>
+      </defs>
+      <g className="branchStem" onClick={(event) => click(event, bus)}>
+        <BaseEdge path={bus.spine} interactionWidth={16} style={style} />
+        {bus.dots.map((p) => (
+          <circle key={p.y} cx={p.x} cy={p.y} r="3.3" fill={style.stroke} />
+        ))}
+      </g>
+      {bus.ends.map((end) => (
+        <g
+          key={end.owner}
+          className="busTap"
+          data-end={end.owner}
+          onPointerEnter={() => point(end.owner)}
+          onPointerLeave={() => point(undefined)}
+          onClick={(event) => click(event, end)}
+        >
+          <BaseEdge
+            path={end.path}
+            style={style}
+            markerEnd={end.incoming ? markerEnd : undefined}
+            interactionWidth={16}
+          />
+        </g>
+      ))}
+      {active?.traces.map((d) => (
+        <path key={d} className="branchTrace" d={d} markerEnd={markerEnd} />
+      ))}
+    </svg>
+  )
+}
+
 function BusStem({ bus, style, markerEnd, inspect }) {
   return (
     <g
@@ -242,6 +290,7 @@ function Link(p) {
   const { hot, reverse, playing, speed, step, wiring } = p.data
   const bus = wiring?.bus
   const trace = bus && (hot || p.selected || p.data.trace)
+  if (bus?.ends && !trace) return null
   const [path, x, y] =
     (trace ? wiring.trace : wiring?.arm) ||
     p.data.busRoute ||
@@ -267,7 +316,7 @@ function Link(p) {
   }
   return (
     <>
-      {p.data.stem && (
+      {p.data.stem && !bus.ends && (
         <BusStem
           bus={bus}
           style={trace ? p.style : style}
@@ -600,7 +649,15 @@ export function Canvas({
       const large = data.n.context && id !== '@empty'
       const w = data.n.w / 2 || (large ? 126 : 106)
       const h = data.n.h / 2 || (large ? 56 : 44)
-      result.set(id, { id, x: position.x + w, y: position.y + h, w, h, overflow: data.n.overflow })
+      result.set(id, {
+        id,
+        x: position.x + w,
+        y: position.y + h,
+        w,
+        h,
+        overflow: data.n.overflow,
+        frameKey: data.n.frameKey,
+      })
     }
     // Зарезервировать место под ещё не показанные блоки, в том числе для обхода стрелок.
     for (const n of layout?.nodes || []) {
@@ -608,7 +665,15 @@ export function Canvas({
       const p = point(n, tall)
       const w = n.w / 2 || 106,
         h = n.h / 2 || 44
-      result.set(n.id, { id: n.id, x: p.x + w, y: p.y + h, w, h, overflow: n.overflow })
+      result.set(n.id, {
+        id: n.id,
+        x: p.x + w,
+        y: p.y + h,
+        w,
+        h,
+        overflow: n.overflow,
+        frameKey: n.frameKey,
+      })
     }
     return result
   }, [nodes, layout, tall])
@@ -640,10 +705,21 @@ export function Canvas({
         const reveal = hot || selected
         const direction = directionOf(e, focus)
         if (bundled && (focus || !reveal)) return null
-        const idleClass = bundled ? 'busFlow' : undefined
+        const wire = wiring?.get(e)
+        const activeRoute = hot && wire?.bus?.ends
+        const idleClass = bundled || wire?.bus?.ends ? 'busFlow' : undefined
         const emphasis = direction && { stroke: 'var(--' + direction + ')', strokeWidth: 3 }
         const arrow = direction && 'url(#' + focus.prefix + direction + ')'
-        const wire = wiring?.get(e)
+        const lineStyle = {
+          strokeWidth: 1.75,
+          strokeDasharray: e.delta === 'added' || e.proof || e.estimated ? '7 5' : undefined,
+          stroke:
+            e.delta === 'removed'
+              ? 'var(--red)'
+              : e.delta || e.entry || e.proof || e.fn
+                ? 'var(--accent)'
+                : '#87949f',
+        }
 
         const lane = bundled
           ? 0
@@ -667,6 +743,7 @@ export function Canvas({
             tall,
             boxes,
             wiring: wire,
+            busStyle: lineStyle,
             stem: wire?.bus?.edges[0] === e,
             trace: direction && focus.id !== wire?.bus?.owner,
             inspectBus: (bus) => pick(edgeKey(e), bus),
@@ -692,19 +769,14 @@ export function Canvas({
           interactionWidth: 30,
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            width: 18,
-            height: 18,
-            color: e.entry || selected ? 'var(--accent)' : '#87949f',
+            width: activeRoute ? 11 : 18,
+            height: activeRoute ? 11 : 18,
+            color: e.entry || selected || activeRoute ? 'var(--accent)' : '#87949f',
           },
           style: {
-            strokeWidth: 1.75,
-            strokeDasharray: e.delta === 'added' || e.proof || e.estimated ? '7 5' : undefined,
-            stroke:
-              e.delta === 'removed'
-                ? 'var(--red)'
-                : e.delta || e.entry || e.proof || e.fn || selected
-                  ? 'var(--accent)'
-                  : '#87949f',
+            ...lineStyle,
+            ...(activeRoute && { strokeWidth: 3 }),
+            ...(selected && e.delta !== 'removed' && { stroke: 'var(--accent)' }),
             ...emphasis,
           },
           label:
@@ -740,20 +812,13 @@ export function Canvas({
     if (layout?.nodes.length) {
       const points = layout.nodes
         .filter((n) => !n.overflow || !automatic)
-        .map((n) => point(n, tall))
-      const xs = points.map((p) => p.x),
-        ys = points.map((p) => p.y)
-      const outer = layout.frames?.[0]
-      const x = Math.min(outer?.x ?? Infinity, ...xs),
-        y = Math.min(outer?.y ?? Infinity, ...ys)
-      const width = Math.max(
-        (outer?.width || 0) - x,
-        Math.max(...xs) + (layout.nodes[0].w || 212) - x,
-      )
-      const height = Math.max(
-        (outer?.height || 0) - y,
-        Math.max(...ys) + (layout.nodes[0].h || 88) - y,
-      )
+        .map((n) => ({ ...point(n, tall), w: n.w || 212, h: n.h || 88 }))
+      const outer = layout.frames?.[0] || layout.reserve
+      if (outer) points.push(outer)
+      const x = Math.min(...points.map((p) => p.x)),
+        y = Math.min(...points.map((p) => p.y))
+      const width = Math.max(...points.map((p) => p.x + p.w)) - x
+      const height = Math.max(...points.map((p) => p.y + p.h)) - y
       const host = graph.current
       if (!host?.clientWidth || !host.clientHeight) return
       let zoom = Math.max(
@@ -767,7 +832,7 @@ export function Canvas({
       const frame = layout.activeFrame
       // На большом холсте сохраняем читаемым открытый блок. Весь граф
       // остаётся доступен панорамированием и по кнопке «Вписать в окно».
-      if (automatic === true && frame && zoom < 0.48) {
+      if (automatic === true && frame?.depth > 0 && zoom < 0.48) {
         const center = layout.nodes.find((n) => n.id === sel && n.frameKey === frame.key)
         zoom = Math.min(1, Math.max(0.64, (host.clientWidth - 80) / Math.max(frame.width, 600)))
         const px = center
@@ -823,6 +888,13 @@ export function Canvas({
     if (layout) {
       if (cameraScope.current !== cameraKey) {
         cameraScope.current = cameraKey
+        // У C1 и C2 общая область. Сохранённая камера нужна при загрузке
+        // проекта, но не должна подменять текущую в момент раскрытия.
+        if (
+          (previous?.reserve && layout.frames?.length === 1) ||
+          (layout.reserve && previous?.frames?.length === 1)
+        )
+          return
         // При первом автоматическом обзоре помещаем на холст всю систему.
         // Дальше раскрываем именно тот блок, который был в поле зрения.
         const anchor =
@@ -1025,6 +1097,16 @@ export function Canvas({
         onPaneClick={() => pick('')}
       >
         <ViewportPortal>
+          {edges.map(({ id, data }) =>
+            data.stem && data.wiring.bus.ends ? (
+              <FrameBus
+                key={id}
+                bus={data.wiring.bus}
+                style={data.busStyle}
+                inspect={data.inspectBus}
+              />
+            ) : null,
+          )}
           <DirectionPaths focus={focus} buses={buses} boxes={bounds} />
           {!plainLinks && (
             <BusLayer
