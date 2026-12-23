@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { CodeText, useSyntax } from './CodeText.jsx'
 import { projectId, request } from '../store.jsx'
+import { lineMeaning } from '../../shared/change-meaning.mjs'
 
 export const Writing = React.createContext(null)
 
@@ -30,10 +31,13 @@ export function explainLine(text, fn) {
     return `Начальное значение ${state[1]} — ${state[3] || 'undefined'}. Его меняет ${state[2]}().`
   const handler = code.match(/onClick=\{\(\)\s*=>\s*([\w.]+\([^)]*\))\}/)
   if (handler) return 'При нажатии вызывает ' + handler[1] + '.'
+  const meaning = lineMeaning(code, fn.language, fn.continuation)
+  if (meaning) return meaning
   const declaration = code.match(/\b(?:function|def|func|fn)\s+(\w+)/)
   if (declaration) return 'Объявляет функцию ' + declaration[1] + '.'
-  const variable = code.match(/^(?:const|let|var|final)\s+(\w+)/)
-  if (variable) return 'Объявляет переменную ' + variable[1] + '.'
+  const variable = code.match(/^(?:const|let|var|final)\s+(\w+)\s*=\s*([^;]+);?$/)
+  if (variable && variable[2].length < 120 && !/[({[]$/.test(variable[2]))
+    return 'В ' + variable[1] + ' сохраняется значение ' + variable[2] + '.'
   if (/^if\b/.test(code)) return 'Проверяет условие и выбирает следующую ветку.'
   if (/^return\b/.test(code)) return 'Завершает вызов и передаёт результат вызывающему коду.'
   if (/\bawait\b/.test(code)) return 'Ожидает завершения асинхронной операции.'

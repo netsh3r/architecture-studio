@@ -293,9 +293,19 @@
 .levelGraph .react-flow__edge {
   cursor: pointer;
 }
-.levelGraph .react-flow__edge:hover path.react-flow__edge-path {
+.levelGraph .react-flow__edge:hover:not(:has(.branchStem:hover)) > .react-flow__edge-path,
+.levelGraph .branchStem:hover .react-flow__edge-path,
+.levelGraph .react-flow__edge:hover:not(:has(.branchStem:hover)) .branchTrace {
   stroke: var(--accent) !important;
   stroke-width: 3;
+}
+.levelGraph .branchTrace {
+  fill: none;
+  pointer-events: none;
+  visibility: hidden;
+}
+.levelGraph .react-flow__edge:hover:not(:has(.branchStem:hover)) .branchTrace {
+  visibility: visible;
 }
 .mapScope {
   position: absolute;
@@ -932,6 +942,27 @@
 .reasonRequest small {
   display: block;
 }
+.reasonRequest label {
+  flex-flow: row nowrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  cursor: pointer;
+  padding-block: 8px;
+}
+.reasonRequest input[type='checkbox'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.changeLog .changeReason p {
+  margin-block: 6px;
+}
+.changeLog .mapDiff {
+  margin-block: 12px;
+}
 
 .mapBar .openReview:not(.deferred),
 .fileModes [aria-pressed='true'] {
@@ -1357,6 +1388,9 @@
   width: 15px;
   height: 15px;
 }
+.levelGraph .nestedBlock.codeName strong {
+  hyphens: none;
+}
 .levelGraph .nestedBlock strong,
 .mapLevel .levelGraph .nestedBlock.longName.denseName > div strong {
   font-size: var(--label-size);
@@ -1630,11 +1664,15 @@
 .mapLevel .nestedBlock:has(.connectionHint) .badge {
   display: none;
 }
+.levelGraph .layerFrame[data-long] button > span,
 .levelGraph .layerFrame[data-kind='file'] button > span,
 .levelGraph .layerFrame[data-kind='class'] button > span {
   white-space: normal;
   overflow-wrap: anywhere;
   line-height: 1.2;
+}
+.levelGraph .layerFrame[data-long] button small span {
+  display: none;
 }
 .levelGraph .layerFrame[data-kind='file'] button small,
 .levelGraph .layerFrame[data-kind='class'] button small {

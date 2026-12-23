@@ -18,6 +18,7 @@ import { Badge, Tool } from './Canvas.jsx'
 import { FileTree } from './Scan.jsx'
 import { AnalysisOption } from './ProjectPicker.jsx'
 import { explainLine } from './code/Replay.jsx'
+import { ChangeExplanation } from './Changes.jsx'
 import {
   latestRequest,
   neighborhood,
@@ -604,13 +605,20 @@ export function Inspect({ data, report }) {
           <strong>
             {content.file}:{content.line}
           </strong>
-          <p>
-            {explainLine(content.lines[content.line - content.start], {
-              name: content.file,
-              module: true,
-              language: content.language,
-            })}
-          </p>
+          {content.change ? (
+            <div className="changeLog">
+              <ChangeExplanation row={content.change} />
+            </div>
+          ) : (
+            <p>
+              {explainLine(content.lines[content.line - content.start], {
+                name: content.file,
+                module: true,
+                language: content.language,
+                continuation: content.lines.slice(content.line - content.start + 1),
+              })}
+            </p>
+          )}
           <pre ref={snippet} className="mapCode">
             {content.lines.map((line, i) => (
               <span key={i} data-hit={i + content.start === content.line}>

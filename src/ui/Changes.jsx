@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { Radio, LocateFixed, ArrowRight, ArrowLeft } from 'lucide-react'
 import { Tool } from './Canvas.jsx'
-import { explainLine } from './code/Replay.jsx'
 import { request } from './store.jsx'
 import { latestRequest } from './hierarchy.mjs'
 
@@ -29,13 +28,15 @@ function Diff({ lines, total, start, sign }) {
   )
 }
 
-function ChangeDetail({ data, row }) {
+function ChangeDetail({ data, row, automatic }) {
   const [note, show] = useState(row.note)
   const [error, fail] = useState('')
   const [reason, setReason] = useState(row.hypothesis)
   const [busy, wait] = useState(false)
   const [analysis] = useState(latestRequest)
+  const [attempted, markAttempt] = useState(false)
   function analyze() {
+    markAttempt(true)
     wait(true)
     fail('')
     analysis.start(
@@ -45,18 +46,35 @@ function ChangeDetail({ data, row }) {
       () => wait(false),
     )
   }
-  useEffect(() => () => analysis.cancel(), [analysis, data.view.liveVersion])
+  useEffect(() => {
+    wait(false)
+    return () => analysis.cancel()
+  }, [analysis, data.view.liveVersion, automatic])
   const actual = data.view.liveVersion === row.version
   useEffect(() => {
-    if (!actual || !row.added) return
+    if (!actual || !row.added || row.note) return
     const channel = latestRequest()
     channel.start(
       (signal) => request('/hierarchy', { action: 'note', id: row.id }, signal),
       show,
-      fail,
+      (message) => {
+        show(null)
+        fail(message)
+      },
     )
     return () => channel.cancel()
   }, [row.id, actual])
+  const formatting = row.meaning?.formatting
+  const canExplain = actual && !formatting && (!note?.why || !note?.goal) && !reason
+  const waitingForNote = actual && row.added > 0 && note === undefined
+  // При серии сохранений разбираем только остановившийся на экране участок.
+  useEffect(() => {
+    if (!automatic || !canExplain || attempted || waitingForNote || document.hidden) return
+    const timer = setTimeout(() => {
+      if (!document.hidden) analyze()
+    }, 1800)
+    return () => clearTimeout(timer)
+  }, [automatic, canExplain, attempted, waitingForNote, row.id])
   const place = [
     row.unitName,
     row.origin
@@ -66,17 +84,6 @@ function ChangeDetail({ data, row }) {
     row.type,
     row.method && row.method + '()',
   ].filter(Boolean)
-  const added = row.after[row.focusLine - row.line]
-  // Показываем дословный комментарий отдельно от объяснения агента.
-  const comment = !row.range && added?.match(/^\s*(?:\/\/|#|--)\s+(.+)$/)?.[1]
-  const interpretation =
-    added &&
-    added !== '•••' &&
-    explainLine(added, {
-      module: !row.method,
-      name: row.method || row.file,
-      language: row.language,
-    })
   return (
     <>
       <h3>Где</h3>
@@ -118,77 +125,91 @@ function ChangeDetail({ data, row }) {
         </div>
       )}
       {!actual && <small>Снимок предыдущей версии</small>}
-      <h3>Что изменилось</h3>
-      {note?.what && <p>{note.what}</p>}
+      <ChangeExplanation row={row} note={note} reason={reason} />
+      {error && <p role="alert">{error}</p>}
       {row.range && <small>Показан диапазон замены с первой до последней изменённой строки.</small>}
       <div className="mapDiff">
         <Diff lines={row.before} total={row.removed} start={row.oldLine} sign="−" />
         <Diff lines={row.after} total={row.added} start={row.line} sign="+" />
       </div>
-      {!!row.hints?.length && <LogicHint hints={row.hints} row={row} />}
-      <h3>Зачем</h3>
-      {note ? (
-        <small>Follow Codex · совпадение по строке</small>
-      ) : comment ? (
+      {canExplain && (
+        <div className="reasonRequest">
+          {busy ? (
+            <button
+              onClick={() => {
+                analysis.cancel()
+                wait(false)
+              }}
+            >
+              Отменить объяснение
+            </button>
+          ) : (
+            <button onClick={analyze}>Объяснить правку с ИИ</button>
+          )}
+          {!data.following && (
+            <small>
+              Codex получит путь, имена и показанные строки до и после. Вывод ИИ будет отмечен как
+              предположение.
+            </small>
+          )}
+        </div>
+      )}
+    </>
+  )
+}
+
+export function ChangeExplanation({ row, note = row.note, reason = row.hypothesis }) {
+  const { text, effect, formatting } = row.meaning || {}
+  const hint = !text && !note?.what && !reason && !!row.hints?.length
+  const comment =
+    !row.range && row.after.map((s) => s.match(/^\s*(?:\/\/|#|--)\s+(.+)$/)?.[1]).find(Boolean)
+  return (
+    <>
+      {(text || note?.what || hint) && (
+        <h3>{formatting ? 'Только форматирование' : 'Что изменилось'}</h3>
+      )}
+      {note?.what && <p>{note.what}</p>}
+      {text && !note?.what && <p>{text}</p>}
+      {effect && (
         <p>
-          <strong>Комментарий в правке</strong>
-          {comment}
+          <strong>{formatting ? 'Как работает код' : 'Что это даёт'}</strong>
+          <br />
+          {effect}
         </p>
+      )}
+      {hint && <LogicHint hints={row.hints} row={row} />}
+      {note?.why || note?.goal ? (
+        <div className="changeReason">
+          <h3>Зачем</h3>
+          <small>
+            {note.source === 'cli'
+              ? 'Пояснение агента · CLI'
+              : 'Follow Codex · совпадение по строке'}
+          </small>
+          {note.why && <p>{note.why}</p>}
+          {note.goal && note.goal !== note.why && (
+            <p>
+              <strong>Для пользователя</strong>
+              <br />
+              {note.goal}
+            </p>
+          )}
+        </div>
       ) : (
-        <p>
-          {error ||
-            (actual && row.added && note === undefined
-              ? 'Ищу пояснение к строке…'
-              : 'Нет пояснения агента к этой правке.')}
-        </p>
+        comment && (
+          <p>
+            <strong>Комментарий в коде</strong>
+            <br />
+            {comment}
+          </p>
+        )
       )}
-      {note?.why && (
-        <p>
-          <strong>Техническая причина</strong>
-          <br />
-          {note.why}
-        </p>
-      )}
-      {!note?.why && !comment && interpretation && (
-        <p>
-          <strong>Как работает строка · по коду</strong>
-          <br />
-          {interpretation}
-        </p>
-      )}
-      <p>
-        <strong>Продуктовая цель</strong>
-        <br />
-        {note?.goal || 'Не указана.'}
-      </p>
-      {reason ? (
-        <div className="blockDetails">
-          <strong>Предположение ИИ</strong>
+      {reason && (
+        <div className="changeReason">
+          <h3>Возможная причина · версия ИИ</h3>
           <p>{reason.technical}</p>
           <p>{reason.product}</p>
         </div>
-      ) : (
-        actual &&
-        (!note?.why || !note?.goal) && (
-          <div className="reasonRequest">
-            {busy ? (
-              <button
-                onClick={() => {
-                  analysis.cancel()
-                  wait(false)
-                }}
-              >
-                Отменить объяснение
-              </button>
-            ) : (
-              <button onClick={analyze}>Объяснить правку с ИИ</button>
-            )}
-            <small>
-              Codex получит путь, имена и показанные строки до и после. Его вывод будет отмечен как
-              предположение.
-            </small>
-          </div>
-        )
       )}
     </>
   )
@@ -392,7 +413,7 @@ function Review({ data, leave }) {
   )
 }
 
-export function Changes({ data, leave }) {
+export function Changes({ data, leave, automatic, setAutomatic }) {
   const { pinned, pin, following, track, cursor } = data
   const rows = data.changes
   const row = rows.find((r) => r.id === pinned) || rows[0]
@@ -401,7 +422,7 @@ export function Changes({ data, leave }) {
   const log = React.useRef()
   React.useLayoutEffect(() => {
     if (following && log.current) log.current.parentElement.scrollTop = 0
-  }, [following, row?.id, cursor?.file])
+  }, [following, row?.id, pinned, cursor?.file])
   return (
     <div className="changeLog" ref={log}>
       {data.root && (
@@ -427,6 +448,22 @@ export function Changes({ data, leave }) {
         </strong>
         {pinned && <button onClick={() => pin()}>К последней</button>}
       </div>
+      {following && (
+        <div className="reasonRequest">
+          <label>
+            <input
+              type="checkbox"
+              checked={automatic}
+              onChange={(e) => setAutomatic(e.target.checked)}
+              aria-describedby="explainNote"
+            />
+            Объяснять правки с ИИ автоматически
+          </label>
+          <small id="explainNote">
+            Codex получит путь, имена и видимые строки до и после. Его вывод — предположение.
+          </small>
+        </div>
+      )}
       {!following && (
         <button className="trackStart" onClick={() => track(true)}>
           Следить на схеме
@@ -488,7 +525,9 @@ export function Changes({ data, leave }) {
         )
       ) : (
         <>
-          {following && !cursor && <ChangeDetail key={row.id} data={data} row={row} />}
+          {following && !cursor && (
+            <ChangeDetail key={row.id} data={data} row={row} automatic={following && automatic} />
+          )}
           <h3>Сохранения · {rows.length}</h3>
           <div className="changeList">
             {rows.map((r) => (
@@ -503,12 +542,15 @@ export function Changes({ data, leave }) {
                 </span>
                 <small>{clock.format(r.time)}</small>
                 <small>
-                  {labels[r.kind]} · +{r.added} −{r.removed}
+                  {r.meaning?.formatting ? 'Форматирование' : labels[r.kind]} · +{r.added} −
+                  {r.removed}
                 </small>
               </button>
             ))}
           </div>
-          {!following && <ChangeDetail key={row.id} data={data} row={row} />}
+          {!following && (
+            <ChangeDetail key={row.id} data={data} row={row} automatic={following && automatic} />
+          )}
         </>
       )}
       {following && data.view.review && (

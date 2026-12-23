@@ -3,6 +3,7 @@ import { readFileSync, renameSync, watch, writeFileSync } from 'node:fs'
 import {
   recordChanges,
   changeNote,
+  declareChange,
   explainChange,
   reviewedLines,
   editorPosition,
@@ -589,11 +590,15 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
   signal?.throwIfAborted()
   if (action === 'changes') return { version: index.version, changes: p.changes || [] }
   if (action === 'note') return changeNote(p, body.id)
+  if (action === 'agent-note') return declareChange(p, body.note)
   if (action === 'file-notes') {
     if (!index.entries.has(body.file)) throw Error('Файл недоступен')
     const notes = await followNotes(p, body.file)
     signal?.throwIfAborted()
     if (index !== p.index) throw Error('Файл изменился. Откройте подсказки ещё раз.')
+    for (const row of p.changes || [])
+      if (row.version === index.version && row.file === body.file && row.note?.source === 'cli')
+        notes[row.note.line] = row.note
     return Object.entries(notes).map(([line, note]) => ({ line: Number(line), ...note }))
   }
   const working = loadHierarchy(p, index)
@@ -663,10 +668,19 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     const lines = entry.text.split('\n')
     if (body.line > lines.length) throw Error('Строка вне файла')
     const start = Math.max(1, body.line - 4)
+    const change = p.changes?.find(
+      (row) =>
+        row.version === index.version &&
+        row.file === body.file &&
+        row.added &&
+        (body.line === row.focusLine || body.line === row.note?.line) &&
+        (row.meaning?.text || row.note || row.hypothesis),
+    )
     return {
       file: body.file,
       line: body.line,
       language: entry.language,
+      change,
       start,
       lines: lines.slice(start - 1, body.line + 12),
     }

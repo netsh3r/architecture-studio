@@ -34,7 +34,8 @@ import {
 } from 'lucide-react'
 import { kinds } from '../shared/model.mjs'
 import { edgeKey } from '../shared/graph.mjs'
-import { routeLink, routeNested } from '../diagram/routing.mjs'
+import { nestedRoutes, routeLink } from '../diagram/routing.mjs'
+import { branchViewport } from './nested.mjs'
 import { Mark, Review } from './Review.jsx'
 const icons = {
   class: Box,
@@ -90,8 +91,8 @@ function Block({ data: { n, tall, language, diagram } }) {
       <Mark id={n.id} />
       <div>
         <strong>
-          {diagram && /[_/]/.test(n.name)
-            ? n.name.split(/(?<=[_/])/).map((part, i) => (
+          {diagram && /[_/]|[a-z][A-Z]/.test(n.name)
+            ? n.name.split(/(?<=[_/])|(?<=[a-z])(?=[A-Z])/).map((part, i) => (
                 <React.Fragment key={i}>
                   {i > 0 && <wbr />}
                   {part}
@@ -118,6 +119,7 @@ const nodeTypes = {
       className="layerFrame"
       data-level={frame.level}
       data-kind={frame.kind}
+      data-long={frame.header >= 92 || undefined}
       data-current={frame.current || undefined}
     >
       <button
@@ -190,7 +192,6 @@ function branchPath(p) {
   const from = boxes.find((n) => n.id === p.source)
   const to = boxes.find((n) => n.id === p.target)
   if (!from || !to) return routeLink(p)
-  if (p.data.layers) return routeNested(from, to, boxes, p.data.layers)
   const sign = Math.sign(tall ? to.y - from.y : to.x - from.x)
   if (!sign || (tall ? Math.abs(to.y - from.y) < 95 : Math.abs(to.x - from.x) < 225))
     return routeLink(p)
@@ -208,14 +209,43 @@ function branchPath(p) {
   })
 }
 
+function BusStem({ bus, style, markerEnd, inspect }) {
+  return (
+    <g
+      className="branchStem"
+      onClick={(event) => {
+        event.stopPropagation()
+        inspect(bus)
+      }}
+    >
+      <BaseEdge path={bus.spine} interactionWidth={16} style={style} />
+      <BaseEdge
+        path={bus.stem}
+        interactionWidth={16}
+        style={style}
+        markerEnd={bus.incoming ? markerEnd : undefined}
+        markerStart={!bus.incoming && bus.edges[0].both ? markerEnd : undefined}
+      />
+      {bus.dots.map((p) => (
+        <circle key={p.y} cx={p.x} cy={p.y} r={3.3} fill={style.stroke} />
+      ))}
+    </g>
+  )
+}
+
 function Link(p) {
   const audit = React.useContext(Review)
   const badge = audit?.mark(p.id)
   const state = badge?.current.status
   const dashed = ['inferred', 'planned', 'unknown'].includes(state)
   const tint = { conflict: 'var(--red)', new: 'var(--accent)' }[state]
-  const { hot, reverse, playing, speed, step } = p.data
-  const [path, x, y] = p.data.busRoute || (p.data.branch ? branchPath(p) : routeLink(p))
+  const { hot, reverse, playing, speed, step, wiring } = p.data
+  const bus = wiring?.bus
+  const trace = bus && (hot || p.selected || p.data.trace)
+  const [path, x, y] =
+    (trace ? wiring.trace : wiring?.arm) ||
+    p.data.busRoute ||
+    (p.data.branch ? branchPath(p) : routeLink(p))
   const gap = Math.abs(p.targetX - p.sourceX)
   const short = !p.data.tall && Math.abs(p.sourceY - p.targetY) < 70
   const limit = p.data.branch
@@ -237,6 +267,17 @@ function Link(p) {
   }
   return (
     <>
+      {p.data.stem && (
+        <BusStem
+          bus={bus}
+          style={trace ? p.style : style}
+          markerEnd={p.data.arrow || p.markerEnd}
+          inspect={p.data.inspectBus}
+        />
+      )}
+      {bus && !trace && (
+        <path className="branchTrace" d={wiring.trace[0]} markerEnd={p.markerEnd} />
+      )}
       <BaseEdge
         {...{
           id: p.id,
@@ -244,8 +285,9 @@ function Link(p) {
           labelStyle: p.labelStyle,
           labelBgStyle: p.labelBgStyle,
           labelBgPadding: p.labelBgPadding,
-          markerEnd: reverse ? undefined : p.data.arrow || p.markerEnd,
-          markerStart: reverse || p.data.both ? p.markerEnd : undefined,
+          markerEnd: reverse || (bus?.incoming && !trace) ? undefined : p.data.arrow || p.markerEnd,
+          markerStart:
+            reverse || (p.data.both && (!bus || bus.incoming || trace)) ? p.markerEnd : undefined,
           interactionWidth: 24,
         }}
         path={path}
@@ -570,6 +612,10 @@ export function Canvas({
     }
     return result
   }, [nodes, layout, tall])
+  const wiring = useMemo(
+    () => (layout?.frames ? nestedRoutes(neighborhood.edges, bounds, layout.frames) : null),
+    [neighborhood.edges, bounds, layout?.frames],
+  )
   const edges = useMemo(() => {
     const boxes = [...bounds.values()]
     const singleColumn = tall && layout?.compact && boxes.every((box) => box.x === boxes[0].x)
@@ -597,6 +643,7 @@ export function Canvas({
         const idleClass = bundled ? 'busFlow' : undefined
         const emphasis = direction && { stroke: 'var(--' + direction + ')', strokeWidth: 3 }
         const arrow = direction && 'url(#' + focus.prefix + direction + ')'
+        const wire = wiring?.get(e)
 
         const lane = bundled
           ? 0
@@ -615,11 +662,14 @@ export function Canvas({
             arrow,
             observed: Boolean(e.proof),
             branch: layout?.compact,
-            layers: layout?.frames,
             singleColumn,
             both: e.both,
             tall,
             boxes,
+            wiring: wire,
+            stem: wire?.bus?.edges[0] === e,
+            trace: direction && focus.id !== wire?.bus?.owner,
+            inspectBus: (bus) => pick(edgeKey(e), bus),
             busRoute: bundled && busRoute(buses, bounds, e.source, e.target),
             shift: bundled ? 0 : (lane - (count - 1) / 2) * spacing,
           },
@@ -658,14 +708,16 @@ export function Canvas({
             ...emphasis,
           },
           label:
-            (bundled && hot) || (layout?.frames && (!e.caption || layout.narrow)) ? '' : shortLabel,
+            wire?.bus || (bundled && hot) || (layout?.frames && (!e.caption || layout.narrow))
+              ? ''
+              : shortLabel,
           labelStyle: { fontSize: layout ? 16 : 14, fontWeight: 500, fill: 'var(--muted)' },
           labelBgStyle: { fill: 'var(--paper)' },
           labelBgPadding: [6, 4],
         }
       })
       .filter(Boolean)
-  }, [m, neighborhood, sel, active, tall, buses, bounds, focus, layout])
+  }, [m, neighborhood, sel, active, tall, buses, bounds, focus, layout, wiring, pick])
   const follow = active?.follow && (active.writing || tall || m.nodes.length > 10)
   const focusIds = active?.writing ? writingNeighborhood(m, active.writing, tall) : active?.ids
   const focusKey = follow ? JSON.stringify([...new Set(focusIds)]) : ''
@@ -682,7 +734,6 @@ export function Canvas({
     }
   }, [focusKey, tall, active?.writing, destination, follow])
   const layoutRef = React.useRef(layout)
-  layoutRef.current = layout
   const fit = (automatic = false) => {
     if (automatic !== true) manualCamera.current = !!cameraKey
     const layout = layoutRef.current
@@ -766,10 +817,29 @@ export function Canvas({
     })
   }
   React.useLayoutEffect(() => {
+    const previous = layoutRef.current
+    layoutRef.current = layout
     if (pinned) return
     if (layout) {
       if (cameraScope.current !== cameraKey) {
         cameraScope.current = cameraKey
+        // При первом автоматическом обзоре помещаем на холст всю систему.
+        // Дальше раскрываем именно тот блок, который был в поле зрения.
+        const anchor =
+          flow && (manualCamera.current || previous?.frames?.length > 1)
+            ? branchViewport(
+                previous,
+                layout,
+                flow.getViewport(),
+                graph.current,
+                !manualCamera.current,
+              )
+            : undefined
+        if (anchor) {
+          manualCamera.current = true
+          flow.setViewport(anchor)
+          return
+        }
         manualCamera.current = !!camera
         if (camera) flow?.setViewport(camera)
       }
@@ -789,6 +859,9 @@ export function Canvas({
     layout?.narrow,
     cameraKey,
   ])
+  React.useLayoutEffect(() => {
+    layoutRef.current = layout
+  }, [layout])
   // Список или слежение могут выбрать блок за пределами окна. Видимый блок
   // оставляем на месте, даже если выделение изменило набор подсвеченных стрелок.
   React.useLayoutEffect(() => {

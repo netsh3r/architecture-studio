@@ -87,7 +87,7 @@ function FileNotes({ data }) {
       fail,
     )
     return () => channel.cancel()
-  }, [reading, view.file])
+  }, [reading, view.file, view.liveVersion])
   return (
     <section className="fileNotes">
       <button onClick={() => read(!reading)} aria-expanded={reading}>
@@ -100,7 +100,7 @@ function FileNotes({ data }) {
         ) : !notes ? (
           <small>Ищу пояснения…</small>
         ) : !notes.length ? (
-          <small>Нет записей Follow Codex, совпадающих со строками этого файла.</small>
+          <small>Для текущих строк файла пояснений агента пока нет.</small>
         ) : (
           notes.map((n) => (
             <div key={n.line}>
@@ -248,6 +248,10 @@ function BuildPanel({ data, plan, frame, position, running, choose, showCode }) 
 
 function MapDock({ data, mode, select, report, discussion, children }) {
   const { dialog, view } = data
+  const [automatic, setAutomatic] = useState(false)
+  useEffect(() => {
+    if (!data.following) setAutomatic(false)
+  }, [data.following])
   const titles = {
     code: 'Строка в исходнике',
     find: 'Поиск по проекту',
@@ -286,7 +290,12 @@ function MapDock({ data, mode, select, report, discussion, children }) {
         ) : active === 'links' ? (
           <Connections data={data} />
         ) : active === 'changes' ? (
-          <Changes data={data} leave={() => select('build')} />
+          <Changes
+            data={data}
+            leave={() => select('build')}
+            automatic={automatic}
+            setAutomatic={setAutomatic}
+          />
         ) : (
           children
         )}
@@ -534,8 +543,17 @@ export function MapLevel({ data, edit, report }) {
   }, [busy])
   const previous = view.trail.at(-2)
   const full = position === last
-  function choose(id) {
+  function choose(id, bus) {
     if (!id || busy) return
+    if (bus) {
+      const name = frame.nodes.find((n) => n.id === bus.owner).name
+      return inspect('links', {
+        id: bus.owner,
+        boundary: bus.incoming ? 'inputs' : 'outputs',
+        title: (bus.incoming ? 'Входящие' : 'Исходящие') + ' · ' + name,
+        items: bus.edges.flatMap((e) => e.items),
+      })
+    }
     const edge = frame.edges.find((e) => edgeKey(e) === id)
     if (edge) {
       const local = view.nodes.some((n) => n.id === edge.source) ? edge.source : edge.target

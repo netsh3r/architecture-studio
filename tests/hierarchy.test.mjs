@@ -21,7 +21,9 @@ import {
 import { scan } from '../src/server/repository.mjs'
 import { editorPosition } from '../src/server/changes.mjs'
 import { logicHints } from '../src/server/review.mjs'
-import { routeBetween, routeNested } from '../src/diagram/routing.mjs'
+import { branchViewport } from '../src/ui/nested.mjs'
+import { changeMeaning, lineMeaning } from '../src/shared/change-meaning.mjs'
+import { nestedRoutes, routeBetween, routeNested } from '../src/diagram/routing.mjs'
 
 const example = {
   'backend/pyproject.toml': '[project]\nname="demo"',
@@ -1429,4 +1431,203 @@ test('Чат отклоняет выдуманные ссылки, удален�
     /план изменился/,
   )
   assert.equal(await readFile(p.file, 'utf8'), before)
+})
+
+test('Шина ведёт пять веток в один вход API и не склеивает обратную связь', () => {
+  const box = (id, x, y) => [id, { id, x, y, w: 76, h: 40 }]
+  const boxes = new Map([box('shell', 0, 0), box('api', 495, -35), box('log', 735, 35)])
+  const edges = [{ source: 'shell', target: 'api', label: 'HTTP' }]
+  for (const y of [-195, -65, 65, 195]) {
+    const caller = 'view' + y
+    boxes.set(...box(caller, 220, y))
+    edges.push({ source: caller, target: 'api', label: 'HTTP' })
+  }
+  const back = { source: 'api', target: 'shell', label: 'Ответ' }
+  const external = { source: 'api', target: 'log', label: 'HTTP' }
+  const all = [...edges, back, external]
+  const frames = [{ x: -100, y: -360, width: 457, height: 640, header: 70 }]
+  const plans = nestedRoutes(all, boxes, frames)
+  const { bus } = plans.get(edges[0])
+  assert.ok(bus.incoming)
+  assert.equal(bus.owner, 'api')
+  assert.deepEqual(bus.edges, edges)
+  assert.equal(plans.get(back).bus, undefined)
+  assert.equal(plans.get(external).bus, undefined)
+  // У обратной связи свой выход из API, на 20 пикселей ниже общего входа.
+  assert.match(bus.stem, /L414 -55$/)
+  assert.doesNotMatch(plans.get(back).arm[0], /^M414 -55 /)
+  const x = Number(bus.spine.match(/^M([\d.]+)/)[1])
+  assert.ok(x > 367 && x < 414)
+  for (const edge of edges) {
+    const item = plans.get(edge)
+    assert.equal(item.bus, bus)
+    assert.match(item.trace[0], /L414 -55$/)
+    assert.doesNotMatch(item.arm[0], /L414 -55$/)
+  }
+  const next = nestedRoutes(edges.slice(1), boxes, frames)
+  assert.equal(next.get(edges[1]).bus.edges.length, 4)
+  const outgoing = edges
+    .slice(1)
+    .map((e) => ({ source: 'shell', target: e.source, label: 'Вызов' }))
+  const out = nestedRoutes(outgoing, boxes, frames).get(outgoing[0]).bus
+  assert.equal(out.incoming, false)
+  assert.equal(out.owner, 'shell')
+  assert.equal(out.edges.length, 4)
+})
+
+test('Раскрытие на месте сохраняет центр на экране, ручной масштаб и соседние блоки', () => {
+  const n = (id, kind = 'component') => ({ id, name: id, kind })
+  const items = [n('shell'), n('demo'), n('projects'), n('reports'), n('outcomes')]
+  const entry = (to) => ({ from: 'user', to, type: 'ENTRY', count: 1, refs: [] })
+  const levels = [
+    { ...n('system', 'system'), level: 'C2', nodes: [n('web', 'client'), n('api', 'service')] },
+    { ...n('web', 'client'), level: 'C3', nodes: items, topology: [entry('shell')] },
+  ]
+  const canvas = { levels, links: [entry('shell')], person: n('user', 'person') }
+  const web = buildSequence({ level: 'C3', nodes: items, links: [], canvas }, '', false, true).model
+  const files = [n('main.js', 'file'), n('data.js', 'file'), n('api.js', 'file')]
+  const child = { ...n('shell'), level: 'C4', nodes: files }
+  const expanded = { ...canvas, levels: [...levels, child], links: [entry('main.js')] }
+  const shell = buildSequence(
+    { level: 'C4', nodes: files, links: [], canvas: expanded },
+    '',
+    false,
+    true,
+  ).model
+  const block = web.nodes.find((n) => n.id === 'shell')
+  const frame = shell.activeFrame
+  assert.equal(frame.y + frame.h / 2, block.y + block.h / 2)
+  for (const peer of items.slice(1))
+    assert.ok(shell.nodes.find((n) => n.id === peer.id).x > frame.x + frame.w)
+  const host = { clientWidth: 1240, clientHeight: 840 }
+  const v = { x: 312, y: 38, zoom: 0.87 }
+  const next = branchViewport(web, shell, v, host)
+  const center = (p, n) => [p.x + (n.x + n.w / 2) * p.zoom, p.y + (n.y + n.h / 2) * p.zoom]
+  assert.deepEqual(center(next, frame), center(v, block))
+  assert.equal(next.zoom, v.zoom)
+  const restored = branchViewport(shell, web, next, host)
+  assert.deepEqual(center(restored, block), center(v, block))
+  assert.equal(branchViewport(web, web, v, host), undefined)
+  assert.equal(branchViewport(web, shell, { ...v, x: -2000 }, host), undefined)
+  const edge = branchViewport(web, shell, { ...v, x: -60, y: -200 }, host)
+  assert.ok(edge.x + frame.x * edge.zoom >= 12)
+  assert.ok(edge.y + frame.y * edge.zoom >= 60)
+})
+
+test('Контур объясняет условие фильтра и отделяет пробелы от изменения логики', () => {
+  const before =
+    'const below = items.filter((n) => n !== root && resource({kind:attachments.get(n.id)}))'
+  const after =
+    'const below = items.filter((n) => n !== root && resource({ kind: attachments.get(n.id) }))'
+  const compare = (a, b) =>
+    changeMeaning({ before: [a], after: [b], removed: 1, added: 1, language: 'JavaScript' })
+  const brief = compare(before, after)
+  assert.equal(brief.formatting, true)
+  assert.match(brief.effect, /below.*items.*root.*resource.*kind.*attachments.*n.id/)
+  const updated = compare(
+    before,
+    "const below = items.filter((n) => n !== root && n.kind === 'cache')",
+  )
+  assert.ok(!updated.formatting)
+  assert.match(updated.text, /Раньше.*resource.*Теперь.*cache/)
+  assert.ok(!compare('return "a b"', 'return "ab"').formatting)
+  assert.ok(!compare('return x', 'return\nx').formatting)
+  assert.ok(!compare('const x = 2n', 'const x=3n').formatting)
+  const wrapped = compare('if (age >= 18 && active)', 'if (\n  age >= 18 &&\n  active\n)')
+  assert.equal(wrapped.formatting, true)
+  assert.match(wrapped.effect, /age.*18.*active/)
+  assert.match(compare('if (age >= 18) {', 'if (age >= 21) {').text, /Раньше.*18.*Теперь.*21/)
+  assert.deepEqual(compare('•••', after), {})
+  const css = changeMeaning({
+    before: [],
+    after: ['.card strong {', '  hyphens: none;', '}'],
+    language: 'CSS',
+    added: 3,
+    removed: 0,
+  })
+  assert.match(css.effect, /дефис/)
+  assert.match(css.text, /\.card strong/)
+  const multiline = changeMeaning({
+    before: [],
+    after: ['const list = rows.filter(row =>', '  row.count >= 5 && !row.hidden', ')'],
+    added: 3,
+    removed: 0,
+    language: 'TypeScript',
+  })
+  assert.match(multiline.text, /count.*5.*hidden/)
+  const start = 'const chosen = users.filter('
+  const rest = ['  u => u.active && !u.blocked', ')', 'const other = rows.filter(extra)']
+  assert.match(lineMeaning(start, 'JavaScript', rest), /chosen.*users.*active.*blocked/)
+  assert.doesNotMatch(lineMeaning(start, 'JavaScript', rest), /other|extra/)
+  assert.match(lineMeaning('if (ready) send()', 'JavaScript'), /ready.*send\(\)/)
+})
+
+test('Пояснение CLI относится только к уникальной строке следующего сохранения в том же файле', async (t) => {
+  const file = 'frontend/src/main.js'
+  const initial = 'export const original = 1\n'
+  const { p, request } = await project(t, { [file]: initial })
+  const anchor = 'export const list = items.filter(item => item.active)'
+  const note = {
+    file,
+    anchor,
+    why: 'В выборку попадали архивные записи.',
+    goal: 'Показывать только актуальные записи.',
+  }
+  await request({ action: 'agent-note', note })
+  const save = async (text) => {
+    await writeFile(join(p.root, file), text)
+    p.at = 0
+    const { version, changes } = await request({ action: 'changes' })
+    return changes.filter((c) => c.version === version)
+  }
+  const rows = await save('// заголовок\n' + initial + anchor + '\n')
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].line, 3)
+  assert.ok(!rows[1].note)
+  assert.equal(rows[0].note.why, note.why)
+  assert.equal((await request({ action: 'note', id: rows[0].id })).goal, note.goal)
+  const atLine = await request({ action: 'code', file, line: 3 })
+  assert.equal(atLine.change.note.goal, note.goal)
+  assert.match(atLine.change.meaning.text, /item.active/)
+  assert.equal((await request({ action: 'code', file, line: 1 })).change, undefined)
+  const notes = await request({ action: 'file-notes', file })
+  assert.equal(notes.find((n) => n.line === 3).why, note.why)
+  await assert.rejects(request({ action: 'agent-note', note }), /новую строку/)
+  await save(initial)
+  await request({ action: 'agent-note', note })
+  const [twice] = await save(initial + anchor + '\n' + anchor + '\n')
+  assert.ok(!twice.note)
+  assert.deepEqual(await request({ action: 'file-notes', file }), [])
+  await save(initial)
+  await request({ action: 'agent-note', note })
+  await save(initial + '// другое сохранение\n')
+  const [late] = await save(initial + anchor + '\n')
+  assert.ok(!late.note)
+})
+
+test('При сохранении смысловая правка видна раньше отступов, строка фильтра сохраняет пояснение', async (t) => {
+  const file = 'frontend/src/main.js'
+  const css = 'frontend/src/map.css'
+  const source = 'const below = items.filter(n => n !== root && resource({kind:types.get(n.id)}))'
+  const { p, request } = await project(t, { [file]: source, [css]: '.card { color: black; }\n' })
+  await writeFile(
+    join(p.root, file),
+    source.replace('{kind:types.get(n.id)}', '{ kind: types.get(n.id) }'),
+  )
+  await writeFile(
+    join(p.root, css),
+    '.card { color: black; }\n.card strong {\n  hyphens: none;\n}\n',
+  )
+  p.at = 0
+  const { changes } = await request({ action: 'changes' })
+  assert.deepEqual(
+    changes.map((c) => c.file),
+    [css, file],
+  )
+  assert.match(changes[0].meaning.effect, /дефис/)
+  assert.equal(changes[1].meaning.formatting, true)
+  assert.deepEqual(changes[1].hints, [])
+  const { change } = await request({ action: 'code', file, line: 1 })
+  assert.match(change.meaning.text, /пробелы внутри строки/)
+  assert.match(change.meaning.effect, /below.*исключается root.*resource.*kind.*types.*n.id/)
 })

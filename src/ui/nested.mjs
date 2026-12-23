@@ -21,7 +21,7 @@ function boundary(ids, links) {
 
 // Выбор мышью не участвует в сортировке, размещении и выборе соседей.
 // Состав видимой части ветки определяется только её собственными связями.
-function overview(nodes, port, depth, links, external) {
+function overview(nodes, port, depth, links, external, stores) {
   const local = new Set(nodes.map((n) => n.id))
   const degree = new Map()
   for (const l of links)
@@ -58,10 +58,18 @@ function overview(nodes, port, depth, links, external) {
     add(n.id)
   for (const n of arrivals) add(n.id)
   for (const n of nodes) add(n.id)
+  // У хранилища может быть единственный клиент за пределами обычной выборки.
+  for (const n of stores) {
+    const source = ranked(
+      port.outputs.filter((l) => l.to === n.id),
+      'from',
+    )[0]
+    if (source) chosen.add(source.id)
+  }
   return { chosen, hub }
 }
 
-function columnsFor(items, port, i, links, focus, stackData) {
+function columnsFor(items, port, i, links, focus, attachments) {
   const first = [],
     middle = [],
     last = []
@@ -78,8 +86,20 @@ function columnsFor(items, port, i, links, focus, stackData) {
       else if (resource(item)) last.push(item)
       else middle.push(item)
     }
-    if (stackData && middle.length === 1 && last.length === 1) middle.push(last.pop())
+    if (middle.length === 1 && last.length === 1) middle.push(last.pop())
     return [first, middle, last].filter((col) => col.length)
+  }
+  const entryId = port.inputs.find((l) => l.type === 'ENTRY')?.to
+  const root = items.find((n) => n.id === entryId)
+  // От входа в интерфейс до общей шины сервиса оставляем прямой проход.
+  if (root && items.length > 2) {
+    const above = items.filter((n) => n !== root && attachments.get(n.id) === 'native')
+    const below = items.filter((n) => n !== root && attachments.get(n.id) === 'below')
+    if (i === 1 || above.length || below.length)
+      return [
+        [...above, root, ...below],
+        items.filter((n) => n !== root && !attachments.has(n.id)),
+      ].filter((col) => col.length)
   }
   const direction = (n) =>
     weight(links.filter((e) => e.from === n.id && e.to === focus)) -
@@ -137,11 +157,17 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     h = tiny ? 94 : narrow ? 84 : 88
   const gap = tiny ? 43 : narrow ? 62 : 94,
     dy = tiny ? 42 : narrow ? 46 : 52,
-    pad = tiny ? 16 : narrow ? 23 : 32
+    pad = narrow ? 24 : 32
   const people = canvas.person ? [canvas.person] : []
+  const stores = levels[0].nodes.filter(resource)
   const external = levels[0].nodes.filter((n) => n.kind === 'external')
   levels[0].nodes = levels[0].nodes.filter((n) => n.kind !== 'external')
   const links = [...canvas.links, ...internal]
+  const attachments = new Map()
+  for (const n of levels[0].nodes.filter((n) => n.kind === 'native' || resource(n))) {
+    for (const l of canvas.links)
+      if (l.to === n.id) attachments.set(l.from, resource(n) ? 'below' : 'native')
+  }
   const revealed = new Set([...(view.revealed || []), selection])
   const nodes = [],
     frames = []
@@ -158,29 +184,33 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     const ids = new Set(layer.nodes.map((n) => n.id))
     const topology = layer.topology || links
     const port = boundary(ids, topology)
-    const { chosen, hub } = overview(layer.nodes, port, depth, topology, external)
+    const { chosen, hub } = overview(layer.nodes, port, depth, topology, external, stores)
     const opened = (byParent.get(key) || []).map((child) => branch(child, depth + 1))
-    for (const child of opened) for (const id of child.members) ids.add(id)
-    const openIds = new Set(opened.map((n) => n.id))
-    const remaining = layer.nodes.filter((n) => !openIds.has(n.id))
-    const items = remaining.filter((n) => chosen.has(n.id)).map((n) => leaf(n, layer, depth))
+    // Рамка занимает место своей карточки в той же колонке и том же порядке.
+    const byId = new Map(opened.map((n) => [n.id, n]))
+    const items = layer.nodes
+      .filter((n) => chosen.has(n.id) || byId.has(n.id))
+      .map((n) => byId.get(n.id) || leaf(n, layer, depth))
+    for (const child of opened) {
+      const attachment = [...child.members].find((id) => attachments.has(id))
+      if (attachment) attachments.set(child.id, attachments.get(attachment))
+      if (!ids.has(child.id)) items.push(child)
+      for (const id of child.members) ids.add(id)
+    }
     const full = layer.current ? all : view.fullScopes?.includes(key)
-    const rest = remaining.filter((n) => !chosen.has(n.id) && (full || revealed.has(n.id)))
-    if (!depth) items.push(...opened)
+    const rest = layer.nodes.filter(
+      (n) => !chosen.has(n.id) && !byId.has(n.id) && (full || revealed.has(n.id)),
+    )
     const header = layer.name.length > 17 ? 92 : tiny ? 76 : 70
-    const columns = columnsFor(items, port, depth, topology, hub, levels.length <= 3 || tiny)
+    const columns = columnsFor(items, port, depth, topology, hub, attachments)
     const height = (col) => col.reduce((sum, n) => sum + n.h + dy, 0) - dy
     const widths = columns.map((col) => Math.max(...col.map((n) => n.w)))
     const innerHeight = Math.max(0, ...columns.map(height))
     const contentWidth = widths.reduce((sum, v) => sum + v + gap, -gap)
     const titleWidth = Math.min(440, layer.name.length * 11 + 160)
-    const subrows = []
-    if (depth) for (let j = 0; j < opened.length; j += 2) subrows.push(opened.slice(j, j + 2))
-    const rowWidth = (row) => row.reduce((sum, n) => sum + n.w + gap, -gap)
     const innerWidth = Math.max(
       w,
       contentWidth,
-      ...subrows.map(rowWidth),
       titleWidth - 2 * pad,
       rest.length ? 2 * w + gap : 0,
     )
@@ -192,29 +222,14 @@ export function nestedLayout(view, internal, selection, all, narrow) {
       if (columns.length === 1) x += (innerWidth - contentWidth) / 2
       if (j && j === columns.length - 1) x = pad + innerWidth - widths[j]
       for (const n of col) {
-        n.x =
-          x +
-          (!depth && resource(n) && col.some((item) => item.frame)
-            ? Math.max(0, widths[j] - n.w - pad * 2)
-            : (widths[j] - n.w) / 2)
+        n.x = x + (widths[j] - n.w) / 2
         n.y = y
         y += n.h + dy
         children.push(n)
       }
       x += widths[j] + gap
     }
-    let bottom = header + innerHeight
-    for (const row of subrows) {
-      if (bottom > header) bottom += dy
-      let x = pad + (innerWidth - rowWidth(row)) / 2
-      for (const child of row) {
-        child.x = x
-        child.y = bottom
-        children.push(child)
-        x += child.w + gap
-      }
-      bottom += Math.max(...row.map((n) => n.h))
-    }
+    const bottom = header + innerHeight
     const cols = Math.max(1, Math.floor((innerWidth + gap) / (w + gap)))
     rest.forEach((n, j) =>
       children.push({
@@ -241,7 +256,7 @@ export function nestedLayout(view, internal, selection, all, narrow) {
       current: layer.current,
       kind: layer.kind,
       total: layer.nodes.length,
-      shown: items.filter((n) => !n.frame).length + rest.length + opened.length,
+      shown: items.length + rest.length,
       members: ids,
       ...boundary(ids, links),
     }
@@ -258,6 +273,13 @@ export function nestedLayout(view, internal, selection, all, narrow) {
   const system = branch(levels[0], 0)
   place(system, 0, 0)
   const ids = new Map(nodes.map((n) => [n.id, n]))
+  // Если в колонке одно хранилище под раскрытой рамкой, ставим его
+  // под реальным клиентом, чтобы соединить их короткой вертикалью.
+  for (const n of nodes.filter((n) => n.depth === 0 && (resource(n) || n.kind === 'native'))) {
+    const source = ids.get(links.find((l) => l.to === n.id && ids.has(l.from))?.from)
+    const frame = source && frames.find((f) => f.depth === 1 && f.x < n.x && f.x + f.w > n.x + n.w)
+    if (frame && source.x >= frame.x && source.x + source.w <= frame.x + frame.w) n.x = source.x
+  }
   const target = ids.get(links.find((e) => e.type === 'ENTRY')?.to)
   for (const p of people) place(leaf(p, null, -1), -w - gap, target?.y ?? (system.h - h) / 2)
   const source = ids.get(
@@ -288,6 +310,51 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     }
   }
   return { nodes, links: visible, connections: links, frames, compact: true, narrow }
+}
+
+// При замене карточки рамкой и обратно удерживаем центр в экранных координатах.
+// Для рамки больше окна оставляем видимыми заголовок и начало первой колонки.
+export function branchViewport(previous, next, viewport, host, auto = false) {
+  if (!previous?.frames || !next?.frames || !host?.clientWidth || !host.clientHeight) return
+  let after = next.activeFrame
+  let before = previous.nodes.find((n) => n.id === after?.id)
+  if (!before) {
+    before = previous.frames.find((f) => next.nodes.some((n) => n.id === f.id))
+    if (!before) return
+    after = next.nodes.find((n) => n.id === before.id)
+  }
+  let px = viewport.x + (before.x + before.w / 2) * viewport.zoom
+  const py = viewport.y + (before.y + before.h / 2) * viewport.zoom
+  if (px < 0 || px > host.clientWidth || py < 0 || py > host.clientHeight) return
+  // В автоматическом обзоре оставляем место пользователю и внешним сервисам.
+  // После ручного масштаба или панорамирования масштаб принадлежит пользователю.
+  let zoom = viewport.zoom
+  if (auto && after.frame) {
+    const outside = next.nodes.filter((n) => n.depth < 0)
+    const left = Math.min(0, ...outside.map((n) => n.x))
+    const right = Math.max(next.frames[0].w, ...outside.map((n) => n.x + n.w))
+    const center = after.x + after.w / 2
+    const fit = Math.min(
+      (px - 12) / (center - left),
+      (host.clientWidth - px - 12) / (right - center),
+    )
+    const overviewZoom = (host.clientWidth - 24) / (right - left)
+    if (fit >= 0.45) zoom = Math.min(zoom, fit)
+    else if (overviewZoom >= 0.42 && fit >= 0.36) {
+      zoom = Math.min(zoom, overviewZoom)
+      px = Math.max(
+        12 + (center - left) * zoom,
+        Math.min(px, host.clientWidth - 12 - (right - center) * zoom),
+      )
+    }
+  }
+  const offset = (center, origin, size, min, max) =>
+    Math.max(min, Math.min(center - (size * zoom) / 2, max - size * zoom)) - origin * zoom
+  return {
+    x: offset(px, after.x, after.w, 12, host.clientWidth - 12),
+    y: offset(py, after.y, after.h, 60, host.clientHeight - 66),
+    zoom,
+  }
 }
 
 // Между двумя блоками рисуется одна линия. У плотных ветвей сохраняются
@@ -326,7 +393,11 @@ function visibleConnections(shown, ids, selection, highlight) {
         b.id !== selection &&
         edges.some(
           (other) =>
-            other.channel && other.a === a && other.b.frameKey === b.frameKey && other.b.x < b.x,
+            other.channel &&
+            other.a === a &&
+            other.b.frameKey === b.frameKey &&
+            other.b.kind === b.kind &&
+            other.b.x < b.x,
         )
       )
         continue

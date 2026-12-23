@@ -31,7 +31,10 @@ const expectedUnits = [
   ['web', /^src\/shared\/reconcile\.mjs$/],
   ['order', /^(scenario\/.*\.mjs|src\/server\/pause\.mjs)$/],
   ['api', /^(server\.mjs|src\/server\/.*|src\/shared\/schema\.mjs)$/],
-  ['library', /^src\/shared\/(graph|model|scaffold|templates|writing|exclusions)\.mjs$/],
+  [
+    'library',
+    /^src\/shared\/(change-meaning|graph|model|scaffold|templates|writing|exclusions)\.mjs$/,
+  ],
 ]
 
 const expectedRelations = [

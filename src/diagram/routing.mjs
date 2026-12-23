@@ -1,4 +1,4 @@
-import { getBezierPath, getSmoothStepPath } from '@xyflow/react'
+import { getSmoothStepPath } from '@xyflow/react'
 
 // Размеры задаются в координатах холста до масштабирования.
 const halfWidth = 106
@@ -117,21 +117,58 @@ export function routeBetween(from, to, props) {
 }
 
 // Рамки проницаемы для связей, а их заголовки и карточки — препятствия.
-// У коротких связей сохраняем плавную линию. Для длинных ищем свободный
-// проход между колонками или рядами и скругляем только повороты.
-export function routeNested(from, to, boxes, frames) {
+function headers(frames) {
+  return frames.map((f) => ({
+    x: f.x + f.width / 2,
+    y: f.y + f.header / 2,
+    w: f.width / 2 - 16,
+    h: f.header / 2 - 9,
+  }))
+}
+
+function alongBorder(points, frames) {
+  return points.some(
+    (p, i) =>
+      i &&
+      p.x === points[i - 1].x &&
+      frames.some(
+        (f) =>
+          Math.min(p.y, points[i - 1].y) < f.y + f.height &&
+          Math.max(p.y, points[i - 1].y) > f.y &&
+          (Math.abs(p.x - f.x) < 10 || Math.abs(p.x - f.x - f.width) < 10),
+      ),
+  )
+}
+
+// Две независимые связи могут пересекаться, но не должны идти друг по другу.
+function sharesTrack(points, tracks) {
+  return points.some((b, i) => {
+    if (!i) return false
+    const a = points[i - 1]
+    const [along, across] = a.x === b.x ? ['y', 'x'] : ['x', 'y']
+    return tracks.some((line) =>
+      line.some((d, j) => {
+        if (!j) return false
+        const c = line[j - 1]
+        return (
+          c[across] === d[across] &&
+          Math.abs(a[across] - c[across]) < 10 &&
+          Math.min(a[along], b[along]) < Math.max(c[along], d[along]) &&
+          Math.max(a[along], b[along]) > Math.min(c[along], d[along])
+        )
+      }),
+    )
+  })
+}
+
+export function routeNested(from, to, boxes, frames, tracks = []) {
   const top = Math.min(from.y - from.h, to.y - to.h) - 100,
     bottom = Math.max(from.y + from.h, to.y + to.h) + 100
-  const obstacles = boxes.filter(
-    (n) => n !== from && n !== to && (!n.overflow || (n.y + n.h > top && n.y - n.h < bottom)),
-  )
-  for (const f of frames)
-    obstacles.push({
-      x: f.x + f.width / 2,
-      y: f.y + f.header / 2,
-      w: f.width / 2 - 16,
-      h: f.header / 2 - 9,
-    })
+  const obstacles = boxes
+    .filter(
+      (n) => n !== from && n !== to && (!n.overflow || (n.y + n.h > top && n.y - n.h < bottom)),
+    )
+    .concat(headers(frames))
   const dx = to.x - from.x,
     dy = to.y - from.y
   const horizontal = Math.abs(dx) > from.w + to.w + 20
@@ -141,27 +178,43 @@ export function routeNested(from, to, boxes, frames) {
     by = dy >= 0 ? 'top' : 'bottom'
   const start = horizontal ? ax : ay,
     end = horizontal ? bx : by
-  const a = ports(from, start, 0),
-    b = ports(to, end, 0)
-  const clear = !blocked([a, b], obstacles)
-  if (clear && (horizontal || Math.abs(dy) > from.h + to.h + 20)) {
-    return getBezierPath({
-      sourceX: a.x,
-      sourceY: a.y,
-      sourcePosition: start,
-      targetX: b.x,
-      targetY: b.y,
-      targetPosition: end,
-    })
+  const sides = ['left', 'right', 'top', 'bottom']
+  function sockets(n, other) {
+    return Object.fromEntries(
+      sides.map((side) => {
+        const p = ports(n, side, 0)
+        const free = (p) =>
+          !tracks.some((line) =>
+            [line[0], line.at(-1)].some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 14),
+          )
+        if (free(p)) return [side, p]
+        const axis = side === 'left' || side === 'right' ? 'y' : 'x'
+        const shift = other[axis] < n[axis] ? -20 : 20
+        const moved = ports(n, side, shift)
+        return [side, free(moved) ? moved : ports(n, side, -shift)]
+      }),
+    )
   }
+  const src = sockets(from, to),
+    dst = sockets(to, from)
+  const a = src[start],
+    b = dst[end]
+  const finish = (points) => {
+    tracks.push(points)
+    return roundedPath(points)
+  }
+  if (
+    (horizontal ? a.y === b.y : a.x === b.x && Math.abs(dy) > from.h + to.h + 20) &&
+    !blocked([a, b], obstacles) &&
+    !sharesTrack([a, b], tracks)
+  )
+    return finish([a, b])
 
   let best,
     cost = Infinity
-  const sides = ['left', 'right', 'top', 'bottom']
-  const portsAt = (n, side) => ports(n, side, 0)
   function offer(source, target, turns) {
-    const p = portsAt(from, source),
-      q = portsAt(to, target)
+    const p = src[source],
+      q = dst[target]
     const points = [p, ...turns, q].filter(
       (point, i, list) => !i || point.x !== list[i - 1].x || point.y !== list[i - 1].y,
     )
@@ -173,23 +226,30 @@ export function routeNested(from, to, boxes, frames) {
     const distance = points
       .slice(1)
       .reduce((d, v, i) => d + Math.abs(v.x - points[i].x) + Math.abs(v.y - points[i].y), 0)
-    const score =
-      distance + points.length * 20 + (source !== start ? 16 : 0) + (target !== end ? 16 : 0)
+    let score =
+      distance +
+      points.length * 20 +
+      (source !== start ? 16 : 0) +
+      (target !== end ? 16 : 0) +
+      (alongBorder(points, frames) ? 180 : 0)
     if (score >= cost || blocked(points, obstacles) || blocked(points.slice(1, -1), [from, to]))
       return
+    if (sharesTrack(points, tracks)) score += 200
+    if (score >= cost) return
     best = points
     cost = score
   }
   const xs = new Set([(a.x + b.x) / 2]),
     ys = new Set([(a.y + b.y) / 2])
+  for (const f of frames) xs.add(f.x - 12).add(f.x + f.width + 12)
   for (const n of [from, to, ...obstacles]) {
     xs.add(n.x - n.w - 20).add(n.x + n.w + 20)
     ys.add(n.y - n.h - 20).add(n.y + n.h + 20)
   }
   for (const s of sides)
     for (const t of sides) {
-      const p = portsAt(from, s),
-        q = portsAt(to, t)
+      const p = src[s],
+        q = dst[t]
       const alongX = s === 'left' || s === 'right'
       if (alongX !== (t === 'left' || t === 'right')) {
         offer(s, t, [alongX ? { x: q.x, y: p.y } : { x: p.x, y: q.y }])
@@ -214,19 +274,41 @@ export function routeNested(from, to, boxes, frames) {
         const s = x < from.x ? 'left' : 'right',
           t = y < to.y ? 'top' : 'bottom'
         offer(s, t, [
-          { x, y: from.y },
+          { x, y: src[s].y },
           { x, y },
-          { x: to.x, y },
+          { x: dst[t].x, y },
         ])
-        offer(y < from.y ? 'top' : 'bottom', x < to.x ? 'left' : 'right', [
-          { x: from.x, y },
+        const v = y < from.y ? 'top' : 'bottom',
+          h = x < to.x ? 'left' : 'right'
+        offer(v, h, [
+          { x: src[v].x, y },
           { x, y },
-          { x, y: to.y },
+          { x, y: dst[h].y },
         ])
+      }
+  }
+  if (!best) {
+    // При нескольких вложенных заголовках нужны два разных вертикальных
+    // прохода и свободный ряд между ними.
+    for (const s of [ax, bx])
+      for (const t of [bx, ax]) {
+        const x1 = src[s].x + (s === 'left' ? -15 : 15),
+          x2 = dst[t].x + (t === 'left' ? -15 : 15)
+        for (const y of ys)
+          offer(s, t, [
+            { x: x1, y: src[s].y },
+            { x: x1, y },
+            { x: x2, y },
+            { x: x2, y: dst[t].y },
+          ])
       }
   }
   if (!best)
     return routeBetween(from, to, { source: from.id, target: to.id, data: { boxes, shift: 0 } })
+  return finish(best)
+}
+
+function roundedPath(best) {
   let path = 'M' + best[0].x + ' ' + best[0].y
   let longest = 0,
     mid
@@ -249,4 +331,150 @@ export function routeNested(from, to, boxes, frames) {
     path += ' L' + toward(before) + ' Q' + p.x + ' ' + p.y + ' ' + toward(after)
   }
   return [path, ...mid]
+}
+
+// Общая вертикаль проходит в свободном промежутке между колонками.
+// Узел на другой стороне рамки может выйти к ней через зазор между рядами.
+function busTap(peer, x, obstacles, taken) {
+  const sign = Math.sign(x - peer.x)
+  const port = ports(peer, sign > 0 ? 'right' : 'left', 0)
+  const free = (points) =>
+    !taken.some((y) => Math.abs(y - points.at(-1).y) < 20) && !blocked(points, obstacles)
+  const straight = [port, { x, y: peer.y }]
+  if (free(straight)) return straight
+  const blockers = obstacles.filter((b) => blocked(straight, [b]))
+  const gaps = [peer, ...blockers]
+    .flatMap((b) => [b.y - b.h - 22, b.y + b.h + 22])
+    .sort((a, b) => Math.abs(a - peer.y) - Math.abs(b - peer.y))
+  for (const y of gaps) {
+    const turn = { x: port.x + sign * 32, y }
+    const elbow = [port, { x: turn.x, y: peer.y }, turn, { x, y }]
+    if (Math.abs(y - peer.y) >= 14 && (x - turn.x) * sign > 12 && free(elbow)) return elbow
+    if (Math.abs(y - peer.y) < peer.h + 14) continue
+    const vertical = [ports(peer, y < peer.y ? 'top' : 'bottom', 0), { x: peer.x, y }, { x, y }]
+    if (free(vertical)) return vertical
+  }
+}
+
+// Все ответвления остаются отдельными рёбрами для выбора и подсветки.
+// У общей части только один наконечник, а в местах слияния — точки.
+function connectBus(group, boxes, frames, routes, tracks, offset) {
+  const { owner, sign, incoming } = group[0]
+  const start = owner.x + sign * owner.w
+  const width = Math.min(...group.map(({ peer }) => sign * (peer.x - start) - peer.w))
+  const side = sign > 0 ? 'right' : 'left'
+  const port = ports(owner, side, offset)
+  const obstacles = [...boxes.values(), ...headers(frames)]
+  for (const ratio of [0.5, 0.35, 0.65, 0.25, 0.75]) {
+    const x = start + sign * width * ratio
+    if (Math.min(width * ratio, width * (1 - ratio)) < 17) continue
+    const taps = []
+    for (const item of group) {
+      const points = busTap(
+        item.peer,
+        x,
+        obstacles.filter((b) => b !== item.peer),
+        taps.map((t) => t.y),
+      )
+      if (points) taps.push({ ...item, points, y: points.at(-1).y })
+    }
+    if (taps.length < 2) continue
+    const joint = { x, y: port.y }
+    const main = { points: [port, joint], y: port.y }
+    const rows = [...taps, main].sort((a, b) => a.y - b.y)
+    const top = rows[0],
+      bottom = rows.at(-1)
+    const spine = [
+      { x, y: top.y },
+      { x, y: bottom.y },
+    ]
+    if (
+      blocked(
+        [port, joint],
+        obstacles.filter((b) => b !== owner),
+      ) ||
+      blocked(spine, obstacles) ||
+      alongBorder(spine, frames) ||
+      sharesTrack(spine, tracks)
+    )
+      continue
+
+    tracks.push(
+      spine.map((p) => ({ ...p })),
+      ...rows.map((t) => t.points),
+    )
+    // Две крайние ветви загибаются в ствол. Остальные входят под прямым углом.
+    const bend = (row, next, index) => {
+      const d = next.y - row.y
+      if (Math.abs(d) < 6) return
+      const length = Math.sign(d) * Math.min(24, Math.abs(d) / 2)
+      row.turn = { x, y: row.y + length }
+      spine[index].y += length
+    }
+    bend(top, rows[1], 0)
+    bend(bottom, rows.at(-2), 1)
+    const arm = (tap, reverse) => {
+      const path = tap.turn ? [...tap.points, tap.turn] : tap.points
+      return roundedPath(reverse ? path.toReversed() : path)
+    }
+    const bus = {
+      owner: owner.id,
+      incoming,
+      edges: taps.map((t) => t.edge),
+      stem: arm(main, incoming)[0],
+      spine: 'M' + x + ' ' + spine[0].y + ' V' + spine[1].y,
+      dots: [...new Set(rows.filter((t) => !t.turn).map((t) => t.y))].map((y) => ({ x, y })),
+    }
+    for (const tap of taps) {
+      const path = tap.y === joint.y ? [...tap.points, port] : [...tap.points, joint, port]
+      routes.set(tap.edge, {
+        bus,
+        arm: arm(tap, !incoming),
+        trace: roundedPath(incoming ? path : path.toReversed()),
+      })
+    }
+    return
+  }
+}
+
+export function nestedRoutes(edges, boxes, frames) {
+  const routes = new Map()
+  const tracks = []
+  const candidates = []
+  for (const edge of edges) {
+    const a = boxes.get(edge.source),
+      b = boxes.get(edge.target)
+    if (!a || !b || Math.abs(a.x - b.x) < a.w + b.w + 36) continue
+    const sign = Math.sign(b.x - a.x)
+    candidates.push({ edge, owner: b, peer: a, sign: -sign, incoming: true })
+    candidates.push({ edge, owner: a, peer: b, sign, incoming: false })
+  }
+  const groups = Map.groupBy(candidates, ({ edge, owner, sign, incoming }) =>
+    JSON.stringify([
+      owner.id,
+      sign,
+      incoming,
+      edge.label,
+      edge.delta,
+      edge.estimated,
+      !incoming && !!edge.both,
+    ]),
+  )
+  for (const rows of [...groups.values()].sort((a, b) => b.length - a.length)) {
+    const group = rows.filter((t) => !routes.has(t.edge))
+    if (group.length < 2) continue
+    const head = group[0]
+    const shift =
+      head.incoming &&
+      candidates.some((c) => c.owner === head.owner && c.sign === head.sign && !c.incoming)
+    connectBus(group, boxes, frames, routes, tracks, shift ? -20 : 0)
+  }
+  const nodes = [...boxes.values()]
+  for (const edge of edges) {
+    if (routes.has(edge)) continue
+    const a = boxes.get(edge.source),
+      b = boxes.get(edge.target)
+    if (a && b) routes.set(edge, { arm: routeNested(a, b, nodes, frames, tracks) })
+  }
+  return routes
 }
