@@ -19,7 +19,7 @@ import { projectId, request } from '../store.jsx'
 
 export const Writing = React.createContext(null)
 
-function explainLine(text, fn) {
+export function explainLine(text, fn) {
   const code = text.trim()
   if (fn.module && fn.language === 'Markdown') {
     return 'Документ ' + fn.name + ' · для этой строки нет отдельного пояснения.'
@@ -195,7 +195,10 @@ function CodeTyping({ fn, source, notes, first, reader, owner, locate }) {
           >
             <small>{fn.line + index}</small>
             <code>
-              <span className="indentGuides" style={{ width: line.match(/^ */)[0].length + 'ch' }} />
+              <span
+                className="indentGuides"
+                style={{ width: line.match(/^ */)[0].length + 'ch' }}
+              />
               <CodeText text={line} tokens={tokens?.[index]} />
             </code>
           </button>
@@ -260,7 +263,9 @@ function CodeReader({ fn, first, reader, owner, locate }) {
     }
   }, [fn.file, fn.line, fn.end, fn.source, reader.editing])
   if (!data) return <p>Открываю исходник…</p>
-  return <CodeTyping fn={fn} first={first} reader={reader} owner={owner} locate={locate} {...data} />
+  return (
+    <CodeTyping fn={fn} first={first} reader={reader} owner={owner} locate={locate} {...data} />
+  )
 }
 
 export function useReader(live, onStart) {
@@ -273,7 +278,8 @@ export function useReader(live, onStart) {
   const cursor = live.functions.find((item) => item.id === live.fn)
   const following = !chosen
   const exact =
-    chosen && live.functions.find((item) => item.id === chosen.id && item.typeName === chosen.typeName)
+    chosen &&
+    live.functions.find((item) => item.id === chosen.id && item.typeName === chosen.typeName)
   const pinned =
     exact ||
     (chosen &&

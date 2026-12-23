@@ -232,12 +232,23 @@ function rememberBinding(node, scope, bindings) {
 }
 
 function collectSymbols(root, top, symbols, imports, grammar) {
+  const testRanges = []
   const bindings = new WeakMap()
   const classes = new WeakMap()
   const types = []
   const stack = [[root, top, null]]
   while (stack.length) {
     const [node, parent, outer] = stack.pop()
+    if (grammar === 'rust' && ['mod_item', 'function_item'].includes(node.type)) {
+      let attribute = node.previousNamedSibling
+      while (attribute?.type === 'attribute_item') {
+        if (/^#\[\s*(?:cfg\s*\(\s*test\s*\)|(?:\w+::)?test)\s*\]$/.test(attribute.text)) {
+          testRanges.push([node.startPosition.row + 1, node.endPosition.row + 1])
+          break
+        }
+        attribute = attribute.previousNamedSibling
+      }
+    }
     if (grammar === 'python' && ['import_from_statement', 'import_statement'].includes(node.type)) {
       imports.push({ python: node.text, line: node.startPosition.row + 1 })
     }
@@ -267,6 +278,8 @@ function collectSymbols(root, top, symbols, imports, grammar) {
     }
     const definition = declarationAt(node, type)
     if (definition) {
+      if (testRanges.some(([start, end]) => start <= definition.line && end >= definition.line))
+        definition.testOnly = true
       if (type) definition.typeName = type.name
       if (type) classes.set(definition, type)
       symbols.push(definition)

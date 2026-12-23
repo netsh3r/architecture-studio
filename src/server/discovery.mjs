@@ -52,7 +52,7 @@ function scopeFor(file, roots, packagesOnly = false) {
 function roleFor({ file, text, language }, extension) {
   const sample = text.slice(0, 32000)
   const testFile =
-    /(^|\/)(__tests__|tests?|spec)\/|[._](test|spec)\.|test_.*\.py$|Test\.(java|kt)$/i
+    /(^|\/)(__tests__|tests?|spec)\/|[._](tests?|spec)\.|(^|\/)tests?\.rs$|test_.*\.py$|Test\.(java|kt)$/i
   const frontend = /createRoot\(|ReactDOM\.|createApp\(|from ['"]react['"]/
   if (testFile.test(file)) return 'tests'
   if (extension || /require\(['"]vscode['"]\)/.test(sample)) return 'extension'

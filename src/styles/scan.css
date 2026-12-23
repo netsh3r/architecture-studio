@@ -135,3 +135,49 @@
     min-height: 44px;
   }
 }
+.scanProgressDialog {
+  width: min(470px, 94vw);
+}
+.indexProgress {
+  padding: 18px 0;
+  min-width: 0;
+}
+.indexProgress progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin-block: 16px 9px;
+  accent-color: var(--accent);
+}
+.indexProgress > div {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.indexProgress strong {
+  color: var(--ink);
+}
+.indexProgress small,
+.analysisOption small,
+.projectPicker small {
+  display: block;
+  font-size: 13px;
+  margin-block: 4px;
+  font-weight: 400;
+}
+.dialogBody label.analysisOption {
+  display: flex;
+  align-items: start;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  font-weight: 500;
+}
+.dialogBody .analysisOption input {
+  width: 17px;
+  height: 17px;
+  margin: 2px 0;
+  flex: none;
+  accent-color: var(--accent);
+}

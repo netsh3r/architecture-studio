@@ -21,7 +21,6 @@ import {
   FolderOpen,
   RefreshCw,
   Maximize2,
-  Network,
 } from 'lucide-react'
 import '@xyflow/react/dist/style.css'
 import '@fontsource/ibm-plex-sans/latin-400.css'
@@ -56,7 +55,11 @@ import { arrange, edgeKey, makeNode, callEdges, operationEvidence } from '../sha
 import { pretty } from '../shared/scaffold.mjs'
 import { ProjectFiles, ProjectPane, useWorkspace } from './Workspace.jsx'
 import { ProjectDebug } from './flow/ProjectDebug.jsx'
-import { Architecture, ArchitectureSide, useHierarchy } from './Architecture.jsx'
+import { designId } from './ProjectPicker.jsx'
+import { Design } from './Design.jsx'
+import { MapCanvas } from './MapCanvas.jsx'
+import { MapSide } from './MapPanels.jsx'
+import { useHierarchy } from './useHierarchy.jsx'
 import { Rail, useLive } from './code/Live.jsx'
 import { Explorer, useC4, C4Side } from './C4.jsx'
 import { ReviewScope, ReviewSurface, useAudit, Mark } from './Review.jsx'
@@ -71,10 +74,9 @@ import '../styles/workspace.css'
 import '../styles/details.css'
 import '../styles/replay.css'
 const tabs = [
-  ...(projectId ? [['architecture', 'Архитектура', Network]] : []),
   ['map', 'Схема', Workflow],
   ['flow', 'Поток', Waypoints],
-  ['c4', 'C4', Unplug],
+  ...(!projectId ? [['c4', 'C4', Unplug]] : []),
   ['json', 'Модель', Braces],
   ['code', 'Проект', FolderCode],
 ]
@@ -129,15 +131,9 @@ function App() {
   const { s, edit, flush, reload } = useStudio()
   const [calls, setCalls] = useState(false)
   const [proposal, propose] = useState(restorePreview)
-  const buildKey = 'kontur.analyze.' + projectId
-  const [walk] = useState(() => {
-    const saved = sessionStorage.getItem(buildKey)
-    if (!saved || proposal) return null
-    const job = JSON.parse(saved)
-    return job.stepwise || job.initialFile != null ? { play: true, ...job } : null
-  })
-  const [tab, setTab] = useState(projectId && !proposal && !walk ? 'architecture' : 'map')
-  const architecture = tab === 'architecture'
+  const [tab, setTab] = useState('map')
+  const [editing, setEditing] = useState(false)
+  const sourceMap = !!projectId && tab === 'map' && !editing && !proposal
   const [sel, select] = useState('')
   const [insideId, enter] = useState('')
   const [trail, setTrail] = useState([])
@@ -145,9 +141,9 @@ function App() {
   const [side, drawer] = useState(false)
   const [from, start] = useState('')
 
-  const raw = useLive(s.model, architecture)
-  const audit = useAudit(raw, s, !architecture)
-  const hierarchy = useHierarchy(architecture && !!s.model)
+  const raw = useLive(s.model, sourceMap)
+  const audit = useAudit(raw, s, !sourceMap)
+  const hierarchy = useHierarchy(sourceMap && !!s.model, raw.version, s.version)
   const live = { ...raw, functions: audit.functions }
   const run = useRun(s.model, tab === 'flow', Boolean(projectId))
   const [proof, selectProof] = useState(null)
@@ -170,11 +166,10 @@ function App() {
     [live.version, live.functions],
   )
   const view = proposal ? proposal.next : observed.model
-  const player = useAssembly(view, live, walk)
+  const player = useAssembly(view, live, null)
   useEffect(() => {
-    sessionStorage.removeItem(buildKey)
     if (s.error || live.error) player.finish()
-  }, [buildKey, s.error, live.error])
+  }, [s.error, live.error])
   const people = useMemo(() => {
     if (!view) return []
     return architecturePeople(view).filter(({ entries }) => entries.length)
@@ -230,6 +225,7 @@ function App() {
     drawer(!!id)
   }
   const switchTo = (t) => {
+    if (t === 'map') setEditing(false)
     enter('')
     if (t !== 'flow') selectProof(null)
     setTab(t)
@@ -245,28 +241,17 @@ function App() {
     if (player.job || proposal || s.dirty) return
     bus.select(null)
     switchTo('map')
+    setEditing(true)
     pick('')
-    const { controller, progress, snapshot } = beginScan(player.start)
+    const { controller, progress } = beginScan(player.start)
     try {
       const base = s.model
-      const result = await request('/refresh', {}, controller.signal, progress)
+      const result = await request('/refresh', { summaryOnly: true }, controller.signal, progress)
       if (controller.signal.aborted) return
       const refreshed = { ...result.model, title: base.title }
       if (base.plans) refreshed.plans = base.plans
-      const { inventory, results, project } = snapshot()
-      player.start({
-        inventory,
-        results,
-        project,
-        play: true,
-        version: result.version,
-        reused: result.reused,
-        model: refreshed,
-        preview() {
-          player.finish()
-          preview(retainScenarios(refreshed, base.scenarios), base)
-        },
-      })
+      player.finish()
+      preview(retainScenarios(refreshed, base.scenarios), base)
     } catch (error) {
       if (controller.signal.aborted) return
       player.finish()
@@ -303,6 +288,7 @@ function App() {
     if (
       !modal &&
       tab === 'map' &&
+      !sourceMap &&
       !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) &&
       (e.metaKey || e.ctrlKey) &&
       e.key.toLowerCase() === 'z'
@@ -328,7 +314,7 @@ function App() {
       </main>
     )
   const m = proposal?.next || s.model,
-    map = tab === 'map',
+    map = tab === 'map' && !sourceMap,
     project = tab === 'code'
   const layer = calls && !proposal ? callEdges(view, observed.functions) : verified
   const previewUnit =
@@ -350,6 +336,13 @@ function App() {
     pick('')
   }
 
+  function returnToSource() {
+    backToMap()
+    bus.select(null)
+    switchTo('map')
+  }
+
+  const page = projectId && tab === 'c4' ? 'map' : tab
   const previous = m.nodes.find((node) => node.id === trail.at(-1))
   function visitNeighbor(id) {
     if (!m.nodes.some((node) => node.id === id)) return
@@ -400,6 +393,7 @@ function App() {
       show('')
       pick('')
       setTab('map')
+      setEditing(true)
       propose({ base, next, review, inner })
       fit((v) => v + 1)
     } catch (e) {
@@ -449,7 +443,13 @@ function App() {
   return (
     <ReviewScope
       host={bus.host}
-      className={docked ? 'app watching' : 'app'}
+      className={
+        sourceMap
+          ? 'app canvasApp' + (side && innerWidth > 1000 ? ' railClosed' : '')
+          : docked
+            ? 'app watching'
+            : 'app'
+      }
       audit={audit}
       enabled={reviewing}
       unit={scoped ? reviewUnit?.id : undefined}
@@ -458,7 +458,7 @@ function App() {
       {player.job && <Assembly player={player} />}
       <header>
         <h1 className="srOnly">
-          {m.title} · {tabs.find((t) => t[0] === tab)[1]}
+          {m.title} · {tabs.find((t) => t[0] === page)[1]}
         </h1>
         <div className="brand">
           <Waypoints size={24} />
@@ -466,7 +466,7 @@ function App() {
           <Tool
             icon={PanelLeft}
             label="Панель проекта"
-            aria-expanded={side}
+            aria-expanded={sourceMap && innerWidth > 1000 ? !side : side}
             onClick={() => drawer(!side)}
           />
         </div>
@@ -476,9 +476,9 @@ function App() {
               key={t}
               aria-label={label}
               title={label}
-              aria-current={tab === t ? 'page' : undefined}
+              aria-current={page === t ? 'page' : undefined}
               disabled={!!proposal && t !== 'map'}
-              onClick={() => switchTo(t)}
+              onClick={() => (t === 'map' && projectId ? returnToSource() : switchTo(t))}
             >
               <Icon />
               {label}
@@ -509,7 +509,7 @@ function App() {
       </header>
       {side && <button className="veil" aria-label="Скрыть панель" onClick={() => drawer(false)} />}
       <aside className={side ? 'visible' : ''}>
-        <Rail />
+        {!sourceMap && <Rail />}
         <button className="projectName" disabled={!!proposal} onClick={() => show('settings')}>
           <span>{m.title}</span>
           <ChevronDown />
@@ -518,17 +518,28 @@ function App() {
           <button onClick={pickProject}>
             <FolderOpen /> Открыть проект
           </button>
-          {projectId && (
+          {projectId && !sourceMap && (
             <Tool
               icon={RefreshCw}
-              label={architecture ? 'Переиндексировать проект' : 'Обновить схему по коду'}
-              disabled={!!proposal || (architecture && !!hierarchy.busy)}
-              onClick={architecture ? hierarchy.reload : refreshMap}
+              label="Обновить схему по коду"
+              disabled={!!proposal}
+              onClick={refreshMap}
             />
           )}
         </div>
-        {architecture ? (
-          <ArchitectureSide data={hierarchy} close={() => drawer(false)} />
+        {projectId && (map || tab === 'c4') && !proposal && (
+          <button className="backToSource" onClick={returnToSource}>
+            <Workflow /> К схеме по коду
+          </button>
+        )}
+        {projectId && map && !proposal && (
+          <button onClick={() => switchTo('c4')}>
+            <Unplug />
+            Классы и данные
+          </button>
+        )}
+        {sourceMap ? (
+          <MapSide data={hierarchy} close={() => drawer(false)} />
         ) : tab === 'flow' && !projectId ? (
           lab.mode ? (
             <LabSide lab={lab} close={() => drawer(false)} />
@@ -574,6 +585,7 @@ function App() {
                 key={n.id}
                 onClick={() => {
                   switchTo('map')
+                  setEditing(true)
                   pick(n.id)
                 }}
               >
@@ -603,6 +615,7 @@ function App() {
                   onClick={() => {
                     if (e.proof) return openProof(e.proof)
                     switchTo('map')
+                    setEditing(true)
                     pick(edgeKey(e))
                   }}
                 >
@@ -616,11 +629,15 @@ function App() {
             })}
           </>
         )}
-        <i />
-        <button className="help" onClick={() => show('help')}>
-          <MessageSquare />
-          Связать с чатом
-        </button>
+        {!sourceMap && (
+          <>
+            <i />
+            <button className="help" onClick={() => show('help')}>
+              <MessageSquare />
+              Связать с чатом
+            </button>
+          </>
+        )}
       </aside>
       <WorkingSheet
         bus={bus}
@@ -631,8 +648,15 @@ function App() {
           backToMap()
         }}
       >
-        {architecture ? (
-          <Architecture data={hierarchy} version={live.version} copy={copy} report={report} />
+        {sourceMap ? (
+          <MapCanvas
+            data={hierarchy}
+            edit={() => {
+              backToMap()
+              setEditing(true)
+            }}
+            report={report}
+          />
         ) : tab === 'flow' && projectId ? (
           <ProjectDebug
             model={view}
@@ -851,4 +875,4 @@ function App() {
     </ReviewScope>
   )
 }
-createRoot(document.getElementById('root')).render(<App />)
+createRoot(document.getElementById('root')).render(designId ? <Design /> : <App />)

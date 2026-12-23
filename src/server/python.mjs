@@ -112,14 +112,17 @@ export function routerPaths(entries, files) {
     }
     if (!text.includes('include_router')) continue
     const imports = pythonImports(file, entry.imports, entries)
-    const candidates = new Map(imports.map((item) => [item.binding, item.target]))
+    const candidates = new Map(imports.map((item) => [item.binding, item]))
     const lists = new Map()
     for (const [, name, items] of text.matchAll(
       /^(\w+)(?:\s*:[^=\n]+)?\s*=\s*[\[(]([^\])]+)[\])]/gm,
     )) {
       lists.set(
         name,
-        Array.from(items.matchAll(/\b(\w+)\.router\b/g), (m) => m[1]),
+        items
+          .split(',')
+          .map((item) => item.trim())
+          .filter((item) => /^\w+(?:\.\w+)?$/.test(item)),
       )
     }
     const loops = new Map(
@@ -127,16 +130,19 @@ export function routerPaths(entries, files) {
     )
     for (const [, ref, args] of text.matchAll(/^\s*\w+\.include_router\(\s*([\w.]+)([^)]*)\)/gm)) {
       const prefix = args.match(/\bprefix\s*=\s*["']([^"']+)/)?.[1] || ''
-      for (const owner of loops.get(ref) || [ref.split('.')[0]]) {
-        const target = candidates.get(owner) || (prefixes.has(file + ':' + owner) ? file : null)
-        if (target) add(target, prefix)
+      for (const instance of loops.get(ref) || [ref]) {
+        const [owner, member] = instance.split('.')
+        const binding = candidates.get(owner)
+        if (binding?.target) add(binding.target + ':' + (member || binding.name || owner), prefix)
+        else if (!member && prefixes.has(file + ':' + owner)) add(file + ':' + owner, prefix)
       }
     }
   }
   return (file, line, path) => {
     const router = line.match(/^\s*@(\w+)\./)?.[1]
-    if (!prefixes.has(file + ':' + router)) return [path]
-    const local = prefixes.get(file + ':' + router)
-    return Array.from(mounts.get(file) || [''], (prefix) => prefix + local + path)
+    const key = file + ':' + router
+    if (!prefixes.has(key)) return [path]
+    const local = prefixes.get(key)
+    return Array.from(mounts.get(key) || [''], (prefix) => prefix + local + path)
   }
 }

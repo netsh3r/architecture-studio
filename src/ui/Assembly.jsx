@@ -4,7 +4,8 @@ import { codeFrame, fileStep, readingFrame, reviewPlan, walkFrame } from '../dia
 import { edgeKey } from '../shared/graph.mjs'
 import { Canvas, Tool } from './Canvas.jsx'
 import { Review } from './Review.jsx'
-import { Coverage, Findings, ScanLayout } from './Scan.jsx'
+import { SheetDialog } from './SheetDialog.jsx'
+import { Coverage, Findings, ScanLayout, ScanProgress } from './Scan.jsx'
 import { useSourceFile } from './Workspace.jsx'
 import { TrialButton } from './flow/Trial.jsx'
 import '../styles/assembly.css'
@@ -22,144 +23,16 @@ export function useAssembly(model, live, initial) {
 
 export function Assembly({ player }) {
   const { job, live, finish } = player
-  const [held, hold] = useState(null)
-  const [detail, open] = useState(job.initialFile ?? null)
-  const [stepwise, setStepwise] = useState(!!job.stepwise)
-  const [paused, pause] = useState(false)
-  const [speed, setSpeed] = useState(Number(localStorage.buildSpeed) || 1)
-  const current = !job.version || job.version === live?.version
-  const ready = !!job.enterProject || (job.play && live?.version && current)
-  const results = job.results || []
-  const index = held ?? results.length - 1
-  const hasNext = index + 1 < results.length
-  const advance = ready && (!paused || detail !== null)
-  const initialFile = detail ?? held
-  useEffect(() => {
-    if (advance) job.enterProject?.(initialFile, stepwise && !paused)
-  }, [advance, job.enterProject, initialFile, stepwise, paused])
-  useEffect(() => {
-    if (paused || !stepwise || !hasNext || ready) return
-    const timer = setTimeout(() => hold(index + 1), 3400 / speed)
-    return () => clearTimeout(timer)
-  }, [paused, stepwise, index, hasNext, ready, speed])
-  if (advance && !job.enterProject) {
-    return <Walk player={player} initialFile={initialFile} playing={stepwise && !paused} />
-  }
-  const paths = job.inventory?.paths || job.files || []
-  const record = results[index]
-  const graph = readingFrame(record)
-  function pin(position) {
-    pause(true)
-    hold(position)
-  }
-  function togglePause() {
-    if (!paused) return pin(index)
-    pause(false)
-    if (!stepwise) hold(null)
-  }
-  function pace(rate) {
-    setSpeed(rate)
-    hold(index)
-    setStepwise(true)
-  }
-  const inspect = (path) => {
-    const position = results.findIndex((row) => row.file === path)
-    if (position >= 0) pin(position)
-  }
-  const tree = {
-    project: job.project,
-    paths,
-    results,
-    active: record?.file,
-    inspect,
-    onSearch: () => record && pin(index),
-  }
-  const stage = (
-    <div className="inspectionMap">
-      <Review.Provider value={null}>
-        {graph ? (
-          <Canvas m={graph} epoch={index} locked plainLinks pick={inspect} sel={record.file} />
-        ) : (
-          <p>{job.title || 'Сверяю версию исходников'}</p>
-        )}
-      </Review.Provider>
-    </div>
-  )
+  if (job.play && live?.version) return <Walk player={player} />
   function stop() {
     job.controller?.abort()
     finish()
   }
   return (
-    <ScanLayout title="Анализ" tree={tree} stage={stage} close={stop}>
-      <section className="inspectionLog tourLog" aria-label="Ход анализа">
-        {record && (
-          <div className="tourControls">
-            <strong>C4 · {index + 1}</strong>
-            <Tool
-              icon={SkipBack}
-              label="Предыдущий файл"
-              disabled={!index}
-              onClick={() => pin(index - 1)}
-            />
-            <button aria-label={paused ? 'Продолжить' : 'Пауза'} onClick={togglePause}>
-              {paused ? <Play /> : <Pause />}
-            </button>
-            <Tool
-              icon={SkipForward}
-              label="Следующий файл"
-              disabled={index >= results.length - 1}
-              onClick={() => pin(index + 1)}
-            />
-            <Speed speed={speed} setSpeed={pace} />
-          </div>
-        )}
-        <h2>{paused ? 'Показ на паузе' : job.title}</h2>
-        {record && !ready && (
-          <button
-            type="button"
-            aria-pressed={stepwise}
-            onClick={() => {
-              hold(stepwise ? null : (held ?? 0))
-              pause(false)
-              setStepwise(!stepwise)
-            }}
-          >
-            {stepwise ? 'К текущему файлу' : 'Показывать по одному файлу'}
-          </button>
-        )}
-        <strong>{record?.file || job.detail}</strong>
-        <Findings record={record} />
-        {ready && held !== null && (
-          <button className="primary" onClick={() => open(held)}>
-            Показать связи файла
-          </button>
-        )}
-        {held !== null && (
-          <small>{ready ? 'Чтение завершено' : 'Проверка продолжается в фоне'}</small>
-        )}
-        {record && (
-          <p>
-            Сначала проверяю файлы и пути импортов. Затем сопоставляю вызовы с компонентами C3 и
-            процессами C2 по всему проекту.
-          </p>
-        )}
-        <Coverage inventory={job.inventory} results={results} />
-        {job.files && (
-          <>
-            <p>
-              Codex готовит одно предложение по выбранным фрагментам. Схема появится после ответа.
-            </p>
-            {job.files.map((file) => (
-              <p key={file}>{file}</p>
-            ))}
-          </>
-        )}
-        {!current && (
-          <p>Жду обновления индекса. Если код снова изменился, запустите анализ заново.</p>
-        )}
-        <button onClick={stop}>Остановить</button>
-      </section>
-    </ScanLayout>
+    <SheetDialog title="Анализ проекта" close={stop} className="scanProgressDialog">
+      <ScanProgress job={job} />
+      <button onClick={stop}>Остановить</button>
+    </SheetDialog>
   )
 }
 
@@ -179,7 +52,7 @@ export function Speed({ speed, setSpeed }) {
   )
 }
 
-function Walk({ player, initialFile, playing }) {
+function Walk({ player }) {
   const { job, live, finish } = player
   const model = job.model || player.model
   const route = useMemo(() => reviewPlan(model, live.functions), [model, live.functions])
@@ -197,7 +70,7 @@ function Walk({ player, initialFile, playing }) {
   React.useLayoutEffect(() => {
     log.current.scrollTop = 0
   }, [position, picked, manual])
-  const [paused, pause] = useState(false)
+  const [paused, pause] = useState(true)
   const [speed, setSpeed] = useState(Number(localStorage.buildSpeed) || 1)
   const index = Math.floor(position / 3)
   const step = plan[index]
@@ -261,13 +134,9 @@ function Walk({ player, initialFile, playing }) {
     seek(route.length * 3 + 2)
   }
 
-  React.useLayoutEffect(() => {
-    if (initialFile !== null) inspectFile(results[initialFile].file, playing)
-  }, [])
-
   function advance(playing) {
     if (nextFile) return inspectFile(nextFile.file, playing)
-    const destination = byFile ? plan.length * 3 : next
+    const destination = byFile ? plan.length * 3 : playing ? (index + 1) * 3 : next
     move(destination)
     if (playing) pause(false)
   }

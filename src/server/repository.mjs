@@ -116,6 +116,19 @@ async function readText(path, size) {
 
 function scanReporter(progress, { files, filters, excluded, skipped }) {
   if (!progress) return
+  if (progress.summaryOnly) {
+    const total = files.length
+    let done = 0
+    let sent = Date.now()
+    const report = () => progress('Индексирую файлы и методы', '', { stage: 'files', done, total })
+    report()
+    return () => {
+      done++
+      if (done < total && Date.now() - sent < 300) return
+      sent = Date.now()
+      report()
+    }
+  }
   const paths = files.map(({ file }) => file)
   const candidates = new Set(paths)
   progress('Очередь проверки', 'Файлов · ' + paths.length, {
@@ -204,9 +217,13 @@ export async function scan(root, previous, progress) {
   }
   if (skipped.length) errors.push('Не удалось прочитать · ' + skipped.join(', '))
   if (missing.length) errors.push('Не удалось разобрать · ' + missing.join(', '))
-  progress?.('Сопоставляю импорты и вызовы', 'Файлов в индексе · ' + entries.size)
+  progress?.('Сопоставляю импорты и вызовы', 'Файлов в индексе · ' + entries.size, {
+    stage: 'links',
+  })
   const index = buildIndex(root, entries, version, errors)
-  progress?.('Проверяю границы процессов', 'Связей · ' + index.model.edges.length)
+  progress?.('Проверяю границы процессов', 'Связей · ' + index.model.edges.length, {
+    stage: 'links',
+  })
   index.facts.excluded = excluded
   return index
 }
@@ -462,7 +479,7 @@ function buildIndex(root, entries, version, errors) {
         sites: s.sites?.map((site) => ({ ...site })),
       }
       functions.push(f)
-      if (!s.module) {
+      if (!s.module && !s.testOnly) {
         if (!lookup.has(s.name)) lookup.set(s.name, [])
         lookup.get(s.name).push(f)
       }

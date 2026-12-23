@@ -207,7 +207,13 @@ export function useLive(model, overview = false) {
         if (!closed)
           timer = setTimeout(
             read,
-            overview ? 3000 : projectId && document.visibilityState === 'visible' ? 280 : 600,
+            overview
+              ? document.hidden
+                ? 3500
+                : 850
+              : projectId && document.visibilityState === 'visible'
+                ? 280
+                : 600,
           )
       }
     }

@@ -1,10 +1,11 @@
 import { basename } from 'node:path'
 import { createHash } from 'node:crypto'
+import { withManualPlan, plannedClass } from './plan-layer.mjs'
 import { rulesFor } from './rules.mjs'
 
 const digest = (value) => createHash('sha256').update(value).digest('hex').slice(0, 24)
 const auxiliary =
-  /(?:^|\/)(?:__tests__|tests?|integration_checks|specs?|fixtures?|__mocks__|mocks?|docs?|examples?|samples?|benchmarks?|openspec|storybook|prototypes?)(?:\/|$)|(?:^|\/)test_[^/]+\.py$|[._](?:spec|test|stories)\./i
+  /(?:^|\/)(?:__tests__|tests?|integration_checks|specs?|fixtures?|__mocks__|mocks?|docs?|examples?|samples?|benchmarks?|openspec|storybook|prototypes?|migrations)(?:\/|$)|(?:^|\/)(?:test_[^/]+\.py|tests?\.rs)$|[._](?:spec|tests?|stories)\./i
 const relations = new Set([
   'CALLS',
   'IMPORTS',
@@ -83,6 +84,7 @@ export function buildHierarchy(index) {
       part: f.component,
       support,
       methods: [],
+      types: [],
     }
     files.set(f.file, file)
     owners.set(f.id, file)
@@ -111,6 +113,15 @@ export function buildHierarchy(index) {
     anchor(f.unit, ref, score)
     anchor(f.component, ref, score)
   }
+  const classes = new Map()
+  for (const item of facts.nodes) {
+    if (item.type !== 'TYPE') continue
+    const { id, name, kind, line, end } = item
+    const type = { id, name, kind, line, end, methods: 0 }
+    files.get(item.file).types.push(type)
+    classes.set(id, type)
+  }
+  const members = new Map(facts.nodes.filter((n) => n.ownerType).map((n) => [n.id, n.ownerType]))
   for (const fn of index.functions) {
     const file = files.get(fn.file)
     if (fn.module) {
@@ -123,12 +134,15 @@ export function buildHierarchy(index) {
       line: fn.line,
       end: fn.end,
       type: fn.typeName,
+      owner: members.get(fn.id),
       endpoint: fn.endpoint,
+      testOnly: fn.testOnly,
     }
+    if (method.owner) classes.get(method.owner).methods++
     file.methods.push(method)
     owners.set(fn.id, file)
     symbols.set(fn.id, method)
-    if (file.support) continue
+    if (file.support || fn.testOnly) continue
     const score = fn.endpoint ? 4 : /^(?:main|run|serve)$/.test(fn.name) ? 6 : 2
     anchor(file.unit, location(fn.file, fn.line), score)
     anchor(file.part, location(fn.file, fn.line), score)
@@ -140,7 +154,12 @@ export function buildHierarchy(index) {
     const to = modules.get(edge.target) || edge.target
     const left = owners.get(from),
       right = owners.get(to)
-    const support = !!(left?.support || right?.support)
+    const support = !!(
+      left?.support ||
+      right?.support ||
+      symbols.get(from)?.testOnly ||
+      symbols.get(to)?.testOnly
+    )
     const source = location(edge.file, edge.line)
     if (!support) {
       if (!left) anchor(from, source, 1)
@@ -198,10 +217,10 @@ export function buildHierarchy(index) {
   const components = [...parts.values()].map((p) => ({ ...p, source: anchors.get(p.id) }))
   const rules = rulesFor(index)
   const signature = digest(
-    JSON.stringify([3, index.version, rules.text, units, components, links, [...files.values()]]),
+    JSON.stringify([5, index.version, rules.text, units, components, links, [...files.values()]]),
   )
   const map = {
-    schemaVersion: 3,
+    schemaVersion: 5,
     version: index.version,
     signature,
     project: sourceModel.title,
@@ -217,14 +236,81 @@ export function buildHierarchy(index) {
   }
   const { nodes, links: summary } = hierarchyView(map)
   map.overview = { nodes, links: summary }
+  map.context = systemContext(map, map.overview)
   return map
 }
 
-const scopeTypes = ['C2', 'C3', 'C4', 'Методы']
+const scopeTypes = ['C2', 'C3', 'C4', 'C4']
 const count = (items) => items.reduce((sum, f) => sum + f.methods.length, 0)
 const unique = (items) => [...new Set(items)]
 const shortName = (file) => basename(file)
 const supportLabel = 'Тесты и служебные файлы'
+
+// Внешние системы видны за границей проекта. Вход пользователя выводим только из
+// обнаруженного интерфейса. Это предположение о роли, а не запись действия.
+function systemContext(map, overview) {
+  const external = new Map(
+    overview.nodes.filter((n) => n.kind === 'external').map((n) => [n.id, n]),
+  )
+  const internal = overview.nodes.filter((n) => !external.has(n.id))
+  const entry = internal.find((n) => ['client', 'mobile'].includes(n.kind) && n.source)
+  const main = entry || internal.find((n) => n.expandable)
+  const nodes = []
+  const links = new Map()
+  if (entry) {
+    nodes.push({
+      id: '@user',
+      name: 'Пользователь',
+      kind: 'person',
+      source: entry.source,
+      inferred: true,
+    })
+    links.set('entry', {
+      id: 'entry',
+      type: 'ENTRY',
+      from: '@user',
+      to: '@system',
+      fromName: 'Пользователь',
+      toName: map.project,
+      action: entry.kind === 'mobile' ? 'Приложение' : 'Веб-интерфейс',
+      count: 1,
+      inferred: true,
+      refs: [{ source: entry.source }],
+    })
+  }
+  if (internal.length)
+    nodes.push({
+      id: '@system',
+      kind: 'system',
+      name: map.project,
+      expandable: true,
+      files: internal.reduce((total, n) => total + n.files, 0),
+      methods: internal.reduce((total, n) => total + n.methods, 0),
+      source: main?.source,
+    })
+  nodes.push(...external.values())
+  for (const link of overview.links) {
+    const from = external.get(link.from)?.id || '@system'
+    const to = external.get(link.to)?.id || '@system'
+    if (from === to) continue
+    const key = digest(JSON.stringify([from, to, link.action]))
+    if (!links.has(key))
+      links.set(key, {
+        ...link,
+        id: key,
+        from,
+        to,
+        count: 0,
+        refs: [],
+        fromName: external.get(from)?.name || map.project,
+        toName: external.get(to)?.name || map.project,
+      })
+    const edge = links.get(key)
+    edge.count += link.count
+    edge.refs.push(...link.refs.slice(0, 8 - edge.refs.length))
+  }
+  return { nodes, links: [...links.values()] }
+}
 
 export function searchHierarchy(map, query) {
   const text = String(query || '')
@@ -234,9 +320,15 @@ export function searchHierarchy(map, query) {
   const hits = []
   for (const f of map.files) {
     if (f.file.toLowerCase().includes(text)) hits.push({ file: f.file, line: 1, scope: f.id })
-    for (const m of f.methods) {
+    for (const m of [...f.types, ...f.methods]) {
       if (m.name.toLowerCase().includes(text) || m.endpoint?.toLowerCase().includes(text)) {
-        hits.push({ file: f.file, line: m.line, name: m.name, scope: f.id, method: m.id })
+        hits.push({
+          file: f.file,
+          line: m.line,
+          name: (m.type ? m.type + '.' : '') + m.name,
+          scope: m.owner || f.id,
+          method: m.id,
+        })
       }
     }
   }
@@ -244,11 +336,47 @@ export function searchHierarchy(map, query) {
 }
 
 // Для экрана возвращаем только один уровень. Межуровневые переходы сохраняют обе строки вызова.
-export function hierarchyView(map, scope = '') {
+function localView(map, scope = '') {
+  const planned = plannedClass(map, scope)
+  if (planned) {
+    const parent = localView(map, planned.part)
+    return {
+      ...parent,
+      scope,
+      methods: true,
+      plannedMethods: planned.methods.scope,
+      className: planned.name,
+      trail: [...parent.trail, { id: scope, name: planned.name }],
+      nodes: [],
+      links: [],
+    }
+  }
+  if (scope === '@context') {
+    const view = localView(map)
+    return {
+      ...view,
+      ...map.context,
+      scope,
+      level: 'C1',
+      trail: view.trail.slice(0, 1),
+      analysis: map.analyses.find((a) => a.scope === scope),
+    }
+  }
+  if (scope === '@system') scope = ''
   const units = new Map(map.units.map((n) => [n.id, n]))
   const parts = new Map(map.components.map((n) => [n.id, n]))
   const files = new Map(map.files.map((n) => [n.id, n]))
-  const file = files.get(scope)
+  const classFile =
+    scope.startsWith('type:') && map.files.find((f) => f.types.some((t) => t.id === scope))
+  const type = classFile && classFile.types.find((t) => t.id === scope)
+  if (map.plan && scope) {
+    for (const n of map.plan.nodes) if (!units.has(n.id)) units.set(n.id, { ...n, planned: true })
+    for (const c of map.plan.components) {
+      const id = 'component:' + c.unit + ':' + (c.origin || c.id)
+      if (!parts.has(id)) parts.set(id, { ...c, id })
+    }
+  }
+  const file = classFile || files.get(scope)
   const part = parts.get(file?.part || scope)
   const unit = units.get(part?.unit || scope)
   const extra = scope === '@support'
@@ -273,30 +401,54 @@ export function hierarchyView(map, scope = '') {
     tech: f.language,
     kind: 'file',
   })
+  const unbound = new Set(
+    map.units.filter((n) => n.uncertain && n.kind === 'database').map((n) => n.id),
+  )
   const data =
     level === 0
-      ? map.units.filter((n) => !n.support)
+      ? map.units.filter((n) => !n.support && !unbound.has(n.id))
       : level === 1
         ? map.components.filter((p) => p.unit === scope && grouped.has(p.id))
         : level === 2
           ? own.map(leaf)
-          : file.methods.map((m) => ({
-              id: m.id,
-              name: m.type ? m.type + '.' + m.name : m.name,
-              tech: m.endpoint || file.language,
-              source: location(file.file, m.line),
-              kind: 'method',
-              end: m.end,
-            }))
+          : [
+              ...(type
+                ? []
+                : file.types.map((t) => ({
+                    id: t.id,
+                    name: t.name,
+                    kind: 'class',
+                    tech: t.kind,
+                    methods: t.methods,
+                    source: location(file.file, t.line),
+                    end: t.end,
+                  }))),
+              ...file.methods
+                .filter((m) => (type ? m.owner === type.id : !m.owner))
+                .map((m) => ({
+                  id: m.id,
+                  name: m.type && !type ? m.type + '.' + m.name : m.name,
+                  tech: m.endpoint || file.language,
+                  source: location(file.file, m.line),
+                  kind: 'method',
+                  testOnly: m.testOnly,
+                  end: m.end,
+                })),
+            ]
   const nodes = data.map(({ files, ...n }) => {
     const members = grouped.get(n.id) || []
     return {
       ...n,
       kind: n.kind || 'component',
       files: members.length,
-      methods: count(members),
+      methods: n.methods ?? count(members),
       languages: unique(members.map((f) => f.language)).slice(0, 4),
-      expandable: level < 3 && members.length > 0 && (level !== 2 || members[0].methods.length > 0),
+      expandable:
+        n.kind === 'class'
+          ? n.methods > 0
+          : level < 3 &&
+            members.length > 0 &&
+            (level !== 2 || members[0].methods.length > 0 || members[0].types.length > 0),
     }
   })
   const names = new Map(nodes.map((n) => [n.id, n.name]))
@@ -304,7 +456,8 @@ export function hierarchyView(map, scope = '') {
   for (const f of map.files) {
     const id = children(f)
     owners.set(f.id, id)
-    for (const m of f.methods) owners.set(m.id, level === 3 ? m.id : id)
+    for (const m of f.methods)
+      owners.set(m.id, level === 3 ? (!type && f === file && m.owner) || m.id : id)
   }
   const allNames = new Map([...units, ...parts].map(([id, n]) => [id, n.name]))
   if (file)
@@ -313,10 +466,15 @@ export function hierarchyView(map, scope = '') {
       for (const m of f.methods) allNames.set(m.id, shortName(f.file) + ' · ' + m.name)
     }
   const edges = new Map()
+  const sql = []
   for (const e of map.links) {
     if (e.support && !extra && !file?.support) continue
     const from = owners.get(e.from) || e.from
     const to = owners.get(e.to) || e.to
+    if (unbound.has(e.to) && !e.support) {
+      sql.push({ ...e.source, type: 'SQL', action: e.action })
+      continue
+    }
     if (from === to || (!names.has(from) && !names.has(to))) continue
     const action = e.action || e.type
     const key = JSON.stringify([from, to, action])
@@ -338,14 +496,21 @@ export function hierarchyView(map, scope = '') {
       link.refs.push({ source: e.source, target: e.target, via: e.via, route: e.route })
   }
   const links = [...edges.values()].sort((a, b) => rank[a.type] - rank[b.type] || b.count - a.count)
-  const trail = [{ id: '', name: map.project }]
+  const trail = [
+    { id: '@context', name: 'Контекст' },
+    { id: '', name: map.project },
+  ]
   if (extra || file?.support) trail.push({ id: '@support', name: supportLabel })
   else for (const n of [unit, part]) if (n) trail.push({ id: n.id, name: n.name })
   if (file) trail.push({ id: file.id, name: shortName(file.file) })
+  if (type) trail.push({ id: type.id, name: type.name })
   const analysis = map.analyses.find((a) => a.scope === scope)
   return {
     scope,
     level: scopeTypes[level],
+    methods: !!file,
+    file: file?.file,
+    className: type?.name,
     version: map.version,
     signature: map.signature,
     trail,
@@ -354,14 +519,48 @@ export function hierarchyView(map, scope = '') {
     languages: map.languages,
     analysis,
     errors: map.errors,
-    gaps: map.unresolved.slice(0, 40),
+    gaps: [...map.unresolved, ...sql],
     stats: {
       files: map.files.length,
       methods: count(map.files),
+      classes: map.files.reduce((total, f) => total + f.types.length, 0),
       support: map.files.length - active.length,
-      unresolved: map.unresolved.length,
+      unresolved: map.unresolved.length + sql.length,
+      unboundSQL: sql.length,
       imports: map.links.filter((e) => e.type === 'IMPORTS').length,
       calls: map.links.filter((e) => e.type === 'CALLS').length,
     },
   }
+}
+
+// На каждом уровне сохраняем ближайшие границы и входы/выходы всей системы.
+// Храним ограниченное число срезов только для текущего снимка индекса.
+const views = new WeakMap()
+function slice(map, scope) {
+  if (!views.has(map)) views.set(map, new Map())
+  const cache = views.get(map)
+  if (!cache.has(scope)) {
+    if (cache.size >= 12) cache.delete(cache.keys().next().value)
+    cache.set(scope, withManualPlan(map, localView(map, scope)))
+  }
+  return cache.get(scope)
+}
+export function resetViews(map) {
+  views.delete(map)
+}
+export function hierarchyView(map, scope = '') {
+  if (scope === '@system') scope = ''
+  const view = slice(map, scope)
+  const parents = []
+  if (map.context && !view.trail.some((n) => n.id === '@support')) {
+    for (let i = view.trail.length - 1; i > 0; i--) {
+      const current = view.trail[i]
+      const id = current.id || '@system'
+      const parent = slice(map, view.trail[i - 1].id)
+      const links = parent.links.filter((l) => l.from === id || l.to === id)
+      if (links.length)
+        parents.push({ level: parent.level, scope: parent.scope, id, name: current.name, links })
+    }
+  }
+  return { ...view, parents, analysis: map.analyses.find((a) => a.scope === scope) }
 }

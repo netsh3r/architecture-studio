@@ -56,8 +56,8 @@ export function routeBetween(from, to, props) {
   let [sourcePosition, targetPosition] = vertical ? down : across
   let source = ports(from, sourcePosition, shift)
   let target = ports(to, targetPosition, shift)
-  let centerX = (source.x + target.x) / 2 + shift
-  let centerY = (source.y + target.y) / 2 + shift
+  const centerX = (source.x + target.x) / 2 + shift
+  const centerY = (source.y + target.y) / 2 + shift
   const turns = vertical
     ? [
         { x: source.x, y: centerY },
@@ -70,14 +70,31 @@ export function routeBetween(from, to, props) {
   const others = boxes.filter((box) => box.id !== props.source && box.id !== props.target)
   let offset = 14
   if (blocked([source, ...turns, target], others)) {
-    const side = vertical ? across[0] : down[1]
-    sourcePosition = side
-    targetPosition = side
-    source = ports(from, side, shift)
-    target = ports(to, side, shift)
+    // Выходим в зазор между рядами, чтобы не провести длинную стрелку через
+    // соседнюю карточку в исходном ряду. Входим в цель сбоку.
     offset = (props.data.detour ?? 58) + Math.abs(shift)
-    centerX = source.x + Math.sign(dx) * offset
-    centerY = source.y - Math.sign(dy) * offset
+    const sides = vertical ? across : down
+    const along = vertical ? 'y' : 'x'
+    const cross = vertical ? 'x' : 'y'
+    const advance = Math.sign(to[along] - from[along]) * offset
+    const turn = { ...source, [along]: source[along] + advance }
+    for (const side of [sides[1], sides[0]]) {
+      const end = ports(to, side, shift)
+      const sign = Math.sign(end[cross] - to[cross])
+      const lane =
+        sign * (source[cross] - end[cross]) > offset ? source[cross] : end[cross] + sign * offset
+      const path = [source, turn, { ...turn, [cross]: lane }, { ...end, [cross]: lane }, end]
+      if (blocked(path, others)) continue
+      targetPosition = side
+      target = end
+      break
+    }
+    if (!sides.includes(targetPosition)) {
+      sourcePosition = sides[1]
+      targetPosition = sides[1]
+      source = ports(from, sourcePosition, shift)
+      target = ports(to, targetPosition, shift)
+    }
   }
   const [path, x, y] = getSmoothStepPath({
     sourceX: source.x,

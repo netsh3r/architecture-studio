@@ -5,16 +5,39 @@ import '../styles/scan.css'
 
 export function beginScan(start) {
   const controller = new AbortController()
-  let state = { controller, results: [], title: 'Проверяю папки проекта' }
+  let state = { controller, stage: 'folders' }
   function progress(event) {
     if (controller.signal.aborted) return
-    const { batch, ...step } = event
-    state = { ...state, ...step }
-    if (batch) state.results = state.results.concat(batch)
+    state = { ...state, ...event }
     start(state)
   }
   start(state)
-  return { controller, progress, snapshot: () => state }
+  return { controller, progress }
+}
+
+export function ScanProgress({ job }) {
+  const { stage, done, total, project } = job
+  const titles = {
+    folders: 'Проверяю папки проекта',
+    files: 'Индексирую файлы и методы',
+    links: 'Сопоставляю импорты и вызовы',
+    ai: 'Проверяю связи с помощью ИИ',
+  }
+  return (
+    <div className="indexProgress">
+      {project && <small>{project}</small>}
+      <h2 role="status">{titles[stage] || job.title}</h2>
+      <progress aria-label="Индексация проекта" value={total ? done : undefined} max={total || 1} />
+      <div>
+        {total ? <span>Файлов обработано</span> : <span>{job.detail || 'Готовлю схему'}</span>}
+        {!!total && (
+          <strong>
+            {done.toLocaleString('ru-RU')} из {total.toLocaleString('ru-RU')}
+          </strong>
+        )}
+      </div>
+    </div>
+  )
 }
 
 function folders(paths, records, query) {
@@ -48,7 +71,7 @@ export const statuses = {
   ai: 'Разобран Codex',
 }
 
-function FileTree({ project, paths, results, active, inspect, onSearch }) {
+export function FileTree({ project, paths, results, active, inspect, onSearch, browsing = false }) {
   const [query, search] = useState('')
   const [manual, toggle] = useState({})
   const list = useRef()
@@ -58,57 +81,65 @@ function FileTree({ project, paths, results, active, inspect, onSearch }) {
     if (active && !active.toLowerCase().includes(query.toLowerCase())) search('')
   }, [active])
   useLayoutEffect(() => {
-    toggle({})
+    if (!browsing) toggle({})
   }, [active, query])
   useLayoutEffect(() => {
+    if (browsing) return
     const current = list.current.querySelector('[aria-current="true"]')
     current?.scrollIntoView({ block: 'nearest' })
   }, [active, manual])
 
   function branch(node, depth) {
-    return [...node.children].map(([name, item]) => {
-      const { path, record } = item
-      const directory = !!item.children
-      const follows = active?.startsWith(path + '/')
-      const expanded = Object.hasOwn(manual, path) ? manual[path] : !!query || follows
-      let Icon = FileCode
-      if (directory) Icon = expanded ? FolderOpen : Folder
-      const issue = ['partial', 'filtered', 'error'].includes(record?.status)
-      function choose() {
-        if (!directory) return inspect(path)
-        toggle({ ...manual, [path]: !expanded })
-      }
-      return (
-        <React.Fragment key={path}>
-          <button
-            title={record ? path + ' · ' + statuses[record.status] : path}
-            aria-expanded={directory ? !!expanded : undefined}
-            aria-current={active === path}
-            disabled={!directory && (!inspect || !record)}
-            style={{ paddingLeft: 8 + Math.min(depth, 6) * 12 }}
-            onClick={choose}
-          >
-            <Icon />
-            <span>{name}</span>
-            {directory && (
-              <small>
-                {item.done}/{item.total}
-              </small>
-            )}
-            {issue && <CircleAlert className="danger" aria-label={statuses[record.status]} />}
-            {record && !issue && <Check aria-label={statuses[record.status]} />}
-          </button>
-          {directory && expanded && branch(item, depth + 1)}
-        </React.Fragment>
-      )
-    })
+    return [...node.children]
+      .sort(([a, x], [b, y]) => Number(!!y.children) - Number(!!x.children) || a.localeCompare(b))
+      .map(([name, item]) => {
+        const { path, record } = item
+        const directory = !!item.children
+        const follows = active?.startsWith(path + '/')
+        const expanded = Object.hasOwn(manual, path) ? manual[path] : !!query || follows
+        let Icon = FileCode
+        if (directory) Icon = expanded ? FolderOpen : Folder
+        const issue = ['partial', 'filtered', 'error'].includes(record?.status)
+        function choose() {
+          if (!directory) return inspect(path)
+          toggle({ ...manual, [path]: !expanded })
+        }
+        return (
+          <React.Fragment key={path}>
+            <button
+              title={record && !browsing ? path + ' · ' + statuses[record.status] : path}
+              aria-expanded={directory ? !!expanded : undefined}
+              aria-current={active === path}
+              disabled={!directory && (!inspect || !record)}
+              style={{ paddingLeft: 8 + Math.min(depth, 6) * 12 }}
+              onClick={choose}
+            >
+              <Icon />
+              <span>{name}</span>
+              {directory && (
+                <small>
+                  {!browsing && item.done + '/'}
+                  {item.total}
+                </small>
+              )}
+              {issue && <CircleAlert className="danger" aria-label={statuses[record.status]} />}
+              {!browsing && record && !issue && <Check aria-label={statuses[record.status]} />}
+            </button>
+            {directory && expanded && branch(item, depth + 1)}
+          </React.Fragment>
+        )
+      })
   }
   return (
-    <aside className="scanTree" aria-label="Файлы проекта">
-      <strong title={project}>{project || 'Файлы проекта'}</strong>
-      <small>
-        Файлы · {results.length} из {paths.length}
-      </small>
+    <section className="scanTree" aria-label="Файлы проекта">
+      {!browsing && (
+        <>
+          <strong title={project}>{project || 'Файлы проекта'}</strong>
+          <small>
+            Файлы · {results.length} из {paths.length}
+          </small>
+        </>
+      )}
       <input
         type="search"
         aria-label="Найти файл в дереве"
@@ -121,7 +152,7 @@ function FileTree({ project, paths, results, active, inspect, onSearch }) {
         {branch(tree, 0)}
         {query && !tree.children.size && <p>Совпадений нет</p>}
       </div>
-    </aside>
+    </section>
   )
 }
 

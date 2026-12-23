@@ -87,12 +87,21 @@ async function streamBuild(res, project, url, body) {
   function emit(message) {
     if (!res.destroyed) res.write(JSON.stringify(message) + '\n')
   }
-  const progress = (title, detail, data) => emit({ title, detail, ...data })
+  const job = new AbortController()
+  res.once('close', () => job.abort())
+  const progress = (title, detail, data) => {
+    if (body.summaryOnly) {
+      if (data?.stage || data?.project) emit(data)
+    } else emit({ title, detail, ...data })
+  }
+  progress.summaryOnly = body.summaryOnly === true
   try {
     const result =
       url === '/projects'
         ? await openProject(body.folder, progress)
-        : await projectApi(project, url, body, progress)
+        : url === '/hierarchy'
+          ? await hierarchyRequest(project, body, job.signal, undefined, progress)
+          : await projectApi(project, url, body, progress)
     emit({ result })
   } catch (error) {
     emit({ error: error.message })
@@ -153,7 +162,12 @@ createServer(async (req, res) => {
       if (raw.length > 1500000) throw Error('Слишком большая модель')
     }
     const body = JSON.parse(raw)
-    if (body.progress && (req.url === '/projects' || (project && req.url === '/refresh'))) {
+    if (
+      body.progress &&
+      (req.url === '/projects' ||
+        (project &&
+          (req.url === '/refresh' || (req.url === '/hierarchy' && body.action === 'refresh'))))
+    ) {
       return await streamBuild(res, project, req.url, body)
     }
     if (req.url === '/syntax') return send(await syntaxTokens(body))

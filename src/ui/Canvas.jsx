@@ -6,6 +6,7 @@ import {
   Position,
   MarkerType,
   applyNodeChanges,
+  getBezierPath,
   ViewportPortal,
 } from '@xyflow/react'
 import { busRoute, connectionBuses, directionOf } from '../diagram/buses.mjs'
@@ -25,12 +26,21 @@ import {
   Plus,
   Scan,
   UserRound,
+  FileCode,
+  Braces,
+  Boxes,
+  ChevronRight,
 } from 'lucide-react'
 import { kinds } from '../shared/model.mjs'
 import { edgeKey } from '../shared/graph.mjs'
 import { routeLink } from '../diagram/routing.mjs'
 import { Mark, Review } from './Review.jsx'
 const icons = {
+  class: Box,
+  system: Boxes,
+  component: Component,
+  file: FileCode,
+  method: Braces,
   part: Component,
   client: PanelsTopLeft,
   mobile: Smartphone,
@@ -60,20 +70,33 @@ export function Tool({ icon: Icon, label, ...props }) {
   )
 }
 
-function Block({ data: { n, tall, language } }) {
+function Block({ data: { n, tall, language, diagram } }) {
   const person = n.kind === 'person'
   let style = person ? 'block entryBlock' : 'block'
   if (!person && n.name.length > 20) style += ' longName'
   if (!person && n.name.length > 45) style += ' denseName'
   return (
-    <div className={style} title={n.name + ' · ' + (n.tech || kinds[n.kind] || 'Компонент')}>
+    <div
+      className={style}
+      title={(n.original || n.name) + ' · ' + (n.purpose || n.tech || kinds[n.kind] || 'Компонент')}
+    >
       <Handle type="target" position={tall ? Position.Top : Position.Left} />
       <Badge kind={n.kind} />
       <Mark id={n.id} />
       <div>
-        <strong>{n.name}</strong>
+        <strong>
+          {diagram && /[_/]/.test(n.name)
+            ? n.name.split(/(?<=[_/])/).map((part, i) => (
+                <React.Fragment key={i}>
+                  {i > 0 && <wbr />}
+                  {part}
+                </React.Fragment>
+              ))
+            : n.name}
+        </strong>
         <small>{language || n.tech || kinds[n.kind]}</small>
       </div>
+      {n.expandable && <ChevronRight className="drillCue" aria-hidden />}
       <Handle type="source" position={tall ? Position.Bottom : Position.Right} />
     </div>
   )
@@ -102,6 +125,29 @@ function boundaryNode(name, parts) {
     focusable: false,
   }
 }
+// В коротких колонках у каждой ветви собственная кривая и середина для подписи.
+function branchPath(p) {
+  const { boxes, tall } = p.data
+  const from = boxes.find((n) => n.id === p.source)
+  const to = boxes.find((n) => n.id === p.target)
+  if (!from || !to) return routeLink(p)
+  const sign = Math.sign(tall ? to.y - from.y : to.x - from.x)
+  if (!sign || (tall ? Math.abs(to.y - from.y) < 95 : Math.abs(to.x - from.x) < 225))
+    return routeLink(p)
+  const dx = tall ? 0 : sign * 108
+  const dy = tall ? sign * 46 : 0
+  const sides = tall ? [Position.Bottom, Position.Top] : [Position.Right, Position.Left]
+  if (sign < 0) sides.reverse()
+  return getBezierPath({
+    sourceX: from.x + dx,
+    sourceY: from.y + dy,
+    sourcePosition: sides[0],
+    targetX: to.x - dx,
+    targetY: to.y - dy,
+    targetPosition: sides[1],
+  })
+}
+
 function Link(p) {
   const audit = React.useContext(Review)
   const badge = audit?.mark(p.id)
@@ -109,10 +155,16 @@ function Link(p) {
   const dashed = ['inferred', 'planned', 'unknown'].includes(state)
   const tint = { conflict: 'var(--red)', new: 'var(--accent)' }[state]
   const { hot, reverse, playing, speed, step } = p.data
-  const [path, x, y] = p.data.busRoute || routeLink(p)
+  const [path, x, y] = p.data.busRoute || (p.data.branch ? branchPath(p) : routeLink(p))
   const gap = Math.abs(p.targetX - p.sourceX)
   const short = !p.data.tall && Math.abs(p.sourceY - p.targetY) < 70
-  const limit = short ? Math.max(4, Math.floor((gap - 36) / 8)) : 16
+  const limit = p.data.branch
+    ? p.data.singleColumn
+      ? 26
+      : 9
+    : short
+      ? Math.max(4, Math.floor((gap - 36) / 8))
+      : 16
   const text = p.label || ''
   const label = text.length > limit ? text.slice(0, limit - 1) + '…' : text
   const packets = p.data.streams?.filter((stream) => stream.line === p.id) || [{}]
@@ -133,7 +185,7 @@ function Link(p) {
           labelBgStyle: p.labelBgStyle,
           labelBgPadding: p.labelBgPadding,
           markerEnd: reverse ? undefined : p.data.arrow || p.markerEnd,
-          markerStart: reverse ? p.markerEnd : undefined,
+          markerStart: reverse || p.data.both ? p.markerEnd : undefined,
           interactionWidth: 24,
         }}
         path={path}
@@ -273,6 +325,7 @@ function blockClass(node, active, problem) {
 
 export function Canvas({
   m: model,
+  layout,
   plainLinks,
   sel,
   pick,
@@ -289,13 +342,20 @@ export function Canvas({
   children,
 }) {
   const graph = React.useRef(null)
+  const manualCamera = React.useRef(false)
   const [busMenu, mountMenu] = useState(null)
   const pinned = !!React.useContext(BusDock)?.selection?.pinned
   const [flow, init] = useState(null),
     [percent, zoom] = useState(100)
-  const portrait = () => innerWidth < 680 || (innerWidth <= 1000 && innerHeight > innerWidth)
+  const portrait = () =>
+    layout
+      ? (graph.current?.clientWidth || innerWidth) < 835
+      : innerWidth < 680 || (innerWidth <= 1000 && innerHeight > innerWidth)
   const [portraitScreen, vertical] = useState(portrait)
-  const tall = useMemo(() => portraitScreen && needsPortraitLayout(model), [portraitScreen, model])
+  const tall = useMemo(
+    () => portraitScreen && needsPortraitLayout(layout || model),
+    [portraitScreen, model, layout],
+  )
   const compact = tall && active?.recorded
   const m = useMemo(
     () => (compact ? recordedPair(model, active.ids) : model),
@@ -324,6 +384,11 @@ export function Canvas({
   }, [m.nodes, people, peopleBlocks])
   useEffect(() => {
     const on = () => vertical(portrait())
+    if (layout && graph.current) {
+      const observer = new ResizeObserver(on)
+      observer.observe(graph.current)
+      return () => observer.disconnect()
+    }
     addEventListener('resize', on)
     return () => removeEventListener('resize', on)
   }, [])
@@ -331,25 +396,32 @@ export function Canvas({
     const blocks = m.nodes.map((n) => ({
       id: n.id,
       type: 'block',
+      initialWidth: layout ? 212 : undefined,
+      initialHeight: layout ? 88 : undefined,
       draggable: !n.context && !locked,
-      connectable: !n.context && !locked,
+      connectable: !n.context && !locked && !!wire,
       domAttributes: {
         'data-context': n.context && n.id !== '@empty' ? 'true' : undefined,
         'data-writing': active?.writing === n.id || undefined,
       },
       position: point(n, tall),
-      data: { n, tall, language: active?.languages?.get(n.id) },
+      data: { n, tall, language: active?.languages?.get(n.id), diagram: !!layout },
       selected: n.id === sel || n.id === destination?.id,
       style: {
         '--arrival': active?.streams?.find((stream) => stream.frame.node.id === n.id)?.color,
       },
-      className: blockClass(n, active, problem),
-      ariaLabel: n.name + ', ' + (kinds[n.kind] || 'Компонент'),
+      className: (layout ? 'nopan ' : '') + blockClass(n, active, problem),
+      ariaRole: layout ? 'button' : undefined,
+      ariaLabel:
+        n.name +
+        ', ' +
+        (kinds[n.kind] || n.tech || 'Компонент') +
+        (n.expandable ? ', открыть' : ''),
     }))
     if (!m.boundary) return [...blocks, ...peopleBlocks]
     const parts = blocks.filter((block) => !block.data.n.context || block.id === '@empty')
     return [boundaryNode(m.boundary, parts), ...blocks]
-  }, [m, tall, sel, active, locked, problem, destination, peopleBlocks])
+  }, [m, tall, sel, active, locked, problem, destination, peopleBlocks, layout])
   const [nodes, setNodes] = useState(data)
   React.useLayoutEffect(() => setNodes(data), [data])
   const connections = useMemo(() => {
@@ -384,10 +456,17 @@ export function Canvas({
       const h = large ? 56 : 44
       result.set(id, { id, x: position.x + w, y: position.y + h, w, h })
     }
+    // Зарезервировать место под ещё не показанные блоки, в том числе для обхода стрелок.
+    for (const n of layout?.nodes || []) {
+      if (result.has(n.id)) continue
+      const p = point(n, tall)
+      result.set(n.id, { id: n.id, x: p.x + 106, y: p.y + 44, w: 106, h: 44 })
+    }
     return result
-  }, [nodes])
+  }, [nodes, layout, tall])
   const edges = useMemo(() => {
     const boxes = [...bounds.values()]
+    const singleColumn = tall && layout?.compact && boxes.every((box) => box.x === boxes[0].x)
     const visible = neighborhood.edges
     const groups = Map.groupBy(visible, (e) => e.source + ':' + e.target)
     return visible
@@ -396,7 +475,8 @@ export function Canvas({
           back = groups.get(e.target + ':' + e.source)
         const selected = edgeKey(e) === sel
         const dir = active?.paths?.find(
-          ([a, b]) => (a === e.source && b === e.target) || (!back && a === e.target && b === e.source),
+          ([a, b]) =>
+            (a === e.source && b === e.target) || (!back && a === e.target && b === e.source),
         )
         const reverse = dir?.[0] === e.target
         const chosen = dir && (peers.find((item) => item.label === active.label) || peers[0])
@@ -412,10 +492,12 @@ export function Canvas({
         const emphasis = direction && { stroke: 'var(--' + direction + ')', strokeWidth: 3 }
         const arrow = direction && 'url(#' + focus.prefix + direction + ')'
 
-        const lane = bundled ? 0 : peers.indexOf(e) + (back && e.source > e.target ? back.length : 0)
+        const lane = bundled
+          ? 0
+          : peers.indexOf(e) + (back && e.source > e.target ? back.length : 0)
         const count = peers.length + (back?.length || 0)
         const spacing = Math.min(28, 64 / Math.max(1, count - 1))
-        const limit = tall && m.nodes.length > 4 ? 10 : 16
+        const limit = singleColumn ? 26 : tall && m.nodes.length > 4 ? 10 : 16
         const shortLabel = e.label.length > limit ? e.label.slice(0, limit - 1) + '…' : e.label
         return {
           ...e,
@@ -426,6 +508,9 @@ export function Canvas({
             hot: !focus && hot,
             arrow,
             observed: Boolean(e.proof),
+            branch: layout?.compact,
+            singleColumn,
+            both: e.both,
             tall,
             boxes,
             busRoute: bundled && busRoute(buses, bounds, e.source, e.target),
@@ -457,13 +542,13 @@ export function Canvas({
             ...emphasis,
           },
           label: bundled && hot ? '' : shortLabel,
-          labelStyle: { fontSize: 14, fontWeight: 500, fill: 'var(--muted)' },
+          labelStyle: { fontSize: layout ? 16 : 14, fontWeight: 500, fill: 'var(--muted)' },
           labelBgStyle: { fill: 'var(--paper)' },
           labelBgPadding: [6, 4],
         }
       })
       .filter(Boolean)
-  }, [m, neighborhood, sel, active, tall, buses, bounds, focus])
+  }, [m, neighborhood, sel, active, tall, buses, bounds, focus, layout])
   const follow = active?.follow && (active.writing || tall || m.nodes.length > 10)
   const focusIds = active?.writing ? writingNeighborhood(m, active.writing, tall) : active?.ids
   const focusKey = follow ? JSON.stringify([...new Set(focusIds)]) : ''
@@ -479,7 +564,39 @@ export function Canvas({
       maxZoom: active?.writing ? 0.96 : 1.2,
     }
   }, [focusKey, tall, active?.writing, destination, follow])
+  const layoutRef = React.useRef(layout)
+  layoutRef.current = layout
   const fit = (automatic = false) => {
+    if (automatic !== true) manualCamera.current = false
+    const layout = layoutRef.current
+    if (layout?.nodes.length) {
+      const points = layout.nodes.map((n) => point(n, tall))
+      const xs = points.map((p) => p.x),
+        ys = points.map((p) => p.y)
+      const x = Math.min(...xs),
+        y = Math.min(...ys)
+      const width = Math.max(...xs) - x + 212,
+        height = Math.max(...ys) - y + 88
+      const host = graph.current
+      if (!host?.clientWidth || !host.clientHeight) return
+      const zoom = Math.max(
+        automatic === true ? 0.82 : 0.03,
+        Math.min(1.12, (host.clientWidth - 36) / width, (host.clientHeight - 144) / height),
+      )
+      const center = layout.nodes.find((n) => n.id === layout.hub)
+      const focus =
+        center &&
+        automatic === true &&
+        (width * zoom > host.clientWidth || height * zoom > host.clientHeight)
+      const px = focus ? point(center, tall).x + 106 : x + width / 2
+      const py = focus ? point(center, tall).y + 44 : y + height / 2
+      flow?.setViewport({
+        x: host.clientWidth / 2 - px * zoom,
+        y: host.clientHeight / 2 - py * zoom,
+        zoom,
+      })
+      return
+    }
     const options = automatic === true ? viewportOptions : { padding: 0.12, maxZoom: 1.2 }
     const tools = graph.current?.querySelector('.mapTools')
     let padding = options.padding
@@ -499,17 +616,23 @@ export function Canvas({
       duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180,
     })
   }
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     if (pinned) return
+    if (layout) {
+      if (!manualCamera.current) fit(true)
+      return
+    }
     const t = setTimeout(() => fit(true), 70)
     return () => clearTimeout(t)
-  }, [flow, epoch, tall, focusKey, pinned, destination])
+  }, [flow, epoch, tall, focusKey, pinned, destination, layout?.nodes.length])
   useEffect(() => {
     if (!flow || pinned) return
     let timer
     const observer = new ResizeObserver(() => {
       clearTimeout(timer)
-      timer = setTimeout(() => fit(true), 130)
+      timer = setTimeout(() => {
+        if (!layoutRef.current || !manualCamera.current) fit(true)
+      }, 130)
     })
     const host = graph.current
     if (host) observer.observe(host)
@@ -544,11 +667,31 @@ export function Canvas({
   const showBusMenu = children && buses.size > 0 && (percent < 20 || m.nodes.length >= 80)
   const scaleTools = (
     <div className="zoom tools" role="group" aria-label="Масштаб">
-      <Tool label="Уменьшить" icon={Minus} onClick={() => flow?.zoomOut()} />
-      <button title="Масштаб 100%" onClick={() => flow?.zoomTo(1)}>
+      <Tool
+        label="Уменьшить"
+        icon={Minus}
+        onClick={() => {
+          manualCamera.current = true
+          flow?.zoomOut()
+        }}
+      />
+      <button
+        title="Масштаб 100%"
+        onClick={() => {
+          manualCamera.current = true
+          flow?.zoomTo(1)
+        }}
+      >
         {percent}%
       </button>
-      <Tool label="Увеличить" icon={Plus} onClick={() => flow?.zoomIn()} />
+      <Tool
+        label="Увеличить"
+        icon={Plus}
+        onClick={() => {
+          manualCamera.current = true
+          flow?.zoomIn()
+        }}
+      />
       <Tool icon={Scan} label="Вписать в окно" onClick={fit} />
       {showBusMenu && <div ref={mountMenu} className="busMenu" />}
     </div>
@@ -566,13 +709,18 @@ export function Canvas({
           e.preventDefault()
           e.stopPropagation()
           visit(id)
-        } else if (e.key === 'Enter' && id) {
+        } else if ((e.key === 'Enter' || (layout && e.key === ' ')) && id) {
+          if (layout) {
+            e.preventDefault()
+            e.stopPropagation()
+          }
           pick(id)
         }
       }}
     >
       <ReactFlow
         nodes={displayNodes}
+        onlyRenderVisibleElements={!!layout && displayNodes.length > 80}
         edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
@@ -580,12 +728,16 @@ export function Canvas({
         minZoom={children ? 0.01 : 0.08}
         maxZoom={2.2}
         deleteKeyCode={null}
-        fitView
+        fitView={!layout}
+        autoPanOnNodeFocus={!layout}
         fitViewOptions={viewportOptions}
-        onMove={(_, v) => zoom(Math.round(v.zoom * 100))}
+        onMove={(event, v) => {
+          if (event && layout) manualCamera.current = true
+          zoom(Math.round(v.zoom * 100))
+        }}
         elevateEdgesOnSelect
         nodesDraggable={!locked}
-        nodesConnectable={!locked}
+        nodesConnectable={!locked && !!wire}
         onNodesChange={move}
         onConnect={wire}
         multiSelectionKeyCode={null}

@@ -117,6 +117,7 @@ const httpAction =
 function indexRoutes(entries, files, tests, { mounts: mounted, local }) {
   const routes = new Map()
   function add(fn, path, method, file, routeLine, port) {
+    if (fn.testOnly) return
     const key = pathKey(path)
     if (!routes.has(key)) routes.set(key, [])
     const line = fn.module || port ? routeLine : fn.line
@@ -139,12 +140,25 @@ function indexRoutes(entries, files, tests, { mounts: mounted, local }) {
       if (dotnet) controller = text.match(/\bRoute\("([^"]+)"\)/)?.[1] ?? controller
       const action = dotnet && text.match(httpAction)
       if (file.endsWith('.rs') && text.includes('.route(')) {
+        if (ownerAt(members, index + 1)?.testOnly) continue
         for (const route of axumRoutes(file, lines, index, files)) {
           if (!tests.has(route.fn.unit)) add(route.fn, route.path, route.method, file, index + 1)
         }
         continue
       }
+      const python =
+        file.endsWith('.py') &&
+        text.match(/^\s*@(\w+)\.(get|put|post|patch|delete)\(\s*['"]([^'"]*)['"]/i)
       const match = text.match(endpoint)
+      if (python) {
+        const fn = handlerAt(members, text, index + 1)
+        if (!fn) continue
+        for (const url of mounted(file, text, python[3])) {
+          if (url.startsWith('/') && (match || url !== python[3]))
+            add(fn, url, python[2].toUpperCase(), file, index + 1)
+        }
+        continue
+      }
       let path = match?.[4] ?? (file.endsWith('.swift') ? undefined : text.match(rawRoute)?.[1])
       if (controller && action && !action[2]?.startsWith('/')) {
         path = '/' + controller.replace(/^\/|\/$/g, '') + '/' + (action[2] || '')
@@ -358,6 +372,17 @@ function clientRequest(entry, lines, index, client) {
 const forwardsOptions =
   /\binit[^=;\n]*=\s*\{\}\s*\)\s*=>\s*\{\s*const \w+ = await apiRequest\(\w+,\s*\{\s*\.\.\.init([^}]*)\}/
 
+// Группируем места подключения по модулю конфигурации. Отдельный SQL-запрос
+// не получает этот адрес автоматически, даже если в проекте найден один пул.
+function postgresConnection(lines, index) {
+  const text = lines[index]
+  if (/\b(?:PgConnection|PgPool)::connect(?:_lazy)?(?:_with)?\s*\(/.test(text)) return true
+  if (!/\.connect(?:_lazy)?(?:_with)?\s*\(/.test(text)) return false
+  const expression = lines.slice(Math.max(0, index - 12), index + 1).join('\n')
+  return /\bPgPoolOptions::new\(\)[^;{}]*?\.connect(?:_lazy)?(?:_with)?\s*\([^\n]*$/.test(
+    expression,
+  )
+}
 function traceIO(state, entry, members, files) {
   if (state.tests.has(members[0].unit)) return
   const context = entry.text
@@ -381,6 +406,22 @@ function traceIO(state, entry, members, files) {
   }
   for (const [index, text] of lines.entries()) {
     if (/^\s*(?:\/\/|#|\*)/.test(text)) continue
+    if (entry.language === 'Rust' && postgresConnection(lines, index)) {
+      const fn = ownerAt(members, index + 1)
+      if (fn && !fn.testOnly && !state.tests.has(fn.unit)) {
+        const db = state.resource(
+          entry.file,
+          'PostgreSQL',
+          'database',
+          'sqlx:' + entry.file,
+          fn.unit,
+        )
+        record(fn, index + 1, 'Подключение', db, false, undefined, {
+          file: entry.file,
+          line: index + 1,
+        })
+      }
+    }
     const command =
       shell && text.match(/(?:^|\s)(?:node|python3?)\s+["']?([\w./-]+\.(?:[cm]?js|py))\b/)
     if (command) {
@@ -440,7 +481,7 @@ function traceIO(state, entry, members, files) {
     if (!request && !option && !data) continue
     const line = index + 1
     const fn = ownerAt(members, line) ?? (data && members[0])
-    if (!fn) continue
+    if (!fn || fn.testOnly) continue
     if (data) {
       const [technology, kind, label, reverse, store] = data
       const channel = kind === 'queue' && queueEndpoint(text, members)
