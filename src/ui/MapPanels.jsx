@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowLeft,
   ArrowRight,
   ArrowDownRight,
   ArrowUpLeft,
@@ -11,12 +12,14 @@ import {
   Search,
   Info,
   Sparkles,
+  X,
 } from 'lucide-react'
 import { request } from './store.jsx'
 import { SheetDialog } from './SheetDialog.jsx'
 import { Badge, Tool } from './Canvas.jsx'
 import { FileTree } from './Scan.jsx'
 import { AnalysisOption } from './ProjectPicker.jsx'
+import { AnswerModel } from './ModelPicker.jsx'
 import { explainLine } from './code/Replay.jsx'
 import { ChangeExplanation } from './Changes.jsx'
 import {
@@ -60,13 +63,12 @@ export function LevelNavigation({ data }) {
         <button
           key={level}
           disabled={!view || !!busy}
-          aria-label={level + ' · ' + name}
+          aria-label={level + ' ' + name}
           title={level + ' · ' + name}
           aria-current={view?.level === level ? 'step' : undefined}
           onClick={() => select(level)}
         >
-          {level}
-          <span>{name}</span>
+          {level} <span>{name}</span>
         </button>
       ))}
     </nav>
@@ -221,6 +223,13 @@ export function MapSide({ data, close, children }) {
     </section>
   )
 }
+function outlineName(view) {
+  if (view.tableCount) return 'Сущности'
+  if (view.level !== 'C4' || view.design) return 'Блоки уровня'
+  if (!view.methods) return 'Файлы компонента'
+  return view.className ? 'Методы' : 'Объявления в файле'
+}
+
 export function Outline({ data }) {
   const { view, graph, pick, busy, visit, shown } = data
   const selected = view.canvas ? data.state.selection : graph.current?.id
@@ -231,48 +240,42 @@ export function Outline({ data }) {
     more(60)
   }, [view?.scope])
   if (!view) return null
-  const finding = !!view.tableIndex && !!filter.trim()
+  const finding = !!view.tableIndex
+  const placeholder = view.tableCount ? 'Таблица, класс или поле' : 'Фильтр по уровню'
+  const query = filter.trim().toLowerCase()
+  function matchingField(n) {
+    const fields = n.fields || n.columns?.flatMap((c) => [c.name, c.member])
+    return query && fields?.find((name) => name?.toLowerCase().includes(query))
+  }
   const rows = (finding ? view.tableIndex : view.nodes)
     .filter((n) => !view.tableCount || !n.body)
-    .filter((n) =>
-      [n.name, n.source?.file, n.tech, n.area]
-        .join(' ')
-        .toLowerCase()
-        .includes(filter.trim().toLowerCase()),
-    )
+    .filter((n) => {
+      const names = [n.name, n.source?.file, n.tech, n.area, n.entity]
+      return names.join(' ').toLowerCase().includes(query) || matchingField(n)
+    })
     .sort((a, b) => Number(!!shown?.has(b.id)) - Number(!!shown?.has(a.id)))
   return (
-    <section className="archSide">
-      {view.canGroupTables && (
-        <button
-          disabled={!!busy || !!view.review}
-          className="regroupTables"
-          onClick={data.regroup}
-          title="ИИ получит список таблиц, имена миграций и файлы с запросами без содержимого базы"
-        >
-          <Sparkles />
-          {view.analysis?.tableAreas ? 'Уточнить области с ИИ' : 'Сгруппировать с ИИ'}
-        </button>
-      )}
+    <section className="archSide" data-catalog={!!view.tableCount}>
       <h2>
-        {view.tableIndex && !finding
-          ? 'Области данных'
-          : view.tableCount
-            ? 'Таблицы'
-            : view.level === 'C4' && !view.design
-              ? view.methods
-                ? view.className
-                  ? 'Методы'
-                  : 'Объявления в файле'
-                : 'Файлы компонента'
-              : 'Блоки уровня'}{' '}
-        <span>{view.tableIndex ? rows.length : view.tableCount || view.nodes.length}</span>
+        {outlineName(view)}
+        <span>{rows.length}</span>
+        {view.canGroupTables && (
+          <button
+            disabled={!!busy || !!view.review}
+            className="regroupTables"
+            onClick={data.regroup}
+            title="ИИ получит имена таблиц и файлов без содержимого базы"
+          >
+            <Sparkles />
+            {view.analysis?.tableAreas ? 'Уточнить с ИИ' : 'Сгруппировать с ИИ'}
+          </button>
+        )}
       </h2>
-      {(view.nodes.length > 9 || view.canGroupTables) && (
+      {(view.nodes.length > 9 || !!view.tableCount) && (
         <input
           type="search"
-          placeholder={view.tableCount ? 'Найти таблицу' : 'Фильтр по уровню'}
-          aria-label={view.tableCount ? 'Найти таблицу' : 'Фильтр по уровню'}
+          placeholder={placeholder}
+          aria-label={placeholder}
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         />
@@ -297,11 +300,13 @@ export function Outline({ data }) {
                 view.analysis?.blocks.find((b) => b.id === n.id && n.kind === 'component')?.name) ||
                 shortName(n.name)}
             </span>
-            {finding && <small>{n.area}</small>}
+            {!!view.tableCount && <small>{matchingField(n) || n.entity?.split('.').at(-1)}</small>}
             {n.kind === 'area' && <small>{n.tableCount}</small>}
-            {!finding && n.kind !== 'area' && shown?.has(n.id) && !n.delta && !n.planned && (
-              <small className="shownOnMap">На схеме</small>
-            )}
+            {!view.tableCount &&
+              n.kind !== 'area' &&
+              shown?.has(n.id) &&
+              !n.delta &&
+              !n.planned && <small className="shownOnMap">На схеме</small>}
             {n.delta && (
               <small>{{ added: 'Новый', removed: 'Удалён', changed: 'Изменён' }[n.delta]}</small>
             )}
@@ -346,6 +351,156 @@ export function Line({ source, data, children }) {
       <CodeXml />
       <span>{children || source.file + ':' + source.line}</span>
     </button>
+  )
+}
+
+function explanationTarget(data, range) {
+  const { view, state, dialog } = data
+  if (range) {
+    const { file, line, end, signature, version, snapshot } = range
+    const name = end > line ? 'Строки ' + line + '–' + end : 'Строка ' + line
+    return { name, body: { file, line, end, signature, version, snapshot } }
+  }
+  if (view.design || dialog?.items || data.following || data.busy || state.playing) return
+  const id = dialog?.id || state.selection
+  const node = view.nodes.find((item) => item.id === id)
+  if (id && (!node?.source || node.planned || node.delta === 'removed')) return
+  if (!id && (!view.scope || view.scope.startsWith('@'))) return
+  const selection = id || view.scope
+  const scope = id ? view.scope : view.trail.at(-2)?.id
+  const { version, signature } = view
+  const name = node?.name || view.trail.at(-1)?.name
+  const purpose = view.analysis?.blocks.find((block) => block.id === id)?.purpose
+  const selectedFile = node?.kind === 'file' && node.source.file
+  const openFile = !id && !view.className && view.file
+  const finding = view.architect?.notes?.find(
+    (note) => note.kind === 'finding' && note.source.file === (selectedFile || openFile),
+  )
+  const body = { selection, scope, version, signature, snapshot: data.snapshot }
+  return { name, body, purpose: purpose || node?.description || finding?.text }
+}
+
+export function FocusExplanation({ data, range }) {
+  const target = explanationTarget(data, range)
+  if (!target) return null
+  const chosen = !!range || data.state.explain || !!data.dialog?.id
+  const automatic = data.view.builder === 'architect' && !!chosen
+  // Смена модели отменяет таймер и незавершённый запрос прежнего пояснения.
+  const key = JSON.stringify([target.body, automatic, data.explanationModel])
+  return <SelectionAnswer key={key} data={data} automatic={automatic} {...target} />
+}
+
+function AnswerSources({ sources, data, body }) {
+  const files = Map.groupBy(sources, (source) => source.file)
+  return Array.from(files, ([file, rows]) => (
+    <div key={file} className="answerSources" role="group" aria-label={file}>
+      <small title={file}>{short(file)}</small>
+      {rows.map(({ line }) => (
+        <button
+          key={line}
+          aria-label={'Стр. ' + line + ' · ' + file}
+          title={file + ':' + line}
+          onClick={() =>
+            data.inspect('code', {
+              file,
+              line,
+              snapshot: body.snapshot,
+              signature: body.signature,
+              version: body.version,
+            })
+          }
+        >
+          Стр. {line}
+        </button>
+      ))}
+    </div>
+  ))
+}
+
+function SelectionAnswer({ data, automatic, body, name, purpose }) {
+  const [mode, setMode] = useState(automatic ? 'auto' : 'cache')
+  const [answer, show] = useState()
+  const [error, fail] = useState('')
+  const panel = useRef()
+  const pending = mode === 'auto' || mode === 'ask'
+  useLayoutEffect(() => {
+    const dock = panel.current.closest('.dockBody')
+    if (dock) dock.scrollTop = 0
+  }, [])
+  useEffect(() => {
+    if (mode === 'idle') return
+    const channel = latestRequest()
+    const payload = {
+      action: 'explain-selection',
+      ...body,
+      settings: data.explanationModel,
+      generate: pending,
+    }
+    // При быстром переходе по дереву отправляем только последний выбор.
+    const timer = setTimeout(
+      () => {
+        channel.start(
+          (signal) => request('/hierarchy', payload, signal),
+          show,
+          (message) => pending && fail(message),
+          () => setMode('idle'),
+        )
+      },
+      mode === 'auto' ? 550 : 0,
+    )
+    return () => {
+      clearTimeout(timer)
+      channel.cancel()
+    }
+  }, [mode])
+  return (
+    <section ref={panel} className="selectionAnswer" aria-label="Пояснение ИИ">
+      <div className={data.codeInCenter ? 'archLine' : undefined}>
+        <h2>
+          <Sparkles aria-hidden />
+          {name}
+        </h2>
+        {data.codeInCenter && (
+          <Tool icon={X} label="Закрыть подробности" onClick={data.back || data.close} />
+        )}
+      </div>
+      {purpose && !answer?.what && <p>{purpose}</p>}
+      {answer?.what && (
+        <div aria-live="polite">
+          <p>{answer.what}</p>
+          <p>
+            <strong>Зачем здесь</strong> {answer.why}
+          </p>
+          {answer.connections && (
+            <p>
+              <strong>Связи</strong> {answer.connections}
+            </p>
+          )}
+          <AnswerSources sources={answer.sources} data={data} body={body} />
+          <AnswerModel runtime={answer.runtime} />
+        </div>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {pending && (
+        <div className="archLine">
+          <span role="status">Codex готовит пояснение…</span>
+          <button onClick={() => setMode('idle')}>Отменить</button>
+        </div>
+      )}
+      {!pending && !answer?.what && (
+        <>
+          {!automatic && <small>Codex получит фрагменты кода и данные о связях.</small>}
+          <button
+            onClick={() => {
+              fail('')
+              setMode('ask')
+            }}
+          >
+            {error ? 'Повторить запрос' : 'Объяснить с ИИ'}
+          </button>
+        </>
+      )}
+    </section>
   )
 }
 
@@ -430,7 +585,9 @@ function Links({ data, expanded = false }) {
               </button>
             )}
             {l.planned && <p>{label(l)} · в плане</p>}
-            {l.inferred && <small>Роль предполагается по коду интерфейса.</small>}
+            {l.inferred && l.type === 'ENTRY' && (
+              <small>Роль предполагается по коду интерфейса.</small>
+            )}
             {l.ids
               .filter((id) => relations.has(id))
               .map((id) => (
@@ -452,6 +609,7 @@ function Links({ data, expanded = false }) {
             {l.delta !== 'removed' &&
               l.refs.map((ref, i) => (
                 <div className="archExamples" key={i}>
+                  {ref.architect && <small>Вывод ИИ · сверьте по исходникам</small>}
                   {ref.route && (
                     <strong>
                       {ref.route.endpoint}
@@ -611,17 +769,14 @@ function columnExplanation(view, content) {
   const fields = []
   for (const table of view.nodes)
     for (const field of table.columns || [])
-      if (field.source.file === content.file && field.source.line === content.line)
-        fields.push(table.name + '.' + field.name + ' (' + field.type + ')')
-  if (fields.length) return 'Эта строка миграции определяет ' + fields.join(', ') + '.'
+      if (field.source.file === content.file && field.source.line === content.line) {
+        const type = field.type ? ' (' + field.type + ')' : ''
+        fields.push(table.name + '.' + field.name + type)
+      }
+  if (fields.length) return 'Эта строка определяет ' + fields.join(', ') + '.'
 }
 
-export function Inspect({ data, report }) {
-  const {
-    dialog: { action, content, message },
-    close,
-    view,
-  } = data
+function CodeExcerpt({ content }) {
   const snippet = useRef(null)
   useLayoutEffect(() => {
     const box = snippet.current
@@ -635,6 +790,34 @@ export function Inspect({ data, report }) {
     reveal()
     return () => observer.disconnect()
   }, [content])
+  return (
+    <pre
+      ref={snippet}
+      className="mapCode"
+      tabIndex={0}
+      role="region"
+      aria-label="Исходный код с выделением"
+    >
+      {content.lines.map((line, i) => (
+        <span
+          key={i}
+          data-hit={i + content.start >= content.line && i + content.start <= content.end}
+        >
+          <b>{i + content.start}</b>
+          <code>{line}</code>
+        </span>
+      ))}
+    </pre>
+  )
+}
+
+export function Inspect({ data, report }) {
+  const {
+    dialog: { action, content, message },
+    codeInCenter,
+    close,
+    view,
+  } = data
   return (
     <div className="inspectBody">
       {action === 'find' ? (
@@ -659,14 +842,13 @@ export function Inspect({ data, report }) {
         </>
       ) : (
         <>
-          <strong>
-            {content.file}:{content.line}
-          </strong>
-          {content.change ? (
+          <FocusExplanation data={data} range={content} />
+          {content.line === content.end && content.change && (
             <div className="changeLog">
               <ChangeExplanation row={content.change} />
             </div>
-          ) : (
+          )}
+          {content.line === content.end && !content.change && (
             <p>
               {columnExplanation(view, content) ||
                 explainLine(content.lines[content.line - content.start], {
@@ -677,25 +859,20 @@ export function Inspect({ data, report }) {
                 })}
             </p>
           )}
-          <pre ref={snippet} className="mapCode">
-            {content.lines.map((line, i) => (
-              <span key={i} data-hit={i + content.start === content.line}>
-                <b>{i + content.start}</b>
-                <code>{line}</code>
-              </span>
-            ))}
-          </pre>
+          {!codeInCenter && <CodeExcerpt content={content} />}
           <div className="archLine">
+            {!codeInCenter && (
+              <button
+                onClick={() => {
+                  data.fileMode(false)
+                  data.visit('file:' + content.file)
+                }}
+              >
+                Открыть файл на схеме
+              </button>
+            )}
             <button
-              onClick={() => {
-                data.fileMode(false)
-                data.visit('file:' + content.file)
-              }}
-            >
-              Открыть файл на схеме
-            </button>
-            <button
-              className="primary"
+              className={codeInCenter ? undefined : 'primary'}
               onClick={() =>
                 request('/open', { file: content.file, line: content.line }).catch((e) => {
                   close()
@@ -714,18 +891,21 @@ export function Inspect({ data, report }) {
 
 export function MapDialog({ data }) {
   const { dialog, view, close, inspect, reload } = data
-  const [ai, enable] = useState(data.explain)
+  const [ai, enable] = useState(view.builder === 'architect')
   const [depth, setDepth] = useState(data.depth)
   if (dialog.action === 'refresh')
     return (
       <SheetDialog title="Проверить проект" className="archDialog scanProgressDialog" close={close}>
-        <p>
-          Контур сверит файлы с принятой схемой. Вы останетесь в текущем блоке. Изменения можно
-          будет посмотреть до применения.
-        </p>
-        <AnalysisOption value={ai} change={enable} depth={depth} choose={setDepth} />
+        <p>Контур сверит код со схемой. Вы увидите изменения до их применения.</p>
+        <AnalysisOption
+          value={ai}
+          change={enable}
+          depth={depth}
+          choose={setDepth}
+          previous={view.architect}
+        />
         <button className="primary" onClick={() => reload(ai, depth)}>
-          {ai ? 'Проверить и объяснить уровень' : 'Проверить файлы'}
+          {ai ? 'Построить с ИИ-архитектором' : 'Построить программно'}
         </button>
       </SheetDialog>
     )
@@ -744,7 +924,10 @@ export function MapDialog({ data }) {
           </p>
         ))}
         <small>Правила анализа · {view.languages.join(', ') || 'Общие'}</small>
-        <button onClick={() => inspect('packet')}>Какие данные получит ИИ</button>
+        <button onClick={() => inspect('packet')}>Выборка для диалога на этом уровне</button>
+        <small>
+          При сборке схемы ИИ-архитектор может запросить фрагменты других файлов проекта.
+        </small>
         <small>Локальный файл · {view.path}</small>
         {view.gaps.map((g, i) => (
           <Line data={data} key={i} source={g}>
@@ -757,18 +940,77 @@ export function MapDialog({ data }) {
   return null
 }
 
-export function TableColumns({ node, data }) {
-  if (node.kind !== 'table') return null
+function ForeignKey({ node, relation, data }) {
+  const from = relation.incoming ? relation.name : node.name
+  const to = relation.incoming ? node.name : relation.name
+  const fields = (table, names) => names.map((name) => table + '.' + name).join(', ')
   return (
-    <section className="tableColumns">
-      <p>Структура по миграциям проекта. Контур не подключался к базе.</p>
-      <h2>Столбцы · {node.columns.length}</h2>
-      {node.columns.map((column) => (
-        <Line key={column.name} source={column.source} data={data}>
-          <strong>{column.name}</strong>
-          <small>{column.type}</small>
-        </Line>
-      ))}
+    <div className="foreignKey">
+      <button disabled={!!data.busy} onClick={() => data.visit(relation.scope, relation.id)}>
+        <span>{fields(from, relation.fields)}</span>
+        <strong>→ {fields(to, relation.keys)}</strong>
+      </button>
+      <Line source={relation.source} data={data}>
+        Внешний ключ · стр. {relation.source.line}
+      </Line>
+    </div>
+  )
+}
+
+function TableFields({ node, data }) {
+  const outgoing = node.relations?.filter((r) => !r.incoming) || []
+  const foreign = new Set(outgoing.flatMap((r) => r.fields))
+  const primary = new Set(node.primary)
+  return node.columns.map((column) => (
+    <Line key={column.name} source={column.source} data={data}>
+      <strong>{column.name}</strong>
+      {primary.has(column.name) && <abbr title="Первичный ключ">PK</abbr>}
+      {foreign.has(column.name) && <abbr title="Внешний ключ">FK</abbr>}
+      <small>{column.type}</small>
+    </Line>
+  ))
+}
+
+export function TableColumns({ node, data }) {
+  const [links, showLinks] = useState(false)
+  const relations = node.relations || []
+  const entity = node.entity?.split('.').at(-1)
+  const origin = node.origin || 'SQL'
+  function showCatalog() {
+    if (node.database !== data.view.scope) return data.visit(node.database)
+    data.close()
+    data.pick('')
+  }
+  return (
+    <section className="tableColumns" aria-label="Структура сущности">
+      <button className="catalogBack" onClick={showCatalog}>
+        <ArrowLeft /> Все сущности
+      </button>
+      <h2>{node.name}</h2>
+      <small>{[origin, node.schema, entity].filter(Boolean).join(' · ')}</small>
+      {node.inferredDatabase && (
+        <p>Привязка по структуре проекта. В приложении найдено одно подключение к базе.</p>
+      )}
+      <div className="tableSections" role="group" aria-label="Сведения о сущности">
+        <button aria-pressed={!links} onClick={() => showLinks(false)}>
+          Поля · {node.columns.length}
+        </button>
+        <button aria-pressed={links} onClick={() => showLinks(true)}>
+          Связи · {relations.length}
+        </button>
+      </div>
+      {!links && <TableFields node={node} data={data} />}
+      {links && !relations.length && <p>Внешних ключей в коде не найдено.</p>}
+      {links &&
+        relations.map((relation, index) => (
+          <ForeignKey key={relation.id + ':' + index} node={node} relation={relation} data={data} />
+        ))}
+      {origin === 'IndexedDB' && (
+        <p>Видны ключи и поля, которые удалось определить по коду записи.</p>
+      )}
+      <Line source={node.source} data={data}>
+        Определение · стр. {node.source.line}
+      </Line>
     </section>
   )
 }
@@ -786,15 +1028,13 @@ export function Connections({ data }) {
         <h2>{frame.name}</h2>
         <p>
           {view.tableIndex
-            ? 'Таблиц по миграциям · ' +
-              view.tableCount +
-              '. Откройте область или найдите таблицу по имени.'
+            ? 'Таблиц · ' + view.tableCount + '. Откройте область или найдите таблицу по имени.'
             : view.tableCount
-              ? 'Выберите таблицу, чтобы увидеть столбцы и запросы. Схема собрана по миграциям проекта.'
+              ? 'Выберите сущность, чтобы увидеть поля и связи из кода.'
               : 'Выберите входы и выходы или нажмите на стрелку на схеме.'}
         </p>
         <Ports data={data} block={frame} />
-        <Outline data={data} />
+        {!view.tableCount && <Outline data={data} />}
       </>
     )
   const graph = context?.id ? neighborhood(view, context.id) : data.graph
@@ -824,10 +1064,13 @@ export function Connections({ data }) {
       )}
       {!context?.items && node && (
         <>
-          {node.inferred && <p>Роль предполагается по наличию интерфейса в проекте.</p>}
+          {node.inferred && node.kind === 'person' && (
+            <p>Роль предполагается по коду интерфейса.</p>
+          )}
+          {node.inferred && node.kind !== 'person' && <p>Блок предложил ИИ.</p>}
+          {node.logical && <p>Использование БД найдено. Конкретный экземпляр не установлен.</p>}
           <p>{node.description || view.analysis?.blocks.find((b) => b.id === node.id)?.purpose}</p>
           <Line source={node.source} data={data} />
-          <TableColumns node={node} data={data} />
           {node.expandable && (
             <button className="primary" onClick={() => visit(node.id)}>
               {view.design

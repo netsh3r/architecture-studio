@@ -57,6 +57,7 @@ import { ProjectFiles, ProjectPane, useWorkspace } from './Workspace.jsx'
 import { ProjectDebug } from './flow/ProjectDebug.jsx'
 import { SheetDialog } from './SheetDialog.jsx'
 import { designId } from './ProjectPicker.jsx'
+import { AIButton, AIProvider } from './ModelPicker.jsx'
 import { Design } from './Design.jsx'
 import { MapCanvas } from './MapCanvas.jsx'
 import { MapSide, LevelNavigation } from './MapPanels.jsx'
@@ -552,6 +553,7 @@ function App() {
             </>
           )}
         </small>
+        <AIButton />
         <Tool
           icon={dark ? Sun : Moon}
           label={dark ? 'Светлая тема' : 'Тёмная тема'}
@@ -933,4 +935,6 @@ function App() {
     </ReviewScope>
   )
 }
-createRoot(document.getElementById('root')).render(designId ? <Design /> : <App />)
+createRoot(document.getElementById('root')).render(
+  <AIProvider>{designId ? <Design /> : <App />}</AIProvider>,
+)

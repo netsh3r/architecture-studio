@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { Radio, LocateFixed, ArrowRight, ArrowLeft } from 'lucide-react'
 import { Tool } from './Canvas.jsx'
+import { AnswerModel } from './ModelPicker.jsx'
 import { request } from './store.jsx'
 import { latestRequest } from './hierarchy.mjs'
 
@@ -31,7 +32,11 @@ function Diff({ lines, total, start, sign }) {
 function ChangeDetail({ data, row, automatic }) {
   const [note, show] = useState(row.note)
   const [error, fail] = useState('')
-  const [reason, setReason] = useState(row.hypothesis)
+  const settings = data.explanationModel
+  const saved = row.hypothesis?.settings
+  const matches = saved?.engine === settings.engine && saved?.effort === settings.effort
+  const actual = data.view.liveVersion === row.version
+  const [reason, setReason] = useState(matches || !actual ? row.hypothesis : null)
   const [busy, wait] = useState(false)
   const [analysis] = useState(latestRequest)
   const [attempted, markAttempt] = useState(false)
@@ -40,7 +45,7 @@ function ChangeDetail({ data, row, automatic }) {
     wait(true)
     fail('')
     analysis.start(
-      (signal) => request('/hierarchy', { action: 'explain-change', id: row.id }, signal),
+      (signal) => request('/hierarchy', { action: 'explain-change', id: row.id, settings }, signal),
       setReason,
       fail,
       () => wait(false),
@@ -50,7 +55,6 @@ function ChangeDetail({ data, row, automatic }) {
     wait(false)
     return () => analysis.cancel()
   }, [analysis, data.view.liveVersion, automatic])
-  const actual = data.view.liveVersion === row.version
   useEffect(() => {
     if (!actual || !row.added || row.note) return
     const channel = latestRequest()
@@ -209,6 +213,7 @@ export function ChangeExplanation({ row, note = row.note, reason = row.hypothesi
           <h3>Возможная причина · версия ИИ</h3>
           <p>{reason.technical}</p>
           <p>{reason.product}</p>
+          <AnswerModel runtime={reason.runtime} />
         </div>
       )}
     </>
@@ -417,6 +422,7 @@ export function Changes({ data, leave, automatic, setAutomatic }) {
   const { pinned, pin, following, track, cursor } = data
   const rows = data.changes
   const row = rows.find((r) => r.id === pinned) || rows[0]
+  const detailKey = JSON.stringify([row?.id, data.explanationModel])
   const batch = rows.filter((r) => r.version === data.view.liveVersion)
   const index = batch.indexOf(row)
   const log = React.useRef()
@@ -526,7 +532,7 @@ export function Changes({ data, leave, automatic, setAutomatic }) {
       ) : (
         <>
           {following && !cursor && (
-            <ChangeDetail key={row.id} data={data} row={row} automatic={following && automatic} />
+            <ChangeDetail key={detailKey} data={data} row={row} automatic={automatic} />
           )}
           <h3>Сохранения · {rows.length}</h3>
           <div className="changeList">
@@ -548,9 +554,7 @@ export function Changes({ data, leave, automatic, setAutomatic }) {
               </button>
             ))}
           </div>
-          {!following && (
-            <ChangeDetail key={row.id} data={data} row={row} automatic={following && automatic} />
-          )}
+          {!following && <ChangeDetail key={detailKey} data={data} row={row} />}
         </>
       )}
       {following && data.view.review && (

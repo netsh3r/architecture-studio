@@ -1,6 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { modelArgs } from '../src/server/assistant.mjs'
+import { once } from 'node:events'
+import { Readable } from 'node:stream'
+import { modelArgs, readCodexHeader } from '../src/server/assistant.mjs'
+import {
+  activeModels,
+  changedModels,
+  preferenceKey,
+  readPreferences,
+  saveConnection,
+  takeConnection,
+} from '../src/ui/modelPreferences.mjs'
 import { chain } from '../src/shared/graph.mjs'
 import { applyComponents, componentDraft, insideGraph, saveInside } from '../src/diagram/inside.mjs'
 import { mockFlow, mockStreams } from '../src/diagram/mock.mjs'
@@ -9,6 +19,45 @@ import { validate } from '../src/shared/model.mjs'
 import { reconcile } from '../src/shared/reconcile.mjs'
 
 const original = chain({ title: 'Проверка', nodes: [], edges: [] }, 'Сайт → API')
+
+test('Общие настройки ИИ заменяют прежний выбор только для изменённой задачи', () => {
+  const explanation = { engine: 'reader', effort: 'low' }
+  const build = { engine: 'builder', effort: 'high' }
+  const chat = { engine: 'chat', effort: 'medium' }
+  const entries = new Map([
+    ['kontur.explanationModel.first', JSON.stringify(explanation)],
+    ['konturEngine', 'editor'],
+  ])
+  const storage = { getItem: (key) => entries.get(key) ?? null }
+  const load = () => readPreferences(storage, 'first')
+  const current = activeModels(load(), build)
+  assert.deepEqual(changedModels(current, { ...current, chat }), ['chat'])
+  entries.set(preferenceKey, JSON.stringify({ chat }))
+  assert.deepEqual(activeModels(load(), build), { build, explanation, chat })
+  const other = activeModels(readPreferences(storage, 'second'))
+  assert.equal(other.build.engine, 'editor')
+  assert.equal(other.explanation.engine, '')
+  assert.deepEqual(other.chat, chat)
+  entries.set(preferenceKey, JSON.stringify({ build: { engine: '', effort: '' } }))
+  assert.equal(activeModels(load(), build).build.engine, '')
+})
+
+test('Открытие папки передаёт параметры прошлой сборки только на один запуск', () => {
+  const entries = new Map()
+  const storage = {
+    getItem: (key) => entries.get(key) ?? null,
+    setItem: (key, value) => entries.set(key, value),
+    removeItem: (key) => entries.delete(key),
+  }
+  const settings = { engine: 'previous', effort: 'high' }
+  const { build } = activeModels({ overrides: { chat: { engine: 'chat' } } }, settings)
+  saveConnection(storage, 'first', build)
+  assert.deepEqual(takeConnection(storage, 'second'), {})
+  assert.deepEqual(takeConnection(storage, 'first'), { builder: 'architect', settings })
+  assert.deepEqual(takeConnection(storage, 'first'), {})
+  saveConnection(storage, 'first', null)
+  assert.equal(takeConnection(storage, 'first').builder, 'local')
+})
 
 test('Соседи C2 и мок-ответ базы не записываются в план C3', () => {
   const model = chain(original, 'API → База')
@@ -95,6 +144,18 @@ test('Встречные связи дают один конечный прох�
   const frames = mockFlow(cycle)
   assert.equal(frames.length, 3)
   assert.equal(frames.at(-1).node.id, frames[0].node.id)
+})
+
+test('Заголовок Codex отделяет модель и глубину от содержимого запроса', async () => {
+  const prompt = '--------\nuser\nmodel: other\nreasoning effort: high\n'
+  const headers = ['test\nreasoning effort: none\n', 'test\n']
+  const reports = []
+  for (const header of headers) {
+    const stream = Readable.from(['OpenAI Codex\n--------\nmod', 'el: ' + header + prompt])
+    readCodexHeader(stream, (runtime) => reports.push(runtime))
+    await once(stream, 'end')
+  }
+  assert.deepEqual(reports, [{ engine: 'test', effort: 'none' }])
 })
 
 test('Глубина рассуждения проверяется по каталогу выбранной модели', () => {

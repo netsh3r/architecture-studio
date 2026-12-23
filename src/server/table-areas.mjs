@@ -29,7 +29,9 @@ export function areasFor(map) {
 
 export function tableUsage(map, database) {
   const usages = Map.groupBy(
-    map.links.filter((e) => e.to.startsWith('table:') && !e.support),
+    map.links.filter(
+      (e) => e.to.startsWith('table:') && !e.support && ['READS', 'WRITES'].includes(e.type),
+    ),
     (e) => e.to,
   )
   return map.tables
@@ -104,10 +106,44 @@ function bySubject(usage) {
   return byName
 }
 
+function relatedAreas(map, db, tables) {
+  const byId = new Map(tables.map((t) => [t.id, t]))
+  const links = map.links.filter(
+    (l) => l.type === 'FOREIGN_KEY' && byId.has(l.from) && byId.has(l.to),
+  )
+  const incoming = Map.groupBy(links, (l) => l.to)
+  const centers = [...incoming]
+    .filter(([, rows]) => new Set(rows.map((l) => l.from)).size >= 2)
+    .sort((a, b) => b[1].length - a[1].length)
+    .slice(0, 8)
+    .map(([id]) => id)
+  if (centers.length < 2) return
+  const roots = new Set(centers)
+  const outgoing = Map.groupBy(links, (l) => l.from)
+  const groups = Map.groupBy(tables, (t) => {
+    if (roots.has(t.id)) return t.id
+    const parents = (outgoing.get(t.id) || []).filter((l) => roots.has(l.to))
+    // При двух ссылках предпочитаем более узкую группу, например счёт внутри пользователя.
+    return parents.sort((a, b) => incoming.get(a.to).length - incoming.get(b.to).length)[0]?.to
+  })
+  return Array.from(groups, ([id, rows]) => {
+    const name = byId.get(id)?.name
+    const description = name
+      ? 'Таблица ' + name + ' и сущности, которые ссылаются на неё по внешнему ключу.'
+      : 'Прямых ссылок на основные таблицы не найдено.'
+    return tableArea(db.id, name || 'Другие таблицы', description, rows)
+  })
+}
+
 export function localAreas(map, db) {
   const tables = map.tables.filter((t) => t.database === db.id)
   if (tables.length <= 6) return []
   const usage = tableUsage(map, db.id)
+  const sharedFile = tables.every((t) => t.source.file === tables[0].source.file)
+  if (sharedFile && !usage.some((row) => row.users.length)) {
+    const areas = relatedAreas(map, db, tables)
+    if (areas) return areas
+  }
   const limit = Math.min(9, Math.ceil(Math.sqrt(tables.length / 2)))
   // Однотипные имена держим рядом. Общие места записи сильнее связывают таблицы, чем чтения.
   const keys = bySubject(usage)

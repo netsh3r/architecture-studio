@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { scan } from '../src/server/repository.mjs'
+import { buildHierarchy } from '../src/server/hierarchy.mjs'
+import { research } from '../src/server/architect/research.mjs'
 import { simulate } from '../src/server/trial.mjs'
 import { auditProject } from '../src/server/audit.mjs'
 import { projectApi, refresh } from '../src/server/projects.mjs'
@@ -622,12 +624,41 @@ if (budgetRoot) {
     expectResources(api, ['PostgreSQL'])
     expectResources(broker, ['OpenBao'])
     checkLevels(index)
+    const hierarchy = buildHierarchy(index)
+    const ef = hierarchy.tables.filter((table) => table.origin === 'EF Core')
+    const snapshot = index.entries.get(ef[0].source.file).text
+    const keys = hierarchy.links.filter(
+      (link) => link.type === 'FOREIGN_KEY' && link.source.file === ef[0].source.file,
+    )
+    assert.equal(ef.length, snapshot.match(/\.ToTable\(/g).length)
+    assert.equal(ef.flatMap((table) => table.columns).length, snapshot.match(/\.Property</g).length)
+    assert.equal(keys.length, snapshot.match(/\.HasForeignKey\(/g).length)
+    const account = ef.find((t) => t.name === 'accounts')
+    const user = ef.find((t) => t.name === 'users')
+    const reference = keys.find((link) => link.from === account.id && link.to === user.id)
+    assert.deepEqual(reference.fields, ['user_id'])
+    assert.deepEqual(reference.keys, ['id'])
+    assert.equal(hierarchy.tables.find((t) => t.name === 'vault_records').columns.length, 5)
+    const stores = hierarchy.tables.filter((t) => t.origin === 'IndexedDB')
+    assert.deepEqual(
+      stores.map((t) => t.name),
+      ['deviceUnlockKeys', 'vaults'],
+    )
+    assert.equal(stores.flatMap((t) => t.columns).length, 13)
     assert.ok(!files.some(({ file }) => /\/(design-lab|android\/build)\//.test(file)))
     const host = 'BudgetBackend/src/Host/'
     const data = 'BudgetBackend/src/BudgetBackendAPI.DataAccess/'
     const dart = 'budget-mobile/lib/data/'
     const controller = host + 'Controllers/AccountsController.cs'
     const service = host + 'Services/AccountService.cs'
+    // Внутренние вызовы генератора не делают его частью мобильного приложения.
+    const { catalog } = research(index, hierarchy)
+    const candidates = catalog.supportCandidates.flatMap((i) => hierarchy.components[i].files)
+    assert.ok(!candidates.includes(controller))
+    assert.ok(!candidates.some((path) => path.startsWith(data + 'Calculations/')))
+    const generator = 'budget-mobile/tool/generate_lofi.py'
+    if (owners.has(generator)) assert.ok(candidates.includes(generator))
+
     checkAudit(index, service)
     const repository = data + 'Repositories/AccountRepository.cs'
     const vault = host + 'Controllers/FinancialVaultController.cs'

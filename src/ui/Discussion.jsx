@@ -4,6 +4,7 @@ import { latestRequest } from './hierarchy.mjs'
 import { request, projectId } from './store.jsx'
 import { Tool } from './Canvas.jsx'
 import { Line } from './MapPanels.jsx'
+import { AnswerModel, useAI } from './ModelPicker.jsx'
 
 function read(key) {
   try {
@@ -15,6 +16,7 @@ function read(key) {
 
 export function Discussion({ data, context, selection, draft, preview, stopFollow, report }) {
   const { view, busy, change } = data
+  const { chat } = useAI()
   const key = 'kontur.discuss.' + JSON.stringify([projectId, view.scope, selection])
   const [saved] = useState(() => read(key))
   const [text, edit] = useState(saved.text || '')
@@ -67,6 +69,7 @@ export function Discussion({ data, context, selection, draft, preview, stopFollo
             snapshot: data.snapshot,
             selection,
             request: question,
+            settings: chat,
             mode: 'auto',
             history: turns.slice(-4).map(({ question, answer }) => ({ question, answer })),
           },
@@ -81,6 +84,8 @@ export function Discussion({ data, context, selection, draft, preview, stopFollo
             sources: result.sources,
             signature: view.signature,
             mode: result.mode,
+            settings: result.settings,
+            runtime: result.runtime,
           },
         ].slice(-16)
         persist('', next)
@@ -134,6 +139,7 @@ export function Discussion({ data, context, selection, draft, preview, stopFollo
               ) : (
                 <small>Ответ к прежней версии схемы</small>
               )}
+              {turn.settings && <AnswerModel settings={turn.settings} runtime={turn.runtime} />}
               {turn.outcome && <small>{turn.outcome}</small>}
             </div>
           ))}

@@ -116,7 +116,7 @@ export function routeBetween(from, to, props) {
   return [path, labelX, y]
 }
 
-// Рамки проницаемы для связей, а их заголовки и карточки — препятствия.
+// Заголовки защищены даже в тех разделах, куда входит сама связь.
 function headers(frames) {
   return frames.map((f) => ({
     x: f.x + f.width / 2,
@@ -124,6 +124,19 @@ function headers(frames) {
     w: f.width / 2 - 16,
     h: f.header / 2 - 9,
   }))
+}
+
+function sectionObstacles(frames, from, to) {
+  const contains = (f, n) =>
+    n.x >= f.x && n.x <= f.x + f.width && n.y >= f.y && n.y <= f.y + f.height
+  return frames
+    .filter((f) => f.depth > 0 && !contains(f, from) && !contains(f, to))
+    .map((f) => ({
+      x: f.x + f.width / 2,
+      y: f.y + f.height / 2,
+      w: f.width / 2,
+      h: f.height / 2,
+    }))
 }
 
 function alongBorder(points, frames) {
@@ -168,7 +181,7 @@ export function routeNested(from, to, boxes, frames, tracks = []) {
     .filter(
       (n) => n !== from && n !== to && (!n.overflow || (n.y + n.h > top && n.y - n.h < bottom)),
     )
-    .concat(headers(frames))
+    .concat(headers(frames), sectionObstacles(frames, from, to))
   const dx = to.x - from.x,
     dy = to.y - from.y
   const horizontal = Math.abs(dx) > from.w + to.w + 20
@@ -241,7 +254,11 @@ export function routeNested(from, to, boxes, frames, tracks = []) {
   }
   const xs = new Set([(a.x + b.x) / 2]),
     ys = new Set([(a.y + b.y) / 2])
-  for (const f of frames) xs.add(f.x - 12).add(f.x + f.width + 12)
+  for (const f of frames) {
+    xs.add(f.x - 12).add(f.x + f.width + 12)
+    // У независимых связей вдоль одной секции должны быть разные проходы.
+    xs.add(f.x - 32).add(f.x + f.width + 32)
+  }
   for (const n of [from, to, ...obstacles]) {
     xs.add(n.x - n.w - 20).add(n.x + n.w + 20)
     ys.add(n.y - n.h - 20).add(n.y + n.h + 20)
@@ -583,6 +600,8 @@ export function nestedRoutes(edges, boxes, frames) {
       owner.id,
       sign,
       incoming,
+      // Заголовок соседней области не должен разрывать общую линию местных ключей.
+      owner.kind === 'table' && peer.kind === 'table' ? peer.frameKey : undefined,
       !incoming && (peer.kind === 'table' || peer.kind === 'area') ? 'SQL' : edge.label,
       edge.delta,
       edge.estimated,

@@ -29,6 +29,7 @@ const rank = {
   CONSUMES: 2,
   READS: 3,
   WRITES: 3,
+  FOREIGN_KEY: 3,
   ACCESSES: 4,
   CALLS: 5,
   IMPORTS: 6,
@@ -51,6 +52,32 @@ const unitOrder = [
   'external',
   'library',
 ]
+
+// Версия каталога меняется независимо от формата принятой архитектуры.
+const catalogVersion = 1
+
+export function needsCatalog(map) {
+  if (map.catalogVersion === catalogVersion && map.tables && map.tableAreas) return false
+  return map.units.some((n) => !n.support && ['database', 'cache'].includes(n.kind))
+}
+
+function storageCatalog(index, units, files, links) {
+  const tables = databaseCatalog(index, units, files, links)
+  const tableAreas = units
+    .filter((n) => n.tableCount)
+    .flatMap((db) => localAreas({ tables, links }, db))
+  return { tables, tableAreas, catalogVersion }
+}
+
+export function upgradeCatalog(index, map) {
+  // Пересобираем только производные данные, сохраняя решения ИИ и ручной план.
+  const units = map.units.map(({ tableCount, ...unit }) => unit)
+  const links = map.links.filter((l) => !l.to.startsWith('table:'))
+  const files = new Map(map.files.map((file) => [file.file, file]))
+  const catalog = storageCatalog(index, units, files, links)
+  const signature = digest(JSON.stringify([map.signature, catalog, links]))
+  return rebuildOverview({ ...map, ...catalog, units, links, signature })
+}
 
 // Стабильные исходные ID связывают уровни. Тексты исходников остаются только в локальном индексе.
 export function buildHierarchy(index) {
@@ -103,12 +130,13 @@ export function buildHierarchy(index) {
     parts.get(f.component).files.push(f.file)
     if (support) continue
     const start = /(?:^|\/)(main|app|server|index|program)\.[^/]+$/i.test(f.file)
-    const signal = entries
-      .get(f.file)
-      .text.match(
-        /^[ \t]*(?:(?:const|let|var)\s+)?(?:\w+\s*=\s*)?(?:createApp|createRoot|FastAPI|Flask|uvicorn\.run|createServer)\s*\(|^[ \t]*(?:(?:static|async)\s+)?(?:func|fn|fun|def)\s+main\(/m,
-      )
-    const score = signal && start ? 12 : signal ? 9 : start ? 8 : 1
+    const mainDart = /(^|\/)lib\/main\.dart$/.test(f.file)
+    const pattern = mainDart
+      ? /^[ \t]*(?:Future<void>|void)?\s*main\s*\(/m
+      : /^[ \t]*(?:(?:const|let|var)\s+)?(?:\w+\s*=\s*)?(?:createApp|createRoot|FastAPI|Flask|uvicorn\.run|createServer)\s*\(|^[ \t]*(?:(?:static|async)\s+)?(?:func|fn|fun|def)\s+main\(/m
+    const signal = entries.get(f.file).text.match(pattern)
+    const entryWeight = mainDart ? 14 : 12
+    const score = signal && start ? entryWeight : signal ? 9 : start ? 8 : 1
     const ref = location(
       f.file,
       signal ? entries.get(f.file).text.slice(0, signal.index).split('\n').length : 1,
@@ -190,6 +218,9 @@ export function buildHierarchy(index) {
     })
   }
   const resources = new Map(index.resources.map((n) => [n.id, n]))
+  const deviceStores = new Set(
+    links.filter((link) => link.action === 'Secure Storage').map((link) => link.to),
+  )
   const runtimeFiles = Map.groupBy(
     [...files.values()].filter((f) => !f.support),
     (f) => f.unit,
@@ -214,6 +245,7 @@ export function buildHierarchy(index) {
         id: n.id,
         name,
         kind: n.kind,
+        ...(deviceStores.has(n.id) && { deviceLocal: true }),
         role: groups.get(n.id)?.role,
         tech,
         source: anchors.get(n.id),
@@ -223,10 +255,7 @@ export function buildHierarchy(index) {
     })
     .sort((a, b) => unitOrder.indexOf(a.kind) - unitOrder.indexOf(b.kind))
   const components = [...parts.values()].map((p) => ({ ...p, source: anchors.get(p.id) }))
-  const tables = databaseCatalog(index, units, files, links)
-  const tableAreas = units
-    .filter((n) => n.tableCount)
-    .flatMap((db) => localAreas({ tables, links }, db))
+  const { tables, tableAreas } = storageCatalog(index, units, files, links)
   const rules = rulesFor(index)
   const signature = digest(
     JSON.stringify([
@@ -243,6 +272,7 @@ export function buildHierarchy(index) {
   )
   const map = {
     schemaVersion: 5,
+    catalogVersion,
     version: index.version,
     signature,
     project: sourceModel.title,
@@ -258,7 +288,12 @@ export function buildHierarchy(index) {
     errors: index.errors,
     analyses: [],
   }
-  const { nodes, links: summary } = hierarchyView(map)
+  return rebuildOverview(map)
+}
+
+export function rebuildOverview(map) {
+  resetViews(map)
+  const { nodes, links: summary } = localView(map)
   map.overview = { nodes, links: summary }
   map.context = systemContext(map, map.overview)
   return map
@@ -270,36 +305,44 @@ const unique = (items) => [...new Set(items)]
 const shortName = (file) => basename(file)
 const supportLabel = 'Тесты и служебные файлы'
 
-// Внешние системы видны за границей проекта. Вход пользователя выводим только из
-// обнаруженного интерфейса. Это предположение о роли, а не запись действия.
+// Берём роль из замысла, а при его отсутствии помечаем её как предположение.
 function systemContext(map, overview) {
   const external = new Map(
-    overview.nodes.filter((n) => n.kind === 'external').map((n) => [n.id, n]),
+    overview.nodes.filter((n) => n.kind === 'external' && !n.deviceLocal).map((n) => [n.id, n]),
   )
   const internal = overview.nodes.filter((n) => !external.has(n.id))
-  const entry = internal.find((n) => ['client', 'mobile'].includes(n.kind) && n.source)
+  const clients = internal.filter(
+    (n) => ['client', 'mobile', 'native'].includes(n.kind) && n.source,
+  )
+  const actor = map.actor
+  const inferred = !actor || !!actor.inferred
+  const entries = actor
+    ? internal.filter((n) => actor.uses.includes(n.id) && n.source)
+    : clients.slice(0, 1)
+  const [entry] = entries
+  const name = actor?.name || 'Пользователь'
   const main = entry || internal.find((n) => n.expandable)
   const nodes = []
   const links = new Map()
   if (entry) {
     nodes.push({
       id: '@user',
-      name: 'Пользователь',
+      name,
       kind: 'person',
       source: entry.source,
-      inferred: true,
+      inferred,
     })
     links.set('entry', {
       id: 'entry',
       type: 'ENTRY',
       from: '@user',
       to: '@system',
-      fromName: 'Пользователь',
+      fromName: name,
       toName: map.project,
-      action: entry.kind === 'mobile' ? 'Приложение' : 'Веб-интерфейс',
+      action: actor?.action || (entry.kind === 'mobile' ? 'Приложение' : 'Веб-интерфейс'),
       count: 1,
-      inferred: true,
-      refs: [{ source: entry.source }],
+      inferred,
+      refs: entries.map((n) => ({ source: n.source })),
     })
   }
   if (internal.length)
@@ -343,11 +386,16 @@ export function searchHierarchy(map, query) {
   if (!text) return []
   const hits = []
   const areas = areasFor(map)
+  const hidden = new Set(map.units.filter((n) => n.support).map((n) => n.id))
+  const matches = (name) => name?.toLowerCase().includes(text)
   for (const t of map.tables || []) {
-    if (t.name.toLowerCase().includes(text))
+    if (hidden.has(t.database)) continue
+    const named = matches(t.name) || matches(t.entity?.split('.').at(-1))
+    const field = named ? undefined : t.columns.find((c) => matches(c.name) || matches(c.member))
+    if (named || field)
       hits.push({
-        ...t.source,
-        name: t.name,
+        ...(field?.source || t.source),
+        name: field ? t.name + '.' + field.name : t.name,
         scope: areas.find((g) => g.members.includes(t.id))?.id || t.database,
         method: t.id,
       })
@@ -369,6 +417,47 @@ export function searchHierarchy(map, query) {
   return hits.slice(0, 100)
 }
 
+function tableDirectory(catalog, groups) {
+  if (!groups.length) return
+  const parents = new Map(groups.flatMap((g) => g.members.map((id) => [id, g])))
+  return catalog.map((table) => {
+    const group = parents.get(table.id)
+    return {
+      id: table.id,
+      name: table.name,
+      entity: table.entity?.split('.').at(-1),
+      fields: table.columns.flatMap((c) => [c.name, c.member]).filter(Boolean),
+      scope: group?.id || table.database,
+      area: group?.name,
+    }
+  })
+}
+
+function tableDetails(map, areas, catalog) {
+  const tables = new Map(map.tables.map((t) => [t.id, t]))
+  const parents = new Map(areas.flatMap((g) => g.members.map((id) => [id, g.id])))
+  const relations = new Map(catalog.map((t) => [t.id, []]))
+  for (const link of map.links) {
+    if (link.type !== 'FOREIGN_KEY' || link.support) continue
+    for (const id of new Set([link.from, link.to])) {
+      const rows = relations.get(id)
+      const incoming = id !== link.from
+      const peer = tables.get(incoming ? link.from : link.to)
+      if (!rows || !peer) continue
+      rows.push({
+        id: peer.id,
+        name: peer.name,
+        scope: parents.get(peer.id) || peer.database,
+        incoming,
+        fields: link.fields,
+        keys: link.keys,
+        source: link.source,
+      })
+    }
+  }
+  return catalog.map((table) => ({ ...table, relations: relations.get(table.id) }))
+}
+
 // Для экрана возвращаем только один уровень. Межуровневые переходы сохраняют обе строки вызова.
 function localView(map, scope = '') {
   const planned = plannedClass(map, scope)
@@ -388,7 +477,11 @@ function localView(map, scope = '') {
   if (scope === '@context') {
     const view = slice(map, '')
     const person = map.context?.nodes.find((n) => n.kind === 'person')
-    const entry = person?.source && view.nodes.find((n) => n.source?.file === person.source.file)
+    const entries = view.nodes.filter((n) =>
+      map.context?.links
+        .find((l) => l.type === 'ENTRY')
+        ?.refs.some((r) => r.source.file === n.source?.file),
+    )
     return {
       ...view,
       ...map.context,
@@ -396,7 +489,7 @@ function localView(map, scope = '') {
       outline: {
         nodes: view.nodes.map(({ id, kind }) => ({ id, kind })),
         links: [
-          ...(entry ? [{ from: person.id, to: entry.id, type: 'ENTRY', count: 1 }] : []),
+          ...entries.map((n) => ({ from: person.id, to: n.id, type: 'ENTRY', count: 1 })),
           ...view.links.map(({ from, to, type, count }) => ({ from, to, type, count })),
         ],
       },
@@ -429,6 +522,7 @@ function localView(map, scope = '') {
     unit?.tableCount &&
     map.tables?.filter((t) => (area ? area.members.includes(t.id) : t.database === scope))
   const groups = catalog && !area ? areas.filter((g) => g.database === scope) : []
+  const visibleTables = catalog && !groups.length && tableDetails(map, areas, catalog)
   const extra = scope === '@support'
   if (scope && !unit && !part && !file && !extra)
     throw Error('Состав проекта изменился. Вернитесь к обзору.')
@@ -454,7 +548,7 @@ function localView(map, scope = '') {
     kind: 'file',
   })
   const unbound = new Set(
-    map.units.filter((n) => n.uncertain && n.kind === 'database').map((n) => n.id),
+    map.units.filter((n) => n.uncertain && !n.logical && n.kind === 'database').map((n) => n.id),
   )
   const data =
     level === 0
@@ -462,9 +556,9 @@ function localView(map, scope = '') {
       : level === 1
         ? groups.length
           ? groups
-          : catalog || map.components.filter((p) => p.unit === scope && grouped.has(p.id))
+          : visibleTables || map.components.filter((p) => p.unit === scope && grouped.has(p.id))
         : level === 2
-          ? catalog || own.map(leaf)
+          ? visibleTables || own.map(leaf)
           : [
               ...(type
                 ? []
@@ -521,7 +615,9 @@ function localView(map, scope = '') {
     nodes.unshift(body)
   }
   if (file && !type) {
-    const entry = map.context?.links.find((l) => l.type === 'ENTRY')?.refs[0]?.source
+    const entry = map.context?.links
+      .find((l) => l.type === 'ENTRY')
+      ?.refs.find((r) => r.source.file === file.file)?.source
     const startsHere =
       entry?.file === file.file &&
       !file.methods.some((m) => m.line <= entry.line && m.end >= entry.line)
@@ -553,7 +649,10 @@ function localView(map, scope = '') {
   const owners = new Map()
   if (catalog && !area) owners.set(scope, body.id)
   for (const t of map.tables || []) if (!names.has(t.id)) owners.set(t.id, t.database)
-  for (const g of groups) for (const id of g.members) owners.set(id, g.id)
+  for (const g of areas) {
+    if (!catalog || g.database !== unit.id || g.id === area?.id) continue
+    for (const id of g.members) owners.set(id, g.id)
+  }
   for (const f of map.files) {
     const id = children(f)
     owners.set(f.id, f === file && body ? body.id : id)
@@ -561,6 +660,7 @@ function localView(map, scope = '') {
       owners.set(m.id, level === 3 ? (!type && f === file && m.owner) || m.id : id)
   }
   const allNames = new Map([...units, ...parts].map(([id, n]) => [id, n.name]))
+  if (area) for (const g of areas) allNames.set(g.id, g.name)
   if (file)
     for (const f of map.files) {
       allNames.set(f.id, shortName(f.file))
@@ -592,6 +692,9 @@ function localView(map, scope = '') {
         refs: [],
       })
     const link = edges.get(key)
+    if (e.inferred && !link.count) link.inferred = true
+    if (!e.inferred) delete link.inferred
+    if (e.architect) link.architect = true
     link.count++
     if (link.refs.length < 8) link.refs.push(linkReference(e))
   }
@@ -610,11 +713,7 @@ function localView(map, scope = '') {
     level: scopeTypes[level],
     tableCount: catalog?.length,
     canGroupTables: !area && catalog?.length > 6,
-    tableIndex: groups.length
-      ? groups.flatMap((g) =>
-          g.members.map((id) => ({ id, scope: g.id, name: id.split(':').at(-1), area: g.name })),
-        )
-      : undefined,
+    tableIndex: tableDirectory(catalog, groups),
     levelTitle: groups.length
       ? 'Области данных'
       : area
@@ -652,8 +751,15 @@ function localView(map, scope = '') {
 // На каждом уровне сохраняем ближайшие границы и входы/выходы всей системы.
 // Храним ограниченное число срезов только для текущего снимка индекса.
 const views = new WeakMap()
-function linkReference({ source, target, via, route, statement }) {
-  return { source, target, via, route, ...(statement && { statement }) }
+function linkReference({ source, target, via, route, statement, architect }) {
+  return {
+    source,
+    target,
+    via,
+    route,
+    ...(statement && { statement }),
+    ...(architect && { architect }),
+  }
 }
 
 function slice(map, scope) {
@@ -791,6 +897,9 @@ function projectCanvas(map, view, expanded) {
         refs: [],
       })
     const link = grouped.get(key)
+    if (e.inferred && !link.count) link.inferred = true
+    if (!e.inferred) delete link.inferred
+    if (e.architect) link.architect = true
     link.count++
     if (link.refs.length < 8) link.refs.push(linkReference(e))
   }
@@ -803,13 +912,14 @@ function projectCanvas(map, view, expanded) {
   }
   const entry = context.links.find((l) => l.type === 'ENTRY')
   const person = context.nodes.find((n) => n.id === entry?.from)
-  if (entry && person) {
-    const src = entry.refs[0].source
+  for (const ref of person && entry ? entry.refs : []) {
+    const src = ref.source
     const file = map.files.find((f) => f.file === src.file)
     const method = file?.methods.find((m) => m.line <= src.line && m.end >= src.line)
     const target = owner(method?.id || file?.id)
     if (target) {
-      links.unshift({ ...entry, to: target.id, toName: target.name })
+      const id = entry.refs.length > 1 ? 'entry:' + target.id : entry.id
+      links.unshift({ ...entry, id, refs: [ref], to: target.id, toName: target.name })
       // Закрепляем вход на каждом уровне до раскрытого файла.
       for (let id = target.id; id; id = id.startsWith('@body:') ? id.slice(6) : owners.get(id)) {
         const parent = levels.find((l) => (l.nodes || view.nodes).some((n) => n.id === id))

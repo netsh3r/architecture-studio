@@ -6,7 +6,7 @@ import { AnalysisSheet, Verification } from './Analysis.jsx'
 import { download } from './Source.jsx'
 import { pretty } from '../shared/scaffold.mjs'
 import { SheetDialog } from './SheetDialog.jsx'
-import { ModelPicker } from './ModelPicker.jsx'
+import { AIButton, modelDescription, useAI } from './ModelPicker.jsx'
 import { AutoTextarea } from './Controls.jsx'
 import { TrialButton } from './flow/Trial.jsx'
 
@@ -91,20 +91,12 @@ function RequestForm({
     [job, busy] = useState(null),
     ai = mode === 'codex'
   useEffect(() => () => job?.abort(), [job])
-  const [catalog, list] = useState([])
-  const [engine, setEngine] = useState(localStorage.konturEngine || '')
-  const [effort, setEffort] = useState(localStorage.konturEffort || '')
+  const { build, open } = useAI()
+  const { engine, effort } = build
   const canAnalyze = projectId && !container && ai
   const [panel, show] = useState('')
   const [reason, comment] = useState('')
   const [failure, warn] = useState('')
-  useEffect(() => {
-    request('/models')
-      .then(list)
-      .catch(() => list([]))
-  }, [])
-  const selected = catalog.find((item) => item.id === engine)
-  const depth = selected?.levels.includes(effort) ? effort : ''
   let placeholder = 'Опишите, как изменить архитектуру…'
   if (container) placeholder = 'Опишите компоненты и связи внутри «' + container.name + '»…'
   if (detail) placeholder = 'Какие блоки и связи добавить в «' + container.name + '»?'
@@ -118,13 +110,7 @@ function RequestForm({
   const idle = ai ? context : 'Локально · один путь на строку'
   const status = job ? 'Готовлю схему…' : idle
 
-  function configure(id, level) {
-    localStorage.konturEngine = id
-    localStorage.konturEffort = level
-    setEngine(id)
-    setEffort(level)
-  }
-  const picker = <ModelPicker catalog={catalog} engine={engine} effort={depth} select={configure} />
+  const picker = <AIButton summary />
   async function send(e, selection) {
     e?.preventDefault()
     const analysis = selection || proposal?.review?.analysis
@@ -163,14 +149,14 @@ function RequestForm({
         container: container
           ? { name: container.name, description: container.description, tech: container.tech }
           : undefined,
-        engine: selected?.id,
-        effort: depth,
+        engine,
+        effort,
         rejected: proposal?.next,
         feedback,
       }
       const { model, ...review } = await request('/suggest', body, task.signal)
       if (task.signal.aborted) return
-      const author = selected?.name || 'Codex'
+      const author = engine || 'Codex'
       preview(model, m, { ...review, author, feedback, prompt, analysis })
       if (explain) player.start({ play: true, readings: review.readings })
       show('')
@@ -265,10 +251,11 @@ function RequestForm({
         {ai && (
           <button
             type="button"
-            aria-label="Модель и рассуждение"
-            title={[selected?.name || 'Модель Codex', depth].filter(Boolean).join(' · ')}
+            aria-label="Настройки ИИ"
+            title={modelDescription(build)}
+            aria-haspopup="dialog"
             disabled={!!job}
-            onClick={() => show('model')}
+            onClick={open}
           >
             <SlidersHorizontal />
           </button>
@@ -307,8 +294,8 @@ function RequestForm({
       {(panel === 'analysis' || player?.setup) && (
         <AnalysisSheet
           model={m}
-          engine={selected?.id}
-          effort={depth}
+          engine={engine}
+          effort={effort}
           initialFocus={text.trim()}
           evidence={evidence}
           picker={picker}
@@ -317,14 +304,6 @@ function RequestForm({
           start={(selection) => send(null, selection)}
           close={closePanel}
         />
-      )}
-      {panel === 'model' && (
-        <SheetDialog title="Настройки Codex" close={closePanel}>
-          {picker}
-          <button type="button" className="primary" onClick={closePanel}>
-            Готово
-          </button>
-        </SheetDialog>
       )}
     </form>
   )

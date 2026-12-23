@@ -164,6 +164,64 @@
   margin-block: 4px;
   font-weight: 400;
 }
+.mapLoading:has(.architectProgress) {
+  grid-template-rows: minmax(0, 1fr);
+  align-items: center;
+}
+.mapLoading > div:has(.architectProgress) {
+  display: flex;
+  flex-direction: column;
+  width: min(96%, 610px);
+  max-height: 100%;
+  min-height: 0;
+}
+.architectProgress {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  padding: 8px 8px 16px;
+}
+.architectProgress header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.architectProgress header h2 {
+  color: var(--ink);
+}
+.architectProgress header span,
+.architectProgress small {
+  color: var(--muted);
+}
+.architectProgress article {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.architectProgress article strong {
+  color: var(--accent);
+}
+.architectProgress p {
+  margin-block: 4px;
+}
+.architectProgress ol {
+  max-height: min(22vh, 185px);
+  overflow: auto;
+  padding: 0;
+  margin: 8px 0 0;
+}
+.architectProgress li {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 4px 6px 4px 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.architectProgress li .queryAddress {
+  white-space: nowrap;
+}
 .analysisOptions {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -176,6 +234,86 @@
   display: block;
   font-size: 13px;
   font-weight: 400;
+}
+.aiOpen {
+  min-width: 44px;
+  min-height: 44px;
+  white-space: nowrap;
+}
+dialog .aiOpen {
+  width: 100%;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  color: var(--accent);
+}
+.aiOpen small {
+  margin-inline-start: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+dialog.aiSettings {
+  width: min(680px, 94vw);
+}
+.aiSettings .dialogBody {
+  grid-template-columns: minmax(0, 1fr);
+}
+.aiRole {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: center;
+  gap: 20px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.aiSettings small {
+  display: block;
+  font-size: 13px;
+}
+.aiSettings .row:last-child {
+  justify-content: flex-end;
+}
+.aiSettings button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.aiRole .fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+.aiRole select {
+  min-width: 0;
+  padding-inline: 8px;
+  min-height: 44px;
+}
+@media (max-width: 1200px) {
+  header .aiOpen span {
+    display: none;
+  }
+}
+@media (min-width: 680px) and (max-width: 960px) {
+  header:has(.levelNavigation) .aiOpen span {
+    display: inline;
+  }
+}
+@media (min-width: 641px) {
+  p + .aiRole > div:first-child {
+    align-self: end;
+    padding-bottom: 2px;
+  }
+  .aiRole + .aiRole label > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (max-width: 640px) {
+  .aiRole {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
 }
 .depthChoice small + small {
   margin-top: 2px;
@@ -227,38 +365,12 @@
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
-.analysisOption {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 4px 12px;
-  cursor: pointer;
+.depthChoice .builderChoice {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
-.analysisOption input {
-  appearance: none;
-  margin: 0;
-  padding: 3px;
-  width: 38px;
-  height: 22px;
-  background: color-mix(in srgb, var(--muted) 38%, var(--control));
-  border: 0;
-  border-radius: 12px;
-  cursor: pointer;
-}
-.analysisOption input::before {
-  content: '';
-  display: block;
-  background: var(--paper);
-  box-shadow: var(--shadow);
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-}
-.analysisOption input:checked {
-  background: var(--accent);
-}
-.analysisOption input:checked::before {
-  margin-left: auto;
+.builderChoice label {
+  min-height: 44px;
+  text-align: center;
 }
 .projectPicker:disabled .analysisOptions {
   opacity: 0.6;

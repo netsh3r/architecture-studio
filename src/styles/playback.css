@@ -271,7 +271,7 @@ dialog:has(.readingBody) {
   }
 }
 @media (max-width: 459px) {
-  header:has(.watch) nav button {
+  header:has(.watch) nav:not(.levelNavigation) button {
     font-size: 0;
     padding-inline: 0;
     min-width: 28px;

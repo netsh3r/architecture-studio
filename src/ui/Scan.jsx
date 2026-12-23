@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Check, CircleAlert, FileCode, Folder, FolderOpen, ScanSearch, X } from 'lucide-react'
 import { Tool } from './Canvas.jsx'
+import { modelDescription } from './ModelPicker.jsx'
 import '../styles/scan.css'
 
 export function beginScan(start, delay = 0) {
@@ -21,13 +22,95 @@ export function beginScan(start, delay = 0) {
   return { controller, progress, finish: () => clearTimeout(pending) }
 }
 
+function QueryRow({ query }) {
+  const labels = { read: 'Чтение', tree: 'Пути', search: 'Поиск', references: 'Связи' }
+  const path = query.file || query.sample?.file
+  const line = query.tool === 'read' ? query.line : query.sample?.line
+  const address = query.end > line ? line + '–' + query.end : line
+  return (
+    <li>
+      <span>{labels[query.tool]}</span>
+      <span>
+        {path || 'Нет совпадений'}
+        {!!address && <span className="queryAddress">:{address}</span>}
+        {query.sample && query.count > 1 && ' и ещё ' + (query.count - 1)}
+      </span>
+      <span>
+        {query.count}
+        {query.tool === 'read' && ' стр.'}
+      </span>
+    </li>
+  )
+}
+
+function ArchitectProgress({ job }) {
+  const { phase, starts, queries, notes } = job
+  const initial = queries.length === 0
+  return (
+    <section className="indexProgress architectProgress" data-phase={phase}>
+      <header>
+        <h2>ИИ-архитектор</h2>
+        <span>Этап {phase} из 3</span>
+      </header>
+      <small>
+        {job.runtime
+          ? 'Codex · ' + modelDescription(job.runtime)
+          : 'Запрошено · ' + modelDescription(job.settings || {})}
+      </small>
+      <progress aria-label="Анализ архитектуры" />
+      <strong role="status">{job.detail}</strong>
+      <small>
+        {job.project} · Файлов в каталоге · {job.paths.toLocaleString('ru-RU')}
+      </small>
+      {notes
+        .slice(-2)
+        .reverse()
+        .map(({ kind, text, source }, i) => (
+          <article key={i}>
+            <strong>{kind === 'question' ? 'Нужно проверить' : 'Предварительный вывод'}</strong>
+            <p>{text}</p>
+            <small>
+              {source.file}:{source.line}
+            </small>
+          </article>
+        ))}
+      {initial ? (
+        <article>
+          {!!starts.length && <strong>Возможные точки входа</strong>}
+          {starts.slice(0, 5).map(({ file, line }) => (
+            <p key={file}>
+              {file}:{line}
+            </p>
+          ))}
+          <small>Codex выбирает фрагменты кода. Запросы появятся после ответа модели.</small>
+        </article>
+      ) : (
+        <article>
+          <strong>Запросы к индексу · {queries.length}</strong>
+          <small>Новые запросы сверху. Справа указано число результатов.</small>
+          <ol tabIndex={0} aria-label="Запросы к индексу и число результатов">
+            {queries
+              .slice()
+              .reverse()
+              .map((query, i) => (
+                <QueryRow query={query} key={queries.length - i} />
+              ))}
+          </ol>
+        </article>
+      )}
+    </section>
+  )
+}
+
 export function ScanProgress({ job }) {
+  if (job.stage === 'architect' && job.phase) return <ArchitectProgress job={job} />
   const { stage, done, total, project } = job
   const titles = {
     folders: 'Проверяю папки проекта',
     files: 'Индексирую файлы и методы',
     links: 'Сопоставляю импорты и вызовы',
     ai: 'Проверяю связи с помощью ИИ',
+    architect: 'ИИ-архитектор',
   }
   return (
     <div className="indexProgress">

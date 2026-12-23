@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
-import { runCodex } from './assistant.mjs'
+import { runWithRuntime } from './assistant.mjs'
 import { evidencePacket } from './architecture-ai.mjs'
 import { rulesFor } from './rules.mjs'
 import { canvasScope } from './plan-layer.mjs'
@@ -113,7 +113,7 @@ function propose(model, map, view, packet, result) {
   }
 }
 
-export async function discuss(index, map, view, model, body, session, signal, run = runCodex) {
+export async function discuss(index, map, view, model, body, session, signal, run, settings) {
   const request = z.string().trim().min(1).max(4000).parse(body.request)
   const history = z
     .array(z.strictObject({ question: z.string().max(4000), answer: z.string().max(3600) }))
@@ -162,7 +162,15 @@ export async function discuss(index, map, view, model, body, session, signal, ru
       })),
     }),
   ].join('\n')
-  const parsed = answer.safeParse(await run(z.toJSONSchema(answer), prompt, signal, {}, session))
+  const { response, runtime } = await runWithRuntime(
+    z.toJSONSchema(answer),
+    prompt,
+    signal,
+    settings,
+    run,
+    session,
+  )
+  const parsed = answer.safeParse(response)
   if (!parsed.success) throw Error('ИИ вернул неполный ответ. Повторите запрос.')
   const result = parsed.data
   const sources = result.sources.map(({ node, ref }) => {
@@ -170,5 +178,11 @@ export async function discuss(index, map, view, model, body, session, signal, ru
     if (!source) throw Error('ИИ сослался на строку за пределами выборки.')
     return { file: source.file, line: source.line }
   })
-  return { text: result.text, sources, ...propose(model, map, current, packet, result) }
+  return {
+    text: result.text,
+    sources,
+    settings,
+    runtime,
+    ...propose(model, map, current, packet, result),
+  }
 }

@@ -1,4 +1,5 @@
 import { dirname, join } from 'node:path'
+import { contextTables, objectStores } from './store-schema.mjs'
 
 // До удаления синтаксических узлов оставляем только координаты литералов и вызовов.
 export function sqlCalls(functions) {
@@ -54,6 +55,50 @@ const definition = new RegExp(
   'i',
 )
 
+function constraint(table, value, source) {
+  const fieldsOf = (text) => text.split(',').map((field) => nameOf(field.trim()))
+  const rule = value.replace(/^CONSTRAINT\s+\S+\s+/i, '')
+  const named = value.match(/\bCONSTRAINT\s+("[\w$]+"|\w+)/i)
+  const name = named && nameOf(named[1])
+  const primary = rule.match(/^PRIMARY\s+KEY\s*\(([^)]+)\)/i)
+  const column = nameOf(rule.split(/\s/)[0])
+  if (primary) table.primary = fieldsOf(primary[1])
+  else if (/\bPRIMARY\s+KEY\b/i.test(rule)) table.primary = [column]
+  if (name && /\bPRIMARY\s+KEY\b/i.test(rule)) table.primaryName = name
+  const fk = rule.match(/^FOREIGN\s+KEY\s*\(([^)]+)\)/i)
+  const ref = rule.match(/\bREFERENCES\s+([\w."$]+)\s*(?:\(([^)]+)\))?/i)
+  if (!ref) return
+  const fields = fk ? fieldsOf(fk[1]) : [column]
+  const keys = ref[2] ? fieldsOf(ref[2]) : undefined
+  table.foreignKeys.push({ name, fields, target: nameOf(ref[1]), keys, source })
+}
+
+function updateReferences(tables, table, column, next) {
+  if (!table) return
+  const rename = (field) => (field === column ? next : field)
+  if (table.primary.includes(column)) {
+    table.primary = next ? table.primary.map(rename) : []
+  }
+  for (const owner of tables.values()) {
+    owner.foreignKeys = owner.foreignKeys.filter((fk) => {
+      if (owner === table && fk.fields.includes(column)) {
+        if (!next) return false
+        fk.fields = fk.fields.map(rename)
+      }
+      if (fk.target !== table.name) return true
+      if (!column) {
+        fk.target = next
+        return !!next
+      }
+      if (fk.keys?.includes(column)) {
+        if (!next) return false
+        fk.keys = fk.keys.map(rename)
+      }
+      return true
+    })
+  }
+}
+
 function applyMigration(tables, file, text) {
   const code = sqlCode(text)
   const source = (offset) => ({ file, line: code.slice(0, offset).split('\n').length })
@@ -65,6 +110,7 @@ function applyMigration(tables, file, text) {
     const start = statement.index + match[0].length
     const body = statement[0].slice(match[0].length)
     if (op === 'DROP') {
+      updateReferences(tables, tables.get(name))
       tables.delete(name)
       continue
     }
@@ -75,6 +121,8 @@ function applyMigration(tables, file, text) {
         name,
         source: source(statement.index + statement[0].search(/\S/)),
         columns: new Map(),
+        primary: [],
+        foreignKeys: [],
       })
     }
     const table = tables.get(name)
@@ -95,33 +143,152 @@ function applyMigration(tables, file, text) {
         /^RENAME\s+(?:(?:COLUMN\s+)?("[\w$]+"|\w+)\s+)?TO\s+("[\w$]+"|\w+)/i,
       )
       const drop = item.match(/^DROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?("[\w$]+"|\w+)/i)
+      const remove = item.match(/^DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?("[\w$]+"|\w+)/i)
       const change = item.match(
         /^ALTER\s+(?:COLUMN\s+)?("[\w$]+"|\w+)\s+(?:SET DATA )?TYPE\s+(.+)/i,
       )
       if (rename) {
         const next = nameOf(rename[2])
         if (!rename[1]) {
+          updateReferences(tables, table, undefined, next)
           tables.delete(name)
           table.name = next
           tables.set(next, table)
         } else {
           const old = nameOf(rename[1])
+          updateReferences(tables, table, old, next)
           if (columns.has(old)) columns.set(next, { ...columns.get(old), name: next, source: ref })
           columns.delete(old)
         }
-      } else if (drop) columns.delete(nameOf(drop[1]))
-      else if (change && columns.has(nameOf(change[1]))) {
+      } else if (remove) {
+        const key = nameOf(remove[1])
+        if (table.primaryName === key) table.primary = []
+        table.foreignKeys = table.foreignKeys.filter((fk) => fk.name !== key)
+      } else if (drop) {
+        const key = nameOf(drop[1])
+        updateReferences(tables, table, key)
+        columns.delete(key)
+      } else if (change && columns.has(nameOf(change[1]))) {
         const type = ('col ' + change[2]).match(definition)?.[2]
         if (type) Object.assign(columns.get(nameOf(change[1])), { type, source: ref })
       } else if (create || /^ADD\s/i.test(item)) {
         const value = item.replace(/^ADD\s+(?:COLUMN\s+)?(?:IF NOT EXISTS\s+)?/i, '')
         const col = value.match(definition)
+        constraint(table, value, ref)
         if (col && !/^(?:primary|unique|foreign|constraint|check|exclude|like)$/i.test(col[1])) {
           const key = nameOf(col[1])
-          if (!columns.has(key)) columns.set(key, { name: key, type: col[2], source: ref })
+          if (!columns.has(key)) {
+            const required = /\bNOT\s+NULL\b/i.test(value)
+            columns.set(key, { name: key, type: col[2], required, source: ref })
+          }
         }
       }
       if (depth < 0) break
+    }
+  }
+}
+
+function embeddedTables({ file, text }) {
+  const opens = text.match(/\b(?:openDatabase|DatabaseSync|Database)\s*\(/g)
+  if (opens?.length !== 1) return []
+  const schema = new Map()
+  const sql = /\.(?:execute|exec|executescript)\(\s*('''|"""|["'\x60])([^]*?)\1/g
+  for (const match of text.matchAll(sql)) {
+    if (/\$\{/.test(match[2])) continue
+    const start = match.index + match[0].indexOf(match[1])
+    const lines = text.slice(0, start).split('\n').length - 1
+    applyMigration(schema, file, '\n'.repeat(lines) + match[2])
+  }
+  return [...schema.values()]
+}
+
+function storageTables(index, db, files, links) {
+  const calls = links.filter((l) => l.to === db.id && !l.support)
+  const paths = (kind) => calls.filter((l) => l.action === kind).map((l) => l.source.file)
+  const ef = paths('EF Core')
+  if (ef.length) {
+    const owners = new Set(ef.map((path) => files.get(path)?.unit))
+    const snapshots = [...index.entries.values()].filter(
+      (entry) => /ModelSnapshot\.cs$/i.test(entry.file) && owners.has(files.get(entry.file)?.unit),
+    )
+    return contextTables(index, ef, snapshots).map((t) => ({ ...t, origin: 'EF Core' }))
+  }
+  for (const origin of ['SQLite', 'IndexedDB']) {
+    const sources = [...new Set(paths(origin))]
+    if (sources.length !== 1) continue
+    const entry = index.entries.get(sources[0])
+    if (!entry) continue
+    if (origin === 'SQLite') {
+      return embeddedTables(entry).map((table) => ({ ...table, origin }))
+    }
+    return objectStores(entry, { index, files, links })
+  }
+  const pathsToDb = calls.flatMap((l) => [l.source.file, l.via?.file])
+  const sources = new Set(pathsToDb.filter(Boolean))
+  if (db.source) sources.add(db.source.file)
+  if (sources.size !== 1) return []
+  const entry = index.entries.get(db.source?.file)
+  if (entry && /['"](?:node:sqlite|better-sqlite3|sqlite3)['"]/.test(entry.text)) {
+    return embeddedTables(entry).map((table) => ({ ...table, origin: 'SQLite' }))
+  }
+  return []
+}
+
+function sqlFiles(index, db, files, stores) {
+  const owner = files.get(db.source?.file)?.unit
+  if (!owner || db.kind !== 'database') return []
+  const databases = stores.filter(
+    (n) => n.kind === 'database' && files.get(n.source?.file)?.unit === owner,
+  )
+  if (databases.length !== 1) return []
+  const paths = [...index.entries.keys()].filter((file) => {
+    if (files.get(file)?.unit !== owner || /(^|\/)(tests?|fixtures|docs|examples)\//i.test(file))
+      return false
+    const ddl = /(?:^|\/)(?:(?:schema|init)|migrations\/\d+[_-][^/]+)\.sql$/i
+    return ddl.test(file) && !/\.down\.sql$/i.test(file)
+  })
+  if (new Set(paths.map(dirname)).size !== 1) return []
+  if (paths.length > 1 && paths.some((p) => /(?:^|\/)(schema|init)\.sql$/i.test(p))) return []
+  const schema = new Map()
+  for (const file of paths.sort((a, b) => a.localeCompare(b, 'en', { numeric: true })))
+    applyMigration(schema, file, index.entries.get(file).text)
+  return [...schema.values()].map((table) => ({ ...table, inferredDatabase: true }))
+}
+
+function appendCatalog(db, rows, tables, links) {
+  if (!rows.length) return
+  const targets = new Map(rows.map((t) => [t.entity || t.name, t]))
+  db.tableCount = rows.length
+  if (db.uncertain) db.logical = true
+  for (const table of rows) {
+    const name = table.schema ? table.schema + '.' + table.name : table.name
+    table.kind = 'table'
+    table.database = db.id
+    table.id = 'table:' + db.id + ':' + name
+    if (table.columns instanceof Map) table.columns = [...table.columns.values()]
+    tables.push(table)
+  }
+  for (const table of rows) {
+    const relations = table.foreignKeys || []
+    delete table.foreignKeys
+    for (const { fields, target, keys, source } of relations) {
+      const peer = targets.get(target) || targets.get('public.' + target)
+      if (!peer) continue
+      const referenced = keys || peer.primary
+      if (!fields.length || fields.length !== referenced.length) continue
+      if (!fields.every((name) => table.columns.some((c) => c.name === name))) continue
+      if (!referenced.every((name) => peer.columns.some((c) => c.name === name))) continue
+      links.push({
+        from: table.id,
+        to: peer.id,
+        type: 'FOREIGN_KEY',
+        action: 'Внешний ключ',
+        fields,
+        keys: referenced,
+        source,
+        target: peer.columns.find((c) => c.name === referenced[0]).source,
+        support: false,
+      })
     }
   }
 }
@@ -133,6 +300,13 @@ const operation = new RegExp(
 
 export function databaseCatalog(index, units, files, links) {
   const tables = []
+  const stores = units.filter((n) => !n.support && ['database', 'cache'].includes(n.kind))
+  for (const db of stores) {
+    if (db.source?.file.endsWith('.rs')) continue
+    const declared = storageTables(index, db, files, links)
+    const rows = declared.length ? declared : sqlFiles(index, db, files, stores)
+    appendCatalog(db, rows, tables, links)
+  }
   const databases = units.filter(
     (n) => n.kind === 'database' && !n.uncertain && !n.support && n.source?.file.endsWith('.rs'),
   )
@@ -160,15 +334,8 @@ export function databaseCatalog(index, units, files, links) {
       const schema = new Map()
       for (const file of migrations.sort((a, b) => a.localeCompare(b, 'en', { numeric: true })))
         applyMigration(schema, file, index.entries.get(file).text)
-      for (const table of schema.values()) {
-        table.kind = 'table'
-        table.database = db.id
-        table.id = 'table:' + db.id + ':' + table.name
-        table.columns = [...table.columns.values()]
-        tables.push(table)
-      }
       if (!schema.size) continue
-      db.tableCount = schema.size
+      appendCatalog(db, [...schema.values()], tables, links)
       // Не относим запрос к произвольному подключению при нескольких пулах.
       if (dbs.length !== 1) continue
       for (const site of index.sqlCalls || []) {

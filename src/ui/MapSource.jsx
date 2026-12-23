@@ -46,7 +46,7 @@ export function Divider({ vertical, ratio, resize }) {
   )
 }
 
-export function MapSource({ data, row }) {
+export function MapSource({ data, row, onDisplay }) {
   const { view, state } = data
   const result = useSourceSnapshot(view.file, view.liveVersion)
   const changed = !view.preview && view.review?.files.some((f) => f.file === view.file)
@@ -73,12 +73,30 @@ export function MapSource({ data, row }) {
   )
     return <p className="loading">Сверяю новую версию файла…</p>
   return (
-    <SourcePage key={JSON.stringify([view.file, line, row?.id])} {...{ data, row, line, lines }} />
+    <SourcePage
+      key={JSON.stringify([view.file, line, row?.id])}
+      version={result.actual}
+      {...{ data, row, line, lines, onDisplay }}
+    />
   )
 }
 
+function selectedLines(box) {
+  const selection = window.getSelection()
+  if (!selection?.rangeCount || selection.isCollapsed) return
+  const range = selection.getRangeAt(0)
+  if (!box.contains(range.commonAncestorContainer)) return
+  function number(node) {
+    const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
+    return Number(element.closest('[data-line]')?.dataset.line)
+  }
+  const line = number(range.startContainer)
+  const end = number(range.endContainer)
+  if (line && end) return { line, end }
+}
+
 const size = 600
-function SourcePage({ data, row, line, lines }) {
+function SourcePage({ data, row, line, lines, version, onDisplay }) {
   const { view } = data
   const [page, turn] = useState(() => Math.floor(((line || 1) - 1) / size))
   const offset = Math.min(page, Math.floor((lines.length - 1) / size)) * size
@@ -97,8 +115,21 @@ function SourcePage({ data, row, line, lines }) {
   const playing = cursor < changed.length
   const visible = changed.slice(0, cursor)
   const typed = visible.split('\n').length
-  const active = playing ? start + typed : line
+  const content = data.dialog?.content
+  const sameFile = content?.file === view.file && content.version === version
+  const focus = sameFile ? content : undefined
+  const active = focus?.line || (playing ? start + typed : line)
   const lastPage = useRef()
+
+  // На другой странице и во время печати часть выделения может быть скрыта.
+  const onPage = focus && focus.line > offset && focus.end <= offset + size
+  const stillTyping = playing && focus?.line <= end && focus?.end > start
+  const displayed = onPage && !stillTyping ? focus : null
+  useLayoutEffect(() => {
+    onDisplay(displayed)
+    return () => onDisplay(null)
+  }, [displayed, onDisplay])
+
   useEffect(() => {
     if (!playing || paused) return
     const timer = setInterval(
@@ -117,16 +148,27 @@ function SourcePage({ data, row, line, lines }) {
       if (initial) pre.scrollTop = 0
       return
     }
-    const y = hit.offsetTop - pre.scrollTop
-    if (initial || y < 0 || y + hit.offsetHeight > pre.clientHeight)
-      pre.scrollTop = hit.offsetTop - pre.clientHeight / 3
-  }, [offset, active])
+    function revealSelection() {
+      const top = hit.offsetTop - pre.scrollTop
+      const last = focus && pre.querySelector('[data-line="' + focus.end + '"]')
+      const bottom = (last || hit).offsetTop + (last || hit).offsetHeight - pre.scrollTop
+      const fits = bottom - top <= pre.clientHeight
+      if (top < 0 || top >= pre.clientHeight || (fits && bottom > pre.clientHeight))
+        pre.scrollTop = hit.offsetTop - Math.max(0, (pre.clientHeight - (bottom - top)) / 3)
+    }
+    if (initial) pre.scrollTop = hit.offsetTop - pre.clientHeight / 3
+    if (!focus) return revealSelection()
+    const observer = new ResizeObserver(revealSelection)
+    observer.observe(pre)
+    return () => observer.disconnect()
+  }, [offset, active, focus])
   const explain = React.useCallback(
-    (number) => {
+    (number, last = number) => {
       pause(true)
       data.inspect('code', {
         file: view.file,
         line: number,
+        end: last,
         snapshot: 'preview',
         signature: view.workingSignature,
         version: view.liveVersion,
@@ -134,16 +176,26 @@ function SourcePage({ data, row, line, lines }) {
     },
     [view, data.dialog],
   )
+  function explainSelection() {
+    const range = selectedLines(box.current)
+    if (range) explain(range.line, range.end)
+  }
+  function explainClick(event) {
+    if (event.target.closest('button') || !window.getSelection()?.isCollapsed) return
+    const line = event.target.closest('[data-line]')?.dataset.line
+    if (line) explain(Number(line))
+  }
   const before = useMemo(
     () =>
       replay && start > offset ? (
         <CodePreview
           text={lines.slice(offset, start).join('\n')}
+          focus={focus}
           offset={offset}
           explain={explain}
         />
       ) : null,
-    [lines, offset, start, explain, replay],
+    [lines, offset, start, explain, replay, focus],
   )
   const tail = replay ? end : offset
   const after = useMemo(
@@ -151,19 +203,21 @@ function SourcePage({ data, row, line, lines }) {
       tail < Math.min(lines.length, offset + size) ? (
         <CodePreview
           text={lines.slice(tail, offset + size).join('\n')}
+          focus={focus}
           offset={tail}
           lineNumber={replay ? undefined : line}
           explain={explain}
         />
       ) : null,
-    [lines, offset, tail, line, explain, replay],
+    [lines, offset, tail, line, explain, replay, focus],
   )
   return (
     <section className="projectPane mapSource" aria-label="Код файла">
       <div>
         <span title={view.file}>
           {view.file}
-          {line ? ' · ' + line : ''}
+          {active ? ' · ' + active : ''}
+          {focus?.end > active && '–' + focus.end}
         </span>
         {lines.length > size && (
           <>
@@ -207,13 +261,21 @@ function SourcePage({ data, row, line, lines }) {
           )}
         </div>
       )}
-      <pre ref={box} tabIndex={0} data-playing={(playing && !paused) || undefined}>
+      <pre
+        ref={box}
+        tabIndex={0}
+        data-playing={(playing && !paused) || undefined}
+        onClick={explainClick}
+        onPointerUp={explainSelection}
+        onKeyUp={(event) => event.shiftKey && explainSelection()}
+      >
         {before}
         {replay && (
           <CodePreview
             text={visible + '\n'.repeat(Math.max(0, end - start - typed))}
             offset={start}
             lineNumber={active}
+            focus={focus}
             explain={explain}
             edited
           />

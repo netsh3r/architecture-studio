@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import { buildModel, modelDescription, useAI } from './ModelPicker.jsx'
 import {
   ArrowLeft,
   ArrowRight,
@@ -39,6 +40,7 @@ import {
 } from './hierarchy.mjs'
 import {
   Connections,
+  FocusExplanation,
   Inspect,
   Insight,
   Line,
@@ -135,7 +137,7 @@ function OpenBlock({ data, plan }) {
         {data.view.level} · {scopeTitle(data.view)}
       </small>
       <h2>{block.name}</h2>
-      {data.view.tableIndex && <p>Таблиц по миграциям · {data.view.tableCount}</p>}
+      {data.view.tableIndex && <p>Сущностей · {data.view.tableCount}</p>}
       {block.shown < block.total && (
         <p>
           На схеме {block.shown} из {block.total}. Остальные доступны в списке ниже.
@@ -205,9 +207,9 @@ function BuildPanel({ data, plan, frame, position, running, choose, showCode }) 
             {full && !view.design && (view.level !== 'C4' || showCode) && (
               <small>
                 {showCode
-                  ? 'Нажмите номер строки, чтобы увидеть пояснение.'
+                  ? 'Нажмите на строку или выделите до 120 строк, чтобы увидеть пояснение.'
                   : view.tableCount
-                    ? 'Структура по миграциям проекта. Контур не подключался к базе.'
+                    ? 'Схема собрана по исходникам проекта без подключения к базе.'
                     : view.methods
                       ? 'Откройте класс или нажмите на метод, чтобы увидеть код.'
                       : view.level === 'C1'
@@ -216,8 +218,9 @@ function BuildPanel({ data, plan, frame, position, running, choose, showCode }) 
               </small>
             )}
           </div>
+          {full && !view.design && <ArchitectReport data={data} />}
           {view.analysis && <Insight data={data} full={full} />}
-          {full && current && (
+          {full && current && current.kind !== 'table' && (
             <section className="blockDetails">
               <button onClick={() => inspect('links', { id: current.id })}>
                 <span>{current.name}</span>
@@ -227,13 +230,12 @@ function BuildPanel({ data, plan, frame, position, running, choose, showCode }) 
               {current.planned && <small>В плане · в коде не подтверждено</small>}
               {current.description && <p>{current.description}</p>}
               {current.delta !== 'removed' && <Line data={data} source={current.source} />}
-              <TableColumns node={current} data={data} />
               <button onClick={() => inspect('links', { id: current.id })}>
                 Все связи блока · {plan.graph.links.length}
               </button>
             </section>
           )}
-          <Outline data={data} />
+          {!view.tableCount && <Outline data={data} />}
           {!view.design && (
             <div className="scenarioPreview">
               <button
@@ -259,20 +261,25 @@ function BuildPanel({ data, plan, frame, position, running, choose, showCode }) 
   )
 }
 
-function MapDock({ data, mode, select, report, discussion, children }) {
+function MapDock({ data: source, mode, select, report, discussion, children }) {
+  const { explanation } = useAI()
+  const data = { ...source, explanationModel: explanation }
   const { dialog, view } = data
   const [automatic, setAutomatic] = useState(false)
   useEffect(() => {
     if (!data.following) setAutomatic(false)
   }, [data.following])
   const titles = {
-    code: 'Строка в исходнике',
+    code: dialog?.content?.file || 'Исходный код',
     find: 'Поиск по проекту',
     packet: 'Данные для ИИ',
     destinations: dialog?.level === 'C3' ? 'Выберите приложение' : 'Выберите компонент',
   }
   const detail = titles[dialog?.action]
   const active = dialog?.action === 'links' ? 'links' : mode
+  const catalog = !!view.tableCount && !detail && !dialog?.items && active !== 'changes'
+  const selected = dialog?.id || data.state.selection
+  const table = catalog && view.nodes.find((n) => n.kind === 'table' && n.id === selected)
   const modes = [
     ['build', view.design ? 'Описание' : 'Построение'],
     ['links', 'Связи'],
@@ -292,12 +299,17 @@ function MapDock({ data, mode, select, report, discussion, children }) {
         className="dockBody"
         key={detail || (active === 'changes' ? active : active + view.scope)}
       >
+        {catalog && !table && <Outline data={data} />}
+        {table && <TableColumns key={table.id} node={table} data={data} />}
+        {!detail && active !== 'changes' && <FocusExplanation data={data} />}
         {detail ? (
           <>
-            <div className="archLine">
-              <h2>{detail}</h2>
-              <Tool icon={X} label="Закрыть подробности" onClick={data.back || data.close} />
-            </div>
+            {!data.codeInCenter && (
+              <div className="archLine">
+                <h2>{detail}</h2>
+                <Tool icon={X} label="Закрыть подробности" onClick={data.back || data.close} />
+              </div>
+            )}
             <Inspect data={data} report={report} />
           </>
         ) : active === 'links' ? (
@@ -444,6 +456,7 @@ export function MapLevel({ data, edit, report }) {
   }, [latest?.id])
   const target = writingTarget(view, latest)
   const [alongside, split] = useState(resume)
+  const [displayedRange, setDisplayedRange] = useState(null)
   const [ratio, resizeSplit] = useState(50)
   const [width, measure] = useState(innerWidth * 0.6)
   const vertical = width >= 740
@@ -548,6 +561,11 @@ export function MapLevel({ data, edit, report }) {
   useEffect(() => {
     if (dialog && !['refresh', 'index'].includes(dialog.action)) toggle(true)
   }, [dialog])
+  const selectedCatalog = view.nodes.some((node) => node.id === selection && node.tableCount)
+  useEffect(() => {
+    if (selectedCatalog) return
+    if (state.explain && (view.scope?.startsWith('file:') || selection)) toggle(true)
+  }, [state.explain, view.scope, selection, selectedCatalog])
   useEffect(() => {
     if (mode !== 'build' || showCode) change({ playing: false, position: Infinity })
   }, [mode, view.scope, showCode])
@@ -576,7 +594,9 @@ export function MapLevel({ data, edit, report }) {
         items: bus.edges.flatMap((e) => e.items),
       })
     }
-    const edge = frame.edges.find((e) => edgeKey(e) === id)
+    const edge =
+      frame.edges.find((e) => edgeKey(e) === id) ||
+      (full && plan.model.allEdges?.find((e) => edgeKey(e) === id))
     if (edge) {
       const local = view.nodes.some((n) => n.id === edge.source) ? edge.source : edge.target
       return inspect('links', { id: local, items: edge.items })
@@ -584,6 +604,11 @@ export function MapLevel({ data, edit, report }) {
     const node = frame.nodes.find((n) => n.id === id)
     if (!node) return
     if (draft) return toggle(true)
+    if (!view.design && !node.outside && node.delta !== 'removed') {
+      // Открытие панели до загрузки таблиц сдвигает карточку из-под курсора.
+      if (!node.tableCount) toggle(true)
+      if (mode === 'changes') select('build')
+    }
     if (node.parentScope !== undefined) {
       if (node.expandable || (node.kind === 'file' && !node.body && !node.planned))
         return visit(node.child || node.originalId || id)
@@ -629,6 +654,8 @@ export function MapLevel({ data, edit, report }) {
     if (key !== 'build') change({ playing: false })
   }
   const levelTitle = scopeTitle(view)
+  const entityLabel = !open && view.tableCount ? 'Сущности · ' + view.tableCount : ''
+  const panelLabel = open ? 'Скрыть подробности' : 'Открыть подробности'
   const selected = graph.current
   const trail = view.trail
   const pathRef = React.useRef()
@@ -655,6 +682,9 @@ export function MapLevel({ data, edit, report }) {
   return (
     <div
       className={'mapLevel' + (open ? ' withDock' : '') + (open && wide ? ' wideDock' : '')}
+      data-catalog={!!view.tableCount}
+      data-level={view.level}
+      data-catalog-selected={selectedCatalog || undefined}
       aria-label="Схема"
     >
       <div className="mapBar">
@@ -783,16 +813,21 @@ export function MapLevel({ data, edit, report }) {
             onClick={() => resize(!wide)}
           />
         )}
-        <Tool
-          icon={PanelRight}
+        <button
+          type="button"
+          className={entityLabel ? 'catalogToggle' : undefined}
           disabled={!!busy}
-          label={open ? 'Скрыть подробности' : 'Открыть подробности'}
+          aria-label={entityLabel || panelLabel}
+          title={panelLabel}
           aria-expanded={open}
           onClick={() => {
             if (open) follow(false)
             toggle(!open)
           }}
-        />
+        >
+          <PanelRight aria-hidden />
+          {entityLabel}
+        </button>
       </div>
       <div
         className={'mapStage' + (paired ? ' paired' : '')}
@@ -872,13 +907,16 @@ export function MapLevel({ data, edit, report }) {
           </div>
         )}
         {paired && <Divider vertical={vertical} ratio={ratio} resize={resizeSplit} />}
-        {(showCode || paired) && <MapSource data={data} row={replay} />}
+        {(showCode || paired) && (
+          <MapSource data={data} row={replay} onDisplay={setDisplayedRange} />
+        )}
       </div>
       {open && (
         <MapDock
           data={{
             ...data,
             fileMode,
+            codeInCenter: !!displayedRange && dialog?.content === displayedRange,
             following,
             pinned,
             pin: focusChange,
@@ -927,13 +965,64 @@ export function MapLevel({ data, edit, report }) {
   )
 }
 
+function ArchitectReport({ data }) {
+  const [open, toggle] = useState(false)
+  const result = data.view.architect
+  if (!result) return <small>Схема построена программно</small>
+  const reads = result.queries.filter((q) => q.tool === 'read' && q.file && q.count)
+  const finalModel = buildModel(result)
+  const fileCount = new Set(reads.map((row) => row.file)).size
+  return (
+    <section className="archInsight">
+      <button aria-expanded={open} onClick={() => toggle(!open)}>
+        ИИ-архитектор · запросов к индексу {result.queries.length}
+        {open ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
+      </button>
+      <small>Итоговая сборка · {finalModel}</small>
+      {open && (
+        <>
+          {result.runs?.map((run) => {
+            if (modelDescription(run) === finalModel) return null
+            return (
+              <small key={run.phase}>
+                Этап {run.phase} · {modelDescription(run)}
+              </small>
+            )
+          })}
+          <p>{result.summary}</p>
+          {result.notes?.map((note, i) => (
+            <section key={i}>
+              <strong>
+                {note.kind === 'question' ? 'Нужно проверить' : 'Предварительный вывод'}
+              </strong>
+              <p>{note.text}</p>
+              <Line data={data} source={note.source} />
+            </section>
+          ))}
+          <small>Строк в выборке · {result.locations}</small>
+          <p>ИИ предложил маршрутов HTTP · {result.http}</p>
+          {result.issues.length > 0 && <strong>Что ещё проверить</strong>}
+          {result.issues.filter(Boolean).map((text, i) => (
+            <p key={i}>{text}</p>
+          ))}
+          {fileCount > 0 && <strong>Файлы, которые читал ИИ · {fileCount}</strong>}
+          {reads.map(({ file, line }, i) => (
+            <Line key={i} data={data} source={{ file, line: Math.max(1, line) }} />
+          ))}
+        </>
+      )}
+    </section>
+  )
+}
+
 export function MapCanvas({ data, edit, report }) {
   const { view, dialog, busy, error, progress, cancel, skip, reload } = data
   if (!view && !busy && error)
     return (
       <div className="mapEmpty" role="alert">
         {error}
-        <button onClick={() => reload()}>Повторить</button>
+        <button onClick={() => reload(true)}>Повторить с ИИ-архитектором</button>
+        <button onClick={() => reload(false)}>Построить программно</button>
         <button onClick={edit}>Открыть сохранённую схему</button>
       </div>
     )

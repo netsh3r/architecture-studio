@@ -102,6 +102,46 @@ const analysisTask = [
   'Не выдумывай ссылки. Если подходящих документов нет, верни пустой references и укажи причину.',
 ].join(' ')
 
+// Берём только два поля стартового заголовка. Дальше CLI может повторить текст запроса.
+export function readCodexHeader(input, report) {
+  const lines = createInterface({ input })
+  let started = false
+  let engine
+  lines.on('line', (line) => {
+    if (/^-{4,}$/.test(line)) {
+      if (started) return finish()
+      started = true
+      return
+    }
+    if (!started) return
+    const model = line.match(/^model:\s+([\w./:-]{1,128})\s*$/)
+    if (model) engine = model[1]
+    const effort = line.match(/^reasoning effort:\s+([\w-]{1,32})\s*$/)
+    if (!engine || !effort) return
+    report({ engine, effort: effort[1] })
+    finish()
+  })
+
+  function finish() {
+    lines.removeAllListeners('line')
+    lines.close()
+    input.resume()
+  }
+}
+
+export async function runWithRuntime(schema, prompt, signal, settings, run = runCodex, session) {
+  let runtime
+  // Фактические параметры берём только из заголовка CLI, отдельно от ответа модели.
+  const options = {
+    ...settings,
+    onRuntime(values) {
+      runtime = values
+    },
+  }
+  const response = await run(schema, prompt, signal, options, session)
+  return { response, runtime }
+}
+
 // Тред принадлежит проекту и выбирается сервером. Внешний запрос не может подставить чужой ID.
 export async function runCodex(format, prompt, signal, options, session = null) {
   const cwd = await mkdtemp(join(tmpdir(), 'studio-'))
@@ -130,13 +170,15 @@ export async function runCodex(format, prompt, signal, options, session = null) 
       ...(session?.id ? [session.id] : []),
       '-',
     ]
+    const observeRuntime = typeof options.onRuntime === 'function'
     await new Promise((resolve, reject) => {
       const child = spawn(codex, args, {
         cwd,
         signal,
         timeout: 150000,
-        stdio: ['pipe', session ? 'pipe' : 'ignore', 'ignore'],
+        stdio: ['pipe', session ? 'pipe' : 'ignore', observeRuntime ? 'pipe' : 'ignore'],
       })
+      if (observeRuntime) readCodexHeader(child.stderr, options.onRuntime)
       if (session) {
         const lines = createInterface({ input: child.stdout })
         lines.on('line', (line) => {

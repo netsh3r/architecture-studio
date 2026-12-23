@@ -27,6 +27,7 @@ import {
   Plus,
   Scan,
   Focus,
+  Waypoints,
   UserRound,
   FileCode,
   Braces,
@@ -36,7 +37,8 @@ import {
 import { kinds } from '../shared/model.mjs'
 import { edgeKey } from '../shared/graph.mjs'
 import { nestedRoutes, routeLink } from '../diagram/routing.mjs'
-import { branchViewport } from './nested.mjs'
+import { sectionRoutes } from './hierarchy.mjs'
+import { branchViewport, catalogViewport, restoreViewport } from './nested.mjs'
 import { Mark, Review } from './Review.jsx'
 const icons = {
   class: Box,
@@ -75,8 +77,20 @@ export function Tool({ icon: Icon, label, ...props }) {
   )
 }
 
+function frameHandles({ w, h }) {
+  if (!w || !h) return
+  // При смене данных React Flow иначе убирает стрелки на кадр до повторного замера узлов.
+  const center = { y: h / 2, width: 0, height: 0 }
+  return [
+    { ...center, type: 'target', position: Position.Left, x: 0 },
+    { ...center, type: 'source', position: Position.Right, x: w },
+  ]
+}
+
 function Block({ data: { n, tall, language, diagram } }) {
   const person = n.kind === 'person'
+  const description = n.purpose || n.tech || kinds[n.kind] || 'Компонент'
+  const title = (n.original || n.name) + ' · ' + description
   let style = person ? 'block entryBlock' : 'block'
   if (n.w && n.depth !== -1) style += ' nestedBlock'
   if (n.kind === 'file' && n.name.length >= 16) style += ' codeName'
@@ -87,7 +101,7 @@ function Block({ data: { n, tall, language, diagram } }) {
     <div
       className={style}
       style={n.w ? { width: n.w, height: n.h } : undefined}
-      title={(n.original || n.name) + ' · ' + (n.purpose || n.tech || kinds[n.kind] || 'Компонент')}
+      title={n.sectionPath ? n.sectionPath + '\n' + title : title}
     >
       <Handle type="target" position={tall ? Position.Top : Position.Left} />
       <Badge kind={n.kind} />
@@ -102,18 +116,31 @@ function Block({ data: { n, tall, language, diagram } }) {
                 </React.Fragment>
               ))
             : n.name}
-        </strong>
+        </strong>{' '}
         <small className={n.connectionHint && !n.delta ? 'connectionHint' : undefined}>
           {n.delta
             ? { added: 'Новый блок', removed: 'Удалён из кода', changed: 'Есть изменения' }[n.delta]
             : n.connectionHint || language || n.tech || kinds[n.kind]}
         </small>
       </div>
+      {diagram && n.expandable && (
+        <span className="srOnly">{kinds[n.kind] || 'Блок'}, открыть</span>
+      )}
       {n.expandable && <ChevronRight className="drillCue" aria-hidden />}
       <Handle type="source" position={tall ? Position.Bottom : Position.Right} />
     </div>
   )
 }
+
+function sectionContents(frame) {
+  if (frame.grouped) return 'Области данных'
+  if (frame.catalog) return 'Таблицы'
+  if (frame.level === 'C3') return 'Компоненты'
+  if (frame.kind === 'class') return 'Методы'
+  if (frame.kind === 'file') return 'Элементы'
+  return 'Файлы'
+}
+
 const nodeTypes = {
   block: Block,
   boundary: ({ data }) => <div className="containerFrame">{data.name}</div>,
@@ -140,8 +167,7 @@ const nodeTypes = {
       <button
         type="button"
         className="nopan nodrag"
-        title={frame.name}
-        aria-label={'Выбрать блок ' + frame.name}
+        title={'Выбрать блок ' + frame.name}
         aria-pressed={frame.current}
         onClick={(event) => {
           event.stopPropagation()
@@ -150,23 +176,9 @@ const nodeTypes = {
       >
         <b>{{ file: 'Файл', class: 'Класс' }[frame.kind] || frame.level}</b>{' '}
         <span>{frame.kind === 'database' ? frame.name.split(' · ')[0] : frame.name}</span>
-        {frame.current && frame.level !== 'C2' && (
+        {frame.level !== 'C2' && (
           <small>
-            <span>
-              {frame.grouped
-                ? 'Области'
-                : frame.kind === 'database' || frame.kind === 'area'
-                  ? 'Таблицы'
-                  : frame.level === 'C3'
-                    ? 'Компоненты'
-                    : frame.kind === 'class'
-                      ? 'Методы'
-                      : frame.kind === 'file'
-                        ? 'Код'
-                        : 'Файлы'}{' '}
-              ·{' '}
-            </span>
-            {frame.shown}
+            {sectionContents(frame)} · {frame.shown}
             {frame.shown < frame.total ? ' из ' + frame.total : ''}
           </small>
         )}
@@ -495,8 +507,17 @@ export function Canvas({
     } catch {}
   }, [cameraKey])
   const manualCamera = React.useRef(!!camera)
-  const cameraScope = React.useRef(cameraKey)
+  const anchoredCatalog = React.useRef(false)
+  const catalogOrigin = React.useRef()
+  const cameraScope = React.useRef()
+  const viewportSize = React.useRef()
   const [busMenu, mountMenu] = useState(null)
+  const audit = React.useContext(Review)
+  // Фокус действует только там, где пользователь сам отфильтровал связи.
+  const [filteredSection, setFilteredSection] = useState(null)
+  const section = layout?.activeFrame?.key
+  const allRoutes = filteredSection !== section
+  useEffect(() => setFilteredSection(null), [section])
   const pinned = !!React.useContext(BusDock)?.selection?.pinned
   const [flow, init] = useState(null),
     [percent, zoom] = useState(Math.round((camera?.zoom || 1) * 100))
@@ -555,9 +576,11 @@ export function Canvas({
       type: 'block',
       initialWidth: n.w || (layout ? 212 : undefined),
       initialHeight: n.h || (layout ? 88 : undefined),
+      handles: layout?.frames ? frameHandles(n) : undefined,
       draggable: !n.context && !locked,
       connectable: !n.context && !locked && !!wire,
       domAttributes: {
+        'aria-description': n.sectionPath,
         'data-change': n.delta,
         'data-context': n.context && n.id !== '@empty' ? 'true' : undefined,
         'data-writing': active?.writing === n.id || undefined,
@@ -570,11 +593,8 @@ export function Canvas({
       },
       className: (layout ? 'nopan ' : '') + blockClass(n, active, problem),
       ariaRole: layout ? 'button' : undefined,
-      ariaLabel:
-        n.name +
-        ', ' +
-        (kinds[n.kind] || n.tech || 'Компонент') +
-        (n.expandable ? ', открыть' : ''),
+      // На схеме имя берём из карточки вместе с числом сущностей или полей.
+      ariaLabel: layout ? undefined : n.name + ', ' + (kinds[n.kind] || n.tech || 'Компонент'),
     }))
     if (layout?.frames) {
       const frames = layout.frames.map((frame, i) => ({
@@ -615,13 +635,20 @@ export function Canvas({
     return connectionBuses(m)
   }, [m, plainLinks])
   const { buses } = connections
+  const canFocusRoutes =
+    layout?.allEdges &&
+    layout.frames.length > 1 &&
+    !active?.lines &&
+    !active?.writing &&
+    m.nodes.length === layout.nodes.length
   const neighborhood = useMemo(() => {
+    if (canFocusRoutes) return { nodes: m.nodes, edges: layout.allEdges }
     if (!entries.length) return m
     return {
       nodes: [...m.nodes, ...peopleBlocks.map(({ data }) => data.n)],
       edges: [...m.edges, ...entries],
     }
-  }, [m, entries, peopleBlocks])
+  }, [m, entries, peopleBlocks, canFocusRoutes, layout?.allEdges])
   const { focus, handlers } = useNeighborhood(neighborhood)
   const displayNodes = useMemo(() => {
     if (!focus) return nodes
@@ -670,14 +697,21 @@ export function Canvas({
     }
     return result
   }, [nodes, layout, tall])
+  const visible = useMemo(() => {
+    if (!canFocusRoutes) return neighborhood.edges
+    return sectionRoutes(neighborhood.edges, layout, {
+      filter: !allRoutes,
+      focus: focus?.id || sel,
+      audit,
+    })
+  }, [canFocusRoutes, allRoutes, neighborhood.edges, layout, focus?.id, sel, audit])
   const wiring = useMemo(
-    () => (layout?.frames ? nestedRoutes(neighborhood.edges, bounds, layout.frames) : null),
-    [neighborhood.edges, bounds, layout?.frames],
+    () => (layout?.frames ? nestedRoutes(visible, bounds, layout.frames) : null),
+    [visible, bounds, layout?.frames],
   )
   const edges = useMemo(() => {
     const boxes = [...bounds.values()]
     const singleColumn = tall && layout?.compact && boxes.every((box) => box.x === boxes[0].x)
-    const visible = neighborhood.edges
     const groups = Map.groupBy(visible, (e) => e.source + ':' + e.target)
     return visible
       .map((e) => {
@@ -785,7 +819,7 @@ export function Canvas({
         }
       })
       .filter(Boolean)
-  }, [m, neighborhood, sel, active, tall, buses, bounds, focus, layout, wiring, pick])
+  }, [m, visible, sel, active, tall, buses, bounds, focus, layout, wiring, pick])
   const follow = active?.follow && (active.writing || tall || m.nodes.length > 10)
   const focusIds = active?.writing ? writingNeighborhood(m, active.writing, tall) : active?.ids
   const focusKey = follow ? JSON.stringify([...new Set(focusIds)]) : ''
@@ -826,16 +860,38 @@ export function Canvas({
         ),
       )
       const frame = layout.activeFrame
+      const selected = layout.nodes.find((n) => n.id === sel && n.frameKey === frame?.key)
+      if (automatic === true && frame?.catalog) {
+        flow?.setViewport(catalogViewport(frame, host, selected))
+        return
+      }
       // На большом холсте сохраняем читаемым открытый блок. Весь граф
       // остаётся доступен панорамированием и по кнопке «Вписать в окно».
-      if (automatic === true && frame?.depth > 0 && zoom < 0.48) {
-        const center = layout.nodes.find((n) => n.id === sel && n.frameKey === frame.key)
+      const selectedOverview = frame?.depth === 0 && layout.frames.length > 1 && selected
+      if (automatic === true && (frame?.depth > 0 || selectedOverview) && zoom < 0.48) {
+        // Показываем родителя целиком, только если для этого не придётся мельчить текст.
+        const parent = layout.frames.find((section) => section.key === frame.scope)
+        if (parent && frame.depth > 1) {
+          const parentZoom = Math.min(
+            1,
+            (host.clientWidth - 48) / parent.width,
+            (host.clientHeight - 136) / parent.height,
+          )
+          if (parentZoom >= 0.8) {
+            flow?.setViewport({
+              x: host.clientWidth / 2 - (parent.x + parent.width / 2) * parentZoom,
+              y: host.clientHeight / 2 - (parent.y + parent.height / 2) * parentZoom,
+              zoom: parentZoom,
+            })
+            return
+          }
+        }
         zoom = Math.min(1, Math.max(0.64, (host.clientWidth - 80) / Math.max(frame.width, 600)))
-        const px = center
-          ? center.x + center.w / 2
+        const px = selected
+          ? selected.x + selected.w / 2
           : frame.x + Math.min(frame.width / 2, host.clientWidth / (2 * zoom))
-        const py = center
-          ? center.y + center.h / 2
+        const py = selected
+          ? selected.y + selected.h / 2
           : frame.y + Math.min(frame.height / 2, (host.clientHeight - 130) / (2 * zoom))
         flow?.setViewport({
           x: host.clientWidth / 2 - px * zoom,
@@ -877,13 +933,52 @@ export function Canvas({
       duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180,
     })
   }
+  function canvasSize() {
+    const host = graph.current
+    return { width: host.clientWidth, height: host.clientHeight }
+  }
+
+  function restoreCamera(saved) {
+    const position = restoreViewport(layout, saved, graph.current)
+    manualCamera.current = !!position
+    if (position) flow.setViewport(position)
+    else fit(true)
+  }
+
   React.useLayoutEffect(() => {
     const previous = layoutRef.current
     layoutRef.current = layout
-    if (pinned) return
+    if (pinned || !flow) return
     if (layout) {
       if (cameraScope.current !== cameraKey) {
+        const firstView = cameraScope.current === undefined
+        const fromOverview = previous?.activeFrame?.depth === 0 && previous.frames.length > 1
+        if (fromOverview && layout.activeFrame?.catalog) {
+          catalogOrigin.current = {
+            key: cameraScope.current,
+            viewport: flow.getViewport(),
+            manual: manualCamera.current,
+            ...canvasSize(),
+          }
+        }
         cameraScope.current = cameraKey
+        viewportSize.current = canvasSize()
+        anchoredCatalog.current = false
+        // Масштаб раскрытой базы не должен заменять исходный обзор C2.
+        const returningFromCatalog =
+          previous?.activeFrame?.catalog && layout.activeFrame?.depth === 0
+        if (firstView || returningFromCatalog) {
+          const origin = catalogOrigin.current
+          catalogOrigin.current = undefined
+          const { width, height } = viewportSize.current
+          const sameSize = origin && origin.width === width && origin.height === height
+          if (sameSize && origin.key === cameraKey) {
+            manualCamera.current = origin.manual
+            flow.setViewport(origin.viewport)
+            return
+          }
+          return restoreCamera(camera)
+        }
         // У C1 и C2 общая область. Сохранённая камера нужна при загрузке
         // проекта, но не должна подменять текущую в момент раскрытия.
         if (
@@ -891,27 +986,35 @@ export function Canvas({
           (layout.reserve && previous?.frames?.length === 1)
         )
           return
-        // При первом автоматическом обзоре помещаем на холст всю систему.
-        // Дальше раскрываем именно тот блок, который был в поле зрения.
+        // Карточку базы удерживаем и при первом раскрытии с общего плана C2.
+        const openingCatalog = layout.activeFrame?.catalog
+        const keepPosition = openingCatalog || manualCamera.current || previous?.frames?.length > 1
         const anchor =
-          flow && (manualCamera.current || previous?.frames?.length > 1)
+          flow && keepPosition
             ? branchViewport(
                 previous,
                 layout,
                 flow.getViewport(),
                 graph.current,
                 !manualCamera.current,
+                sel,
               )
             : undefined
         if (anchor) {
-          manualCamera.current = true
+          if (openingCatalog) anchoredCatalog.current = true
+          else manualCamera.current = true
           flow.setViewport(anchor)
           return
         }
-        manualCamera.current = !!camera
-        if (camera) flow?.setViewport(camera)
+        // При переходе из списка к невидимой базе старая позиция может увести за край.
+        if (openingCatalog) {
+          manualCamera.current = false
+          fit(true)
+          return
+        }
+        return restoreCamera(camera)
       }
-      if (!manualCamera.current) fit(true)
+      if (!manualCamera.current && !anchoredCatalog.current) fit(true)
       return
     }
     const t = setTimeout(() => fit(true), 70)
@@ -930,9 +1033,30 @@ export function Canvas({
   React.useLayoutEffect(() => {
     layoutRef.current = layout
   }, [layout])
+
+  function revealCatalog() {
+    const frame = layout?.activeFrame
+    const host = graph.current
+    if (!frame?.catalog || !flow || !host || pinned) return
+    // После «Все сущности» возвращаем заголовок базы вместе с кнопкой сворачивания.
+    const target = layout.nodes.find((n) => n.id === sel && n.frameKey === frame.key) || frame
+    const { x, y, zoom } = flow.getViewport()
+    const next = catalogViewport(target, host, null, {
+      x: x + (target.x + target.w / 2) * zoom,
+      y: y + (target.y + target.h / 2) * zoom,
+      zoom,
+      manual: manualCamera.current || target !== frame,
+    })
+    if (!next) return
+    const samePosition = Math.abs(x - next.x) < 0.5 && Math.abs(y - next.y) < 0.5
+    if (samePosition && zoom === next.zoom) return
+    flow.setViewport(next)
+  }
+
   // Список или слежение могут выбрать блок за пределами окна. Видимый блок
   // оставляем на месте, даже если выделение изменило набор подсвеченных стрелок.
   React.useLayoutEffect(() => {
+    if (layout?.activeFrame?.catalog) return revealCatalog()
     if (!flow || !layout?.frames || !sel || pinned) return
     const node = layout.nodes.find((n) => n.id === sel)
     const host = graph.current
@@ -943,14 +1067,23 @@ export function Canvas({
     if (px >= 0 && py >= 0 && px <= host.clientWidth && py <= host.clientHeight) return
     flow.setCenter(node.x + node.w / 2, node.y + node.h / 2, { zoom })
   }, [flow, sel, layout?.activeFrame?.key, active?.writing])
+  const resizeCamera = React.useEffectEvent(() => {
+    const before = viewportSize.current
+    const size = canvasSize()
+    viewportSize.current = size
+    const resized = before && (before.width !== size.width || before.height !== size.height)
+    if (resized && manualCamera.current && layout?.frames?.length === 1) {
+      return restoreCamera({ ...flow.getViewport(), ...before })
+    }
+    if (!layout || (!manualCamera.current && !anchoredCatalog.current)) fit(true)
+    else revealCatalog()
+  })
   useEffect(() => {
     if (!flow || pinned) return
     let timer
     const observer = new ResizeObserver(() => {
       clearTimeout(timer)
-      timer = setTimeout(() => {
-        if (!layoutRef.current || !manualCamera.current) fit(true)
-      }, 130)
+      timer = setTimeout(resizeCamera, 130)
     })
     const host = graph.current
     if (host) observer.observe(host)
@@ -984,7 +1117,7 @@ export function Canvas({
   const legend = <DirectionKey focus={focus} />
   const showBusMenu = children && buses.size > 0 && (percent < 20 || m.nodes.length >= 80)
   const scaleTools = (
-    <div className="zoom tools" role="group" aria-label="Масштаб">
+    <div className="zoom tools" role="group" aria-label="Масштаб и связи">
       <Tool
         label="Уменьшить"
         icon={Minus}
@@ -1022,6 +1155,26 @@ export function Canvas({
           }}
         />
       )}
+      {canFocusRoutes && neighborhood.edges.length > 0 && (
+        <button
+          type="button"
+          className="routeMode"
+          aria-pressed={allRoutes}
+          title={
+            allRoutes
+              ? `Видны все связи · ${visible.length}. Оставить связи раздела или блока`
+              : `Показать все связи · сейчас видно ${visible.length} из ${neighborhood.edges.length}`
+          }
+          onClick={() => setFilteredSection(allRoutes ? section : null)}
+        >
+          <Waypoints aria-hidden size={17} />
+          <span className="routeLabel">{allRoutes ? 'Все связи' : 'В фокусе'}</span>{' '}
+          <span>
+            {visible.length}
+            {!allRoutes && ' / ' + neighborhood.edges.length}
+          </span>
+        </button>
+      )}
       {showBusMenu && <div ref={mountMenu} className="busMenu" />}
     </div>
   )
@@ -1031,12 +1184,11 @@ export function Canvas({
       className="graph"
       {...handlers}
       data-overview={percent < (layout?.frames ? 85 : 68) || undefined}
-      data-compact={layout?.narrow || undefined}
       data-tiny={percent < 68 || undefined}
-      data-mini={percent < 58 || undefined}
       style={
         layout?.frames
           ? {
+              visibility: camera && !flow ? 'hidden' : undefined,
               '--label-size':
                 Math.min(23, Math.max(16, Math.ceil(1300 / Math.max(1, percent)))) + 'px',
             }
@@ -1073,7 +1225,8 @@ export function Canvas({
         onMoveEnd={(event, v) => {
           if (!cameraKey || (!event && !manualCamera.current)) return
           try {
-            localStorage.setItem(cameraKey, JSON.stringify(v))
+            const saved = { ...v, ...canvasSize() }
+            localStorage.setItem(cameraKey, JSON.stringify(saved))
           } catch {}
         }}
         autoPanOnNodeFocus={!layout}

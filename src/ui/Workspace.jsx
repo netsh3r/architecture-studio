@@ -137,14 +137,18 @@ export function useMethodSource(fn, version) {
 const syntax =
   /("[^"\n]*"|'[^'\n]*'|\b(?:import|from|export|const|let|var|def|func|fn|async|await|function|return|class|static|public|private|readonly|case|if|else|for|new|in|type|val|fun|pub|struct|void|using)\b)/g
 
-export function CodePreview({ text, lineNumber, explain, offset = 0, edited }) {
+export function CodePreview({ text, lineNumber, explain, offset = 0, edited, focus }) {
   if (!explain && text.length > 100000) return text
+  function current(number) {
+    if (focus) return number >= focus.line && number <= focus.end
+    return number === lineNumber
+  }
   return text.split('\n').map((line, index) => (
     <div
       key={index}
       data-line={offset + index + 1}
       data-edited={edited || undefined}
-      data-current={offset + index + 1 === lineNumber || undefined}
+      data-current={current(offset + index + 1) || undefined}
     >
       {explain ? (
         <button

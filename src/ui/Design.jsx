@@ -19,6 +19,7 @@ import {
   undoLevel,
 } from './design.mjs'
 import { designId, ProjectPicker } from './ProjectPicker.jsx'
+import { AIButton, useAI } from './ModelPicker.jsx'
 import { request } from './store.jsx'
 import { SheetDialog } from './SheetDialog.jsx'
 import { Tool } from './Canvas.jsx'
@@ -39,6 +40,7 @@ function read() {
 }
 
 function Description({ doc, view, save, busy, setBusy, report, replay }) {
+  const { build } = useAI()
   const [generation] = useState(latestRequest)
   const { scope, depth, trail } = view
   const model = designModel(doc, scope)
@@ -75,6 +77,8 @@ function Description({ doc, view, save, busy, setBusy, report, replay }) {
             model,
             request: text,
             review: true,
+            engine: build.engine,
+            effort: build.effort,
             drawing: { level: view.level, type: view.levelTitle, path: trail.map((n) => n.name) },
           },
           signal,
@@ -283,6 +287,7 @@ export function Design() {
         <strong>Схема</strong>
         <i />
         <small className="status">{unsaved ? 'Не сохранено' : 'Сохранено в браузере'}</small>
+        <AIButton />
         <Tool
           icon={dark ? Sun : Moon}
           label={dark ? 'Светлая тема' : 'Тёмная тема'}

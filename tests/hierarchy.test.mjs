@@ -13,6 +13,7 @@ import {
   overview,
   reconcileSelection,
   buildSequence,
+  sectionRoutes,
   frameAt,
   stepText,
   writingTarget,
@@ -21,7 +22,7 @@ import {
 import { scan } from '../src/server/repository.mjs'
 import { editorPosition } from '../src/server/changes.mjs'
 import { logicHints } from '../src/server/review.mjs'
-import { branchViewport } from '../src/ui/nested.mjs'
+import { branchViewport, restoreViewport } from '../src/ui/nested.mjs'
 import { changeMeaning, lineMeaning } from '../src/shared/change-meaning.mjs'
 import { nestedRoutes, routeBetween, routeNested } from '../src/diagram/routing.mjs'
 
@@ -117,6 +118,133 @@ async function project(t, files = example) {
   const view = await request()
   return { p, view, request, directory }
 }
+
+test('Режим сборки изменяет холст C1–C4 и переживает повторное открытие', async (t) => {
+  const client =
+    "export function read(){ return apiJson('/items') }\nconst password = 'hidden-value'"
+  const server =
+    "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/items')\ndef items(): return []"
+  const { p, request } = await project(t, {
+    'frontend/src/index.ts': client,
+    'backend/main.py': server,
+    '.env': 'never-share',
+  })
+  const build = { action: 'refresh', snapshot: 'accepted', builder: 'local' }
+  const local = await request(build, () => assert.fail('Вызов ИИ в локальном режиме'))
+  assert.equal(local.builder, 'local')
+  const web = p.accepted.units.findIndex((n) => n.kind === 'client')
+  const api = p.accepted.units.findIndex((n) => n.kind === 'service')
+  const serverPart = p.accepted.components.findIndex(
+    (part) => part.unit === p.accepted.units[api].id,
+  )
+  const file = p.accepted.files.findIndex((f) => f.file.endsWith('index.ts'))
+  const settings = { engine: 'test', effort: 'high' }
+  let calls = 0
+  function run(schema, prompt, signal, options) {
+    assert.equal(options.engine, settings.engine)
+    assert.equal(options.effort, settings.effort)
+    options.onRuntime(settings)
+    const data = JSON.parse(prompt.split('\n').at(-1))
+    assert.ok(!prompt.includes('hidden-value'))
+    assert.ok(!prompt.includes('never-share'))
+    calls++
+    if (calls === 1)
+      return {
+        observations: [{ kind: 'finding', ref: '0:9999', text: 'Неизвестный адрес' }],
+        queries: [{ tool: 'read', key: String(file), line: 1 }],
+      }
+    assert.match(data.history[0][0].rows[0][1], /apiJson/)
+    if (calls === 2) {
+      const ref = data.history[0][0].rows[0][0]
+      return {
+        queries: [],
+        observations: [
+          { kind: 'finding', ref, text: 'Клиент загружает список по HTTP.' },
+          { kind: 'question', ref, text: 'password hidden-value' },
+        ],
+      }
+    }
+    const candidate = data.http.find((item) => item[1] === 'GET /items')
+    assert.ok(candidate)
+    return {
+      summary: 'Чтение списка',
+      actor: 'Читатель',
+      action: 'Читает список',
+      entries: [web],
+      units: [web, api].map((id) => ({
+        id,
+        name: id === web ? 'Каталог' : 'Сервер',
+        kind: p.accepted.units[id].kind,
+        ref: data.units.find((row) => row[0] === id).at(-1)[0],
+        purpose: 'Список',
+      })),
+      components: [{ unit: web, name: 'Загрузка', files: [file], parts: [] }],
+      supportParts: [serverPart],
+      http: [candidate[0]],
+      links: [],
+      issues: [],
+    }
+  }
+  const ai = { ...build, builder: 'architect', scope: '@context', settings }
+  const events = []
+  const context = await hierarchyRequest(p, ai, undefined, run, (title, detail, event) => {
+    if (event?.stage === 'architect' && event.runtime) events.push(event)
+  })
+  assert.deepEqual(context.architect.settings, settings)
+  assert.deepEqual(events[2].runtime, settings)
+  assert.deepEqual(
+    events.map((event) => event.phase),
+    [1, 2, 3],
+  )
+  assert.deepEqual(events[0].queries, [])
+  assert.equal(events[1].queries[0].count, 1)
+  assert.deepEqual(events[2].notes, context.architect.notes)
+  assert.equal(events[2].notes.length, 1)
+  assert.deepEqual(events[2].notes[0].source, { file: 'frontend/src/index.ts', line: 1 })
+  assert.doesNotMatch(JSON.stringify(events), /hidden-value|never-share|apiJson/)
+  assert.equal(calls, 3)
+  assert.equal(context.nodes[0].name, 'Читатель')
+  assert.match(context.architect.issues[0], /Контур сохранил/)
+  assert.ok(p.accepted.files.some((f) => f.file === 'backend/main.py' && !f.support))
+  assert.ok(p.accepted.overview.links.some((e) => e.architect && e.toName === 'Сервер'))
+  const c3 = await request({ scope: p.accepted.units[web].id })
+  const group = c3.nodes.find((part) => part.name === 'Загрузка')
+  const c4 = await request({ scope: group.id })
+  assert.equal(c4.nodes[0].source.file, 'frontend/src/index.ts')
+  assert.ok(c4.links.some((edge) => edge.inferred && edge.refs[0].route.endpoint === 'GET /items'))
+  const reopened = { root: p.root, file: p.file }
+  const restored = await hierarchyRequest(reopened, { action: 'restore', scope: '@context' })
+  assert.equal(restored.builder, 'architect')
+  assert.deepEqual(
+    restored.architect.runs,
+    [1, 2, 3].map((phase) => ({ phase, ...settings })),
+  )
+  assert.equal(restored.signature, context.signature)
+
+  const connected = await hierarchyRequest(reopened, { ...ai, connecting: true }, undefined, () =>
+    assert.fail('Повторная отправка неизменённого проекта'),
+  )
+  assert.equal(connected.restored, true)
+  assert.equal(connected.signature, context.signature)
+
+  const changedDepth = { ...settings, effort: 'low' }
+  await assert.rejects(
+    request({ ...ai, connecting: true, settings: changedDepth }, () => {
+      throw Error('Запуск с другой глубиной')
+    }),
+    /Запуск с другой глубиной/,
+  )
+
+  calls = 0
+  function invalidReference(...args) {
+    const response = run(...args)
+    if (response.units) response.units[0].ref = '0:9999'
+    return response
+  }
+  await assert.rejects(request(ai, invalidReference), /непрочитанную строку/)
+  const saved = JSON.parse(await readFile(context.path, 'utf8'))
+  assert.equal(saved.signature, context.signature)
+})
 
 test('C2 → C3 → файл → метод сохраняет обе строки HTTP и реальный импорт Python', async (t) => {
   const { p, view, request } = await project(t)
@@ -628,6 +756,87 @@ const catalog = {
   'backend/services/catalog.py':
     "class Catalog:\n    def products(self):\n        return ['Atlas']\n\n    def count(self):\n        return len(self.products())\n",
 }
+test('Пояснение выбора привязано к классу, методу, диапазону и версии кода', async (t) => {
+  const file = 'backend/services/catalog.py'
+  const source = catalog[file] + 'password = "hidden-value"'
+  const { view, request } = await project(t, { ...catalog, [file]: source })
+  const scope = 'file:' + file
+  const [type] = (await request({ scope })).nodes
+  const methods = await request({ scope: type.id })
+  const base = {
+    action: 'explain-selection',
+    signature: view.signature,
+    version: view.version,
+    generate: true,
+  }
+  const targets = []
+  function run(schema, prompt) {
+    assert.doesNotMatch(prompt, /hidden-value/)
+    const { target, rows } = JSON.parse(prompt.split('\n').at(-1))
+    targets.push(target)
+    const ref = rows.find((row) => row.line === target.line)
+    return { what: 'Подсчёт', why: 'Размер каталога', connections: '', refs: [ref.i] }
+  }
+  await request({ ...base, scope, selection: type.id }, run)
+  await request({ ...base, scope: type.id, selection: methods.nodes[1].id }, run)
+  const focus = { ...base, file, line: 5, end: 6 }
+  const snippet = await request({ ...focus, action: 'code' })
+  assert.equal(snippet.end, 6)
+  const answer = await request(focus, run)
+  assert.deepEqual(answer.sources, [{ file, line: 5 }])
+  assert.deepEqual(await request(focus, run), answer)
+  assert.deepEqual(
+    targets.map((target) => target.kind),
+    ['class', 'method', 'fragment'],
+  )
+  assert.equal(targets[2].name, 'count')
+
+  const profiles = [
+    { engine: 'one', effort: 'low' },
+    { engine: 'one', effort: 'high' },
+    { engine: 'two', effort: 'high' },
+  ]
+  for (const settings of profiles) {
+    const next = { ...focus, settings }
+    assert.deepEqual(await request({ ...next, generate: false }, assert.fail), {})
+    const actual = { ...settings, engine: settings.engine + '-cli' }
+    const explained = await request(next, (schema, prompt, signal, options) => {
+      assert.equal(options.engine, settings.engine)
+      assert.equal(options.effort, settings.effort)
+      options.onRuntime(actual)
+      return run(schema, prompt)
+    })
+    assert.deepEqual(explained.runtime, actual)
+    assert.deepEqual(await request(next, assert.fail), explained)
+  }
+  assert.deepEqual(await request(focus, assert.fail), answer)
+  await assert.rejects(
+    request({ ...focus, settings: { effort: [] } }, assert.fail),
+    /Проверьте модель/,
+  )
+
+  assert.deepEqual(await request({ ...focus, line: 6, generate: false }, assert.fail), {})
+  await assert.rejects(request({ ...base, file, line: 7 }, assert.fail), /нет доступного/)
+  await assert.rejects(request({ ...focus, end: 3 }, assert.fail), /вне файла/)
+  await assert.rejects(request({ ...focus, version: 'old' }, assert.fail), /изменились/)
+  await assert.rejects(
+    request({ ...focus, line: 6 }, (...args) => ({ ...run(...args), refs: [999] })),
+    /вне полученного кода/,
+  )
+  await assert.rejects(
+    request({ ...focus, line: 6 }, (...args) => ({ ...run(...args), refs: [0] })),
+    /ИИ не сослался/,
+  )
+  const controller = new AbortController()
+  function cancel(...args) {
+    controller.abort()
+    return run(...args)
+  }
+  const single = { ...focus, line: 6 }
+  await assert.rejects(request(single, cancel, controller.signal), { name: 'AbortError' })
+  assert.deepEqual(await request({ ...single, generate: false }, assert.fail), {})
+})
+
 test('Контекст родителей не пропадает при переходах C1 → C4, поиск открывает класс и метод', async (t) => {
   const { view, request } = await project(t, catalog)
   assert.equal(view.parents[0].id, '@system')
@@ -706,6 +915,17 @@ test('Сохранение кода автоматически раскрыва�
     },
   )
   assert.equal(result.technical, 'Замена названия.')
+  const changeRequest = { action: 'explain-change', id: changes[0].id }
+  const settings = { engine: 'other', effort: 'low' }
+  const revised = await request({ ...changeRequest, settings }, (_, prompt, signal, options) => {
+    assert.equal(options.engine, settings.engine)
+    assert.equal(options.effort, settings.effort)
+    options.onRuntime(settings)
+    return { technical: 'Изменена книга.', product: 'В каталоге другой пример.' }
+  })
+  assert.deepEqual(revised.runtime, settings)
+  assert.deepEqual(await request({ ...changeRequest, settings }, assert.fail), revised)
+
   await writeFile(join(p.root, file), '\n' + source)
   p.at = 0
   const shifted = await request({ action: 'sync', scope: type.id })
@@ -1132,6 +1352,127 @@ test('Два пула в пакете не получают произвольн
   })
   assert.equal(p.hierarchy.tables.length, 3)
   assert.ok(!p.hierarchy.links.some((l) => l.to.startsWith('table:')))
+})
+
+test('Каталог SQL сохраняет ключи и обе стороны связи после переименования', async (t) => {
+  const file = 'backend/migrations/003_links.sql'
+  const { p, request } = await project(t, {
+    ...rustCatalog,
+    [file]: [
+      'ALTER TABLE items ADD COLUMN buyer uuid REFERENCES people(id);',
+      'ALTER TABLE items ADD CONSTRAINT old_fk FOREIGN KEY (id) REFERENCES people(id);',
+      'ALTER TABLE items DROP CONSTRAINT old_fk;',
+      'ALTER TABLE people RENAME COLUMN id TO code;',
+      'ALTER TABLE items RENAME COLUMN buyer TO customer_id;',
+      'ALTER TABLE people RENAME TO customers;',
+    ].join('\n'),
+  })
+  const [hit] = searchHierarchy(p.hierarchy, 'customer_id')
+  assert.equal(hit.name, 'items.customer_id')
+  const view = await request({ scope: hit.scope })
+  const item = view.nodes.find((n) => n.id === hit.method)
+  const customer = view.nodes.find((n) => n.name === 'customers')
+  assert.deepEqual(customer.primary, ['code'])
+  assert.equal(item.relations.length, 1)
+  const [key] = item.relations
+  assert.equal(key.id, customer.id)
+  assert.deepEqual(key.fields, ['customer_id'])
+  assert.deepEqual(key.keys, ['code'])
+  assert.deepEqual(key.source, { file, line: 1 })
+  assert.equal(customer.relations[0].incoming, true)
+})
+
+test('Структура из schema.sql требует единственной базы приложения', async (t) => {
+  const files = {
+    'backend/main.js':
+      "const db = connect('postgres://local/one')\n" + "db.query('SELECT id FROM people')",
+    'backend/schema.sql': 'CREATE TABLE people (id uuid PRIMARY KEY);',
+  }
+  const single = await project(t, files)
+  assert.equal(single.p.hierarchy.tables[0]?.inferredDatabase, true)
+  const multiple = await project(t, {
+    ...files,
+    'backend/other.js':
+      "const second = connect('postgres://local/two')\n" + "second.query('SELECT id FROM people')",
+  })
+  assert.deepEqual(multiple.p.hierarchy.tables, [])
+})
+
+test('Снимок EF связывает физические поля только с подходящим контекстом', async (t) => {
+  const file = 'backend/Migrations/OrdersModelSnapshot.cs'
+  const files = {
+    'backend/Program.cs': [
+      'var options = new DbContextOptionsBuilder<Orders>();',
+      'options.UseNpgsql(url);',
+    ].join('\n'),
+    [file]: [
+      '[DbContext(typeof(Orders))]',
+      'modelBuilder.Entity("Shop.Order", b => {',
+      '    b.Property<Guid>("ClientId").HasColumnName("buyer");',
+      '    b.ToTable("orders", "shop");',
+      '});',
+      'modelBuilder.Entity("Shop.Customer", b => {',
+      '    b.Property<Guid>("Id").HasColumnName("code");',
+      '    b.HasKey("Id");',
+      '    b.ToTable("customers", "shop");',
+      '});',
+      'modelBuilder.Entity("Shop.Order", b => {',
+      '    b.HasOne("Shop.Customer", null).WithMany().HasForeignKey("ClientId");',
+      '});',
+    ].join('\n'),
+  }
+  const { p, request } = await project(t, files)
+  const [hit] = searchHierarchy(p.hierarchy, 'ClientId')
+  assert.equal(hit.name, 'orders.buyer')
+  const catalog = await request({ scope: hit.scope })
+  const order = catalog.nodes.find((n) => n.id === hit.method)
+  assert.equal(order.entity, 'Shop.Order')
+  assert.deepEqual(order.relations[0].source, { file, line: 12 })
+  assert.deepEqual(order.relations[0].keys, ['code'])
+  const selection = {
+    action: 'explain-selection',
+    scope: hit.scope,
+    selection: order.id,
+    version: catalog.version,
+    signature: catalog.signature,
+    generate: true,
+  }
+  const answer = await request(selection, (schema, prompt) => {
+    const { rows } = JSON.parse(prompt.split('\n').at(-1))
+    assert.deepEqual(
+      rows.map((row) => row.line),
+      [4, 12, 3],
+    )
+    assert.equal(rows[1].code, 'orders(buyer) → customers(code)')
+    return { what: 'Заказ', why: 'Связь с покупателем', connections: '', refs: [1] }
+  })
+  assert.deepEqual(answer.sources, [{ file, line: 12 }])
+  const foreign = files[file].replace('typeof(Orders)', 'typeof(Other)')
+  const other = await project(t, { ...files, [file]: foreign })
+  assert.deepEqual(other.p.hierarchy.tables, [])
+})
+
+test('Архив IndexedDB показывает поля переданного объекта без значений записи', async (t) => {
+  const { p } = await project(t, {
+    'frontend/src/store.js': [
+      'export function save(value) {',
+      "  const db = indexedDB.open('history', 1)",
+      "  db.result.createObjectStore('records', { keyPath: 'id' })",
+      "  transaction.objectStore('records').put(value)",
+      '}',
+      'function snapshot(id) {',
+      "  return { id, title: 'private-value' }",
+      '}',
+      'export function archive(id) { return save(snapshot(id)) }',
+    ].join('\n'),
+  })
+  const [store] = p.hierarchy.tables
+  assert.deepEqual(store.primary, ['id'])
+  assert.deepEqual(
+    store.columns.map((c) => c.name),
+    ['id', 'title'],
+  )
+  assert.doesNotMatch(JSON.stringify(store), /private-value/)
 })
 
 test('Старый индекс обновляется один раз при тех же файлах и сохраняет ручную схему', async (t) => {
@@ -1614,12 +1955,43 @@ const proposalAnswer = {
   removeLinks: [],
 }
 
+test('Чат меняет сеанс при смене модели или глубины и различает запрос и отчёт CLI', async (t) => {
+  const { view, request } = await project(t)
+  const body = {
+    action: 'discuss',
+    mode: 'auto',
+    signature: view.signature,
+    request: 'Как устроен проект?',
+  }
+  const id = 'aaaaaaaa-1111-2222-3333-123456789012'
+  const sessions = []
+  for (const settings of [
+    { engine: 'one', effort: 'low' },
+    { engine: 'one', effort: 'low' },
+    { engine: 'one', effort: 'high' },
+    { engine: 'two', effort: 'high' },
+  ]) {
+    const reply = await request({ ...body, settings }, (_, prompt, signal, options, session) => {
+      assert.equal(options.engine, settings.engine)
+      assert.equal(options.effort, settings.effort)
+      sessions.push(session.id)
+      session.started = id
+      return { ...proposalAnswer, blocks: [], links: [], sources: [] }
+    })
+    assert.deepEqual(reply.settings, settings)
+    assert.equal(reply.runtime, undefined)
+  }
+  assert.deepEqual(sessions, [undefined, id, undefined, undefined])
+})
+
 test('Диалог привязан к выбранному блоку, изолированный повтор, применение только по подтверждению', async (t) => {
   const { p, view, request } = await project(t)
   const saved = await readFile(p.file, 'utf8')
   const service = view.nodes.find((n) => n.kind === 'service')
+  const settings = { engine: 'dialog', effort: 'medium' }
   const body = {
     action: 'discuss',
+    settings,
     mode: 'auto',
     scope: '',
     selection: service.id,
@@ -1629,14 +2001,18 @@ test('Диалог привязан к выбранному блоку, изол
   }
   const calls = []
   const answer = await request(body, async (schema, prompt, signal, opts, session) => {
+    assert.equal(opts.engine, settings.engine)
+    assert.equal(opts.effort, settings.effort)
     calls.push(session)
     const packet = JSON.parse(prompt.split('\n').at(-1))
     assert.equal(packet.nodes[0].id, service.id)
     if (session) throw Error('Тред недоступен')
+    opts.onRuntime(settings)
     return proposalAnswer
   })
   assert.equal(calls.length, 2)
   assert.equal(answer.mode, 'once')
+  assert.deepEqual(answer.runtime, settings)
   assert.deepEqual(answer.sources, [service.source])
   assert.ok(answer.proposal.nodes.some((n) => n.planned && n.name === 'Очередь'))
   assert.ok(
@@ -2020,6 +2396,195 @@ test('Подсветка одного HTTP-запроса не разворач�
   const route = ids('outcomes', 'outcomes-api')
   assert.ok(route.includes('outcomes-api'))
   assert.deepEqual(route, ids(''))
+})
+
+test('Обзор C2 учитывает размер окна и отбрасывает старую позицию за краем холста', () => {
+  const host = { clientWidth: 550, clientHeight: 869 }
+  const frame = { x: 0, y: 0, w: 604, h: 620 }
+  const card = { x: 422, y: 346, w: 156, h: 112 }
+  const layout = { frames: [frame], nodes: [card] }
+  const legacy = { x: 434.41, y: 137.96, zoom: 0.273322 }
+  assert.equal(restoreViewport(layout, legacy, host), undefined)
+
+  const manual = { x: -210, y: 0, zoom: 1 }
+  assert.deepEqual(restoreViewport(layout, manual, host), manual)
+  const wide = { x: 140, y: 80, zoom: 1, width: 1250, height: 1029 }
+  assert.deepEqual(restoreViewport(layout, wide, host), manual)
+})
+
+test('На узком холсте база раскрывается вокруг карточки, даже у правого края', () => {
+  const host = { clientWidth: 365, clientHeight: 659 }
+  const card = { id: 'database', x: 422, y: 346, w: 156, h: 112 }
+  const before = { frames: [], nodes: [card] }
+  const frame = { ...card, catalog: true, w: 404, h: 400 }
+  const after = { activeFrame: frame, frames: [frame], nodes: [] }
+  const viewport = { x: 93, y: 220, zoom: 0.3 }
+  const next = branchViewport(before, after, viewport, host, true)
+  assert.ok(Math.abs(next.x + (frame.x + frame.w / 2) * next.zoom - 243) < 0.5)
+  assert.ok(Math.abs(next.y + (frame.y + frame.h / 2) * next.zoom - 340.6) < 0.5)
+  assert.ok(next.x + (frame.x + frame.w) * next.zoom <= host.clientWidth)
+
+  const partial = { ...viewport, x: 225 }
+  const edge = branchViewport(before, after, partial, host)
+  assert.ok(edge.x + frame.x * edge.zoom > host.clientWidth / 2)
+})
+
+test('База раскрывается на месте карточки C2 и сворачивается без смены масштаба', async (t) => {
+  const { view, request } = await project(t, rustCatalog)
+  const overview = buildSequence(view).model
+  const card = overview.nodes.find((n) => n.kind === 'database')
+  const database = await request({ scope: card.id })
+  const opened = buildSequence(database).model
+  const host = { clientWidth: 1200, clientHeight: 900 }
+
+  for (const automatic of [true, false]) {
+    const zoom = automatic ? 0.65 : 0.9
+    const initial = {
+      x: 700 - (card.x + card.w / 2) * zoom,
+      y: 460 - (card.y + card.h / 2) * zoom,
+      zoom,
+    }
+    const next = branchViewport(overview, opened, initial, host, automatic)
+    const frame = opened.activeFrame
+    assert.equal(next.zoom, zoom)
+    assert.ok(Math.abs(next.x + (frame.x + frame.w / 2) * zoom - 700) < 0.5)
+    assert.ok(Math.abs(next.y + (frame.y + frame.h / 2) * zoom - 460) < 0.5)
+
+    const back = branchViewport(opened, overview, next, host, automatic)
+    assert.ok(Math.abs(back.x - initial.x) < 0.5)
+    assert.ok(Math.abs(back.y - initial.y) < 0.5)
+  }
+})
+
+test('IndexedDB остаётся под клиентом слева от раскрытого файла сервера', async (t) => {
+  const { p, request } = await project(t, {
+    ...catalog,
+    'frontend/src/store.js': [
+      "const db = indexedDB.open('history', 1)",
+      "db.result.createObjectStore('records', { keyPath: 'id' })",
+    ].join('\n'),
+  })
+  const file = p.hierarchy.files.find((f) => f.file.endsWith('catalog.py'))
+  const expanded = [file.unit, file.part, file.id]
+  const scope = p.hierarchy.tables[0].database
+  const before = buildSequence(await request({ expanded })).model
+  const after = buildSequence(await request({ scope, expanded })).model
+
+  const center = (n) => n.x + n.w / 2
+  for (const model of [before, after]) {
+    const client = model.nodes.find((n) => n.kind === 'client')
+    const code = model.frames.find((f) => f.id === file.id)
+    const elements = [...model.frames, ...model.nodes]
+    const archive = elements.find((n) => n.id === scope)
+    const member = model.nodes.find((n) => n.frameKey === file.id)
+    assert.ok(member.sectionPath.endsWith(' › ' + code.name))
+    assert.equal(client.sectionPath, model.frames[0].name)
+    assert.equal(center(archive), center(client))
+    assert.ok(archive.y > client.y + client.h)
+    assert.ok(archive.x + archive.w < code.x)
+  }
+  const connection = after.nodes.find((n) => n.body && n.frameKey === scope)
+  const database = after.frames.find((f) => f.id === scope)
+  assert.equal(connection.sectionPath, after.frames[0].name + ' › ' + database.name)
+  assert.ok(after.edges.some((e) => e.target === connection.id))
+})
+
+test('Связь сервисов обходит раскрытую между ними базу', () => {
+  const from = { x: 0, y: 200, w: 60, h: 40 }
+  const to = { ...from, x: 900 }
+  const db = { depth: 1, x: 150, y: 0, width: 600, height: 400, header: 70 }
+  const tracks = []
+  routeNested(from, to, [from, to], [db], tracks)
+  assert.ok(tracks[0].some((point) => point.y < db.y || point.y > db.y + db.height))
+})
+
+test('Двенадцать ключей сходятся в один вход независимо от связи из другой области', () => {
+  const table = (id) => ({ id, name: id, kind: 'table', columns: [] })
+  const peers = Array.from({ length: 12 }, (_, i) => table('item' + i))
+  const nodes = [...peers, table('users')]
+  const links = [...peers, table('accounts')].map((n) => ({
+    id: n.id + '-user',
+    from: n.id,
+    to: 'users',
+    type: 'FOREIGN_KEY',
+    action: 'Внешний ключ',
+    count: 1,
+  }))
+  const db = { id: 'db', name: 'DB', kind: 'database', level: 'C3' }
+  const area = { id: 'group', name: 'Users', kind: 'area', level: 'C4' }
+  const parent = { ...db, nodes: [area, table('accounts')] }
+  const view = {
+    level: 'C4',
+    nodes,
+    links: links.slice(0, -1),
+    canvas: { levels: [parent, area], links: links.slice(-1) },
+  }
+  for (const narrow of ['small', false]) {
+    const model = buildSequence(view, '', false, narrow).model
+    assert.equal(sectionRoutes(model.allEdges, model).length, 13)
+    const local = sectionRoutes(model.allEdges, model, { filter: true })
+    assert.equal(local.length, 12)
+    const focused = sectionRoutes(model.allEdges, model, { filter: true, focus: 'users' })
+    assert.equal(focused.length, 13)
+
+    const boxes = new Map()
+    for (const n of model.nodes) {
+      const x = n.x + n.w / 2
+      const y = n.y + n.h / 2
+      boxes.set(n.id, { ...n, x, y, w: n.w / 2, h: n.h / 2 })
+    }
+    const routes = nestedRoutes(model.allEdges, boxes, model.frames)
+    const bus = routes.get(local[0]).bus
+    assert.equal(bus.owner, 'users')
+    assert.ok(local.every((edge) => routes.get(edge).bus === bus))
+    assert.equal(bus.edges.length, 12)
+  }
+})
+
+test('Фокус метода возвращает скрытый вызов и сохраняет замечания к другим связям', () => {
+  const names = ['start', 'read', 'save', 'end']
+  const nodes = names.map((id) => ({ id, name: id, kind: 'method' }))
+  const links = nodes.flatMap((source, index) =>
+    nodes.slice(index + 1).map((target) => ({
+      id: source.id + target.id,
+      from: source.id,
+      to: target.id,
+      type: 'CALLS',
+      count: 1,
+    })),
+  )
+  const file = { id: 'actions', kind: 'file', name: 'actions.js', level: 'C4' }
+  const root = { id: 'app', kind: 'system', name: 'App', level: 'C2', nodes: [file] }
+  const canvas = { levels: [root, file], links: [] }
+  const model = buildSequence({ level: 'C4', nodes, links, canvas }).model
+  assert.equal(model.allEdges.length, 6)
+  const extra = model.allEdges.find((e) => !model.edges.includes(e))
+  assert.equal(sectionRoutes(model.allEdges, model, { focus: 'start' }), model.allEdges)
+  const selected = { filter: true, focus: extra.source }
+  assert.ok(sectionRoutes(model.allEdges, model, selected).includes(extra))
+
+  const other = model.edges.find((e) => e.source !== 'start' && e.target !== 'start')
+  const conflict = { issues: [{ status: 'conflict' }] }
+  const audit = { mark: (e) => (e === other ? conflict : undefined) }
+  const filtered = { filter: true, focus: 'start', audit }
+  assert.ok(sectionRoutes(model.allEdges, model, filtered).includes(other))
+})
+
+test('В большой группе последняя таблица остаётся над кнопками масштаба', () => {
+  const host = { clientWidth: 365, clientHeight: 297 }
+  const card = { id: 'group', x: 220, y: 120, w: 120, h: 90 }
+  const before = { frames: [], nodes: [card] }
+  const frame = { ...card, key: card.id, catalog: true, w: 800, h: 700 }
+  const table = { id: 'users', frameKey: card.id, x: 240, y: 710, w: 120, h: 90 }
+  const after = { activeFrame: frame, frames: [frame], nodes: [table] }
+  const viewport = { x: 0, y: 0, zoom: 1.1 }
+  const next = branchViewport(before, after, viewport, host, false, table.id)
+
+  assert.equal(next.zoom, viewport.zoom)
+  assert.ok(next.x + frame.x * next.zoom >= 0)
+  assert.ok(next.x + (frame.x + frame.w) * next.zoom >= host.clientWidth)
+  assert.ok(next.y + table.y * next.zoom >= 0)
+  assert.ok(next.y + (table.y + table.h) * next.zoom <= host.clientHeight - 54)
 })
 
 test('Раскрытие на месте сохраняет центр на экране, ручной масштаб и соседние блоки', () => {

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { projectId, request } from './store.jsx'
+import { useAI } from './ModelPicker.jsx'
+import { takeConnection } from './modelPreferences.mjs'
 import { latestRequest, neighborhood, reconcileSelection } from './hierarchy.mjs'
 
 export const initial = { selection: '', position: 0, all: false, playing: false }
@@ -18,12 +20,12 @@ function restoreView() {
 }
 
 export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
+  const { build: architecture, remember } = useAI()
   const [view, setView] = useState()
   const [dialog, show] = useState()
   const [error, fail] = useState('')
   const [busy, wait] = useState('')
   const [progress, update] = useState({})
-  const [explain, enable] = useState(false)
   const [navigation] = useState(latestRequest)
   const [preview] = useState(latestRequest)
   const [background] = useState(latestRequest)
@@ -56,24 +58,36 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
     scope,
     action = 'view',
     selected = '',
-    ai = explain,
+    ai = false,
     target = snapshot,
-    { limit = depth, renew = false, version, proposal, expanded, regroup = false } = {},
+    {
+      limit = depth,
+      renew = false,
+      version,
+      proposal,
+      expanded,
+      regroup = false,
+      settings = architecture,
+    } = {},
   ) {
     if (busy === 'accept') return
     close()
     background.cancel()
     fail('')
-    wait(action)
+    wait(action === 'connect' ? 'refresh' : action)
     update({ stage: 'folders' })
-    const refresh = action === 'refresh'
+    const build = action === 'refresh' || action === 'connect'
+    const builder = ai ? 'architect' : 'local'
     const accept = action === 'accept'
     if (view && !view.preview)
       visited.current.set(view.scope, { ...ready, selection: state.selection, all: state.all })
     const body = {
       scope,
       expanded: expanded ?? (view ? view.canvas?.levels.map((l) => l.id) : saved.expanded),
-      action,
+      action: build ? 'refresh' : action,
+      builder: build ? builder : undefined,
+      settings: build && ai ? settings : undefined,
+      connecting: action === 'connect',
       version,
       signature: proposal?.signature,
       summaryOnly: true,
@@ -91,21 +105,22 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
           '/hierarchy',
           body,
           signal,
-          refresh
+          build
             ? (event) => {
-                if (!signal.aborted) update((old) => ({ ...old, ...event }))
+                if (signal.aborted) return
+                if (event.stage === 'architect') update(event)
+                else update((old) => ({ ...old, ...event }))
               }
             : undefined,
         )
         signal.throwIfAborted()
         if (
-          !ai ||
+          !regroup ||
           result.restored ||
           result.review ||
           Number(result.level[1]) > limit ||
           !result.nodes.some((n) => !n.planned) ||
-          result.trail.some((n) => n.id === '@support') ||
-          (result.analysis && !refresh && !regroup)
+          result.trail.some((n) => n.id === '@support')
         )
           return result
         update({ stage: 'ai', scope: result.scope })
@@ -115,10 +130,11 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
             '/hierarchy',
             {
               action: 'analyze',
+              settings: architecture,
               scope: result.scope,
               mode: 'auto',
               signature: result.signature,
-              retry: refresh || regroup,
+              retry: true,
               expanded: body.expanded,
             },
             signal,
@@ -142,7 +158,6 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
         }
       },
       (result) => {
-        if (result.restored) enable(false)
         if (result.preview && !view?.preview) previewOrigin.current = view?.scope
         const focus = visited.current.get(result.scope)
         let next = focus || ready
@@ -154,14 +169,14 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
             selection: result.nodes.some((n) => n.id === saved.selection) ? saved.selection : '',
             all: !!saved.all,
           }
-        if (action === 'restore') firstSession.current = !result.restored
+        if (action === 'restore' || action === 'connect') firstSession.current = !result.restored
         if (
           firstSession.current &&
           !focus &&
           !result.review &&
           Number(result.level[1]) <= limit &&
           !reduced() &&
-          (action === 'restore' || action === 'view')
+          ['restore', 'connect', 'view'].includes(action)
         )
           next = { ...initial, playing: true }
         if (selected) next = { ...ready, selection: selected, all: next.all }
@@ -177,8 +192,13 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
         }
         next.fullScopes = [...full]
         if (full.has(result.scope)) next.all = true
-        setState((old) => ({ ...next, code: !!version && !!old.code }))
+        setState((old) => ({
+          ...next,
+          explain: action === 'view' && !version,
+          code: !!version && !!old.code,
+        }))
         currentModel.current = modelVersion
+        if (result.architect?.settings) remember(result.architect.settings)
         setView(result)
         proposal?.done()
       },
@@ -211,11 +231,10 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
   useEffect(() => {
     if (!enabled) return
     if (!view) {
-      const key = 'kontur.analyze.' + projectId
-      const ai = sessionStorage.getItem(key) === 'explain'
-      sessionStorage.removeItem(key)
-      enable(ai)
-      load(saved.scope, 'restore', '', ai, 'accepted')
+      const { builder, settings } = takeConnection(sessionStorage, projectId)
+      const ai = builder === 'architect'
+      const action = builder ? 'connect' : 'restore'
+      load(saved.scope, action, '', ai, 'accepted', { settings })
     }
     return () => {
       navigation.cancel()
@@ -346,6 +365,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
   function pick(selection) {
     change({
       selection,
+      explain: !!selection,
       highlight: undefined,
       position: Infinity,
       playing: false,
@@ -375,7 +395,6 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
     busy,
     error,
     dialog,
-    explain,
     close,
     back,
     cancel,
@@ -407,15 +426,13 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
       defer(view.review.token)
       if (view.preview) load(previewOrigin.current ?? view.scope, 'view', '', false, 'accepted')
     },
-    reload: (ai = false, limit = depth) => {
-      enable(ai)
+    reload: (ai = view?.builder === 'architect', limit = depth) => {
       setDepth(limit)
       localStorage.setItem('kontur.depth.' + projectId, String(limit))
       load(view?.scope ?? saved.scope, 'refresh', '', ai, 'accepted', { limit })
     },
     skip: () => {
       firstSession.current = false
-      enable(false)
       load(progress.scope ?? '@context', 'view', '', false)
     },
     clearError: () => fail(''),

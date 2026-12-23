@@ -10,7 +10,7 @@ const outgoing =
   /\b(fetch|axios(?:\.\w+)?|requests?\.\w+|http\.(?:get|post)|client\.(?:get|post))\s*\(\s*['"\x60]([^'"\x60]+)/i
 const rawRoute = /\b(?:req|request)\.(?:url|path)\s*(?:===?|\.startsWith\()\s*['"]([^'"]+)/
 
-function pathKey(path) {
+export function pathKey(path) {
   const clean = path.split(/[?#]/)[0].replace(/\/+$/, '') || '/'
   return clean.replace(/\$?\{[^}]+\}|:[\w-]+|<[^>]+>/g, ':param')
 }
@@ -64,6 +64,7 @@ function dataOperation(text, context) {
     return ['SQLite', 'database', 'SQLite']
   }
   if (/\bFlutterSecureStorage\(/.test(text) && /flutter_secure_storage/.test(context)) {
+    // Сохраняем ключ ресурса для старых схем. На C1 учитываем локальность по операции.
     return ['Защищённое хранилище', 'external', 'Secure Storage']
   }
   if (/\bUseNpgsql\(/.test(text)) return ['PostgreSQL', 'database', 'EF Core']
@@ -191,7 +192,7 @@ function indexRoutes(entries, files, tests, { mounts: mounted, local }) {
   return { routes, fallback }
 }
 
-function proxyRoutes(entries, files) {
+export function proxyRoutes(entries, files) {
   const rules = []
   for (const [file, members] of files) {
     if (!/nginx.*\.conf(?:\.template)?$/i.test(file)) continue

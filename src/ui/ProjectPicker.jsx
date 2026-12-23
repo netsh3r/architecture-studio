@@ -1,5 +1,7 @@
 import React, { useState } from 'react'
 import { beginScan } from './Scan.jsx'
+import { AIButton, buildModel, useAI } from './ModelPicker.jsx'
+import { saveConnection } from './modelPreferences.mjs'
 import {
   ArrowLeft,
   ArrowRight,
@@ -84,6 +86,7 @@ function savedDesigns() {
 }
 
 export function ProjectPicker({ start, close, report }) {
+  const { build } = useAI()
   const [creating, create] = useState(false)
   const [explain, setExplain] = useState(false)
   const [depth, setDepth] = useState(2)
@@ -115,10 +118,8 @@ export function ProjectPicker({ start, close, report }) {
       if (controller.signal.aborted) return
       const others = recent.filter((item) => item.id !== project.id)
       localStorage.setItem(recentKey, JSON.stringify([project, ...others.slice(0, 5)]))
-      const key = 'kontur.analyze.' + project.id
-      // Одноразовый выбор для этой загрузки. Исходники и список файлов остаются на сервере.
-      if (!project.restored) localStorage.setItem('kontur.depth.' + project.id, String(depth))
-      sessionStorage.setItem(key, explain && !project.restored ? 'explain' : 'local')
+      localStorage.setItem('kontur.depth.' + project.id, String(depth))
+      saveConnection(sessionStorage, project.id, explain ? build : null)
       if (project.id === projectId) location.reload()
       else location.hash = 'project=' + project.id
     } catch (reason) {
@@ -218,10 +219,38 @@ const levels = [
   { label: 'Код', hint: 'Все уровни, включая файлы, классы и методы.' },
 ]
 
-export function AnalysisOption({ value, change, depth, choose }) {
+export function AnalysisOption({ value, change, depth, choose, previous }) {
   const selected = levels[depth - 1] || levels[1]
   return (
     <div className="analysisOptions">
+      <fieldset className="depthChoice">
+        <legend>Как построить архитектуру</legend>
+        <div className="builderChoice">
+          {[false, true].map((ai) => (
+            <label key={String(ai)}>
+              <input
+                className="srOnly"
+                type="radio"
+                name="builder"
+                checked={value === ai}
+                onChange={() => change(ai)}
+              />
+              {ai ? 'С ИИ-архитектором' : 'Программно'}
+            </label>
+          ))}
+        </div>
+        <small aria-live="polite">
+          {value
+            ? 'Codex получит пути, фрагменты кода и связи для сборки C1–C4. При выборе блока или строк он автоматически получит контекст для пояснения.'
+            : 'Контур построит схему на этом компьютере. Данные проекта останутся у вас.'}
+        </small>
+      </fieldset>
+      {value && (
+        <div>
+          <AIButton summary />
+          {previous && <small>Прошлая сборка · {buildModel(previous)}</small>}
+        </div>
+      )}
       {choose && (
         <fieldset className="depthChoice">
           <legend>Глубина пошагового разбора</legend>
@@ -245,21 +274,6 @@ export function AnalysisOption({ value, change, depth, choose }) {
           <small>Контур всегда индексирует код локально, вплоть до методов.</small>
         </fieldset>
       )}
-      <label className="analysisOption">
-        Объяснять связи с помощью ИИ
-        <input
-          type="checkbox"
-          role="switch"
-          aria-label="Объяснять связи с помощью ИИ"
-          aria-describedby="analysis-hint"
-          checked={value}
-          onChange={(e) => change(e.target.checked)}
-        />
-        <small id="analysis-hint">
-          Если включить эту опцию, при первом анализе и раскрытии блоков Codex получит связи и
-          фрагменты кода.
-        </small>
-      </label>
     </div>
   )
 }

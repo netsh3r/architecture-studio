@@ -144,15 +144,15 @@ function caption(node) {
   if (node.planned) return node.caption || 'В плане'
   if (node.kind === 'class') return (node.tech || 'Класс') + ' · ' + node.methods
   if (node.kind === 'system') return 'Открыть C2'
-  if (node.kind === 'person') return 'Роль из кода'
+  if (node.kind === 'person') return node.inferred ? 'Возможная роль' : 'Роль из модели'
+  if (node.tableCount) return 'Сущностей · ' + node.tableCount
+  if (node.deviceLocal) return 'На устройстве'
   if (node.kind === 'external') return 'Внешний сервис'
   if (node.kind === 'method') return node.testOnly ? 'Тест' : node.tech
   if (node.kind === 'file') return node.methods ? 'Методов · ' + node.methods : node.tech
   if (node.kind === 'component') return 'Файлов · ' + node.files
-  if (node.kind === 'database')
-    return node.tableCount ? 'Таблиц · ' + node.tableCount : node.body ? node.tech : 'База данных'
-  if (node.kind === 'table') return 'Столбцов · ' + node.columns.length
-  if (node.kind === 'area') return 'Таблиц · ' + node.tableCount
+  if (node.kind === 'database') return node.body ? node.tech : 'База данных'
+  if (node.kind === 'table') return 'Полей · ' + node.columns.length
   if (node.kind === 'cache') return 'Хранилище'
   if (node.languages?.includes('Vue')) return 'Vue'
   return node.tech?.split(' · ')[0] || 'Связи с кодом'
@@ -366,6 +366,17 @@ function compactRoutes(links, analysis) {
   )
 }
 
+// Обзор оставляет только часть вызовов. В полном режиме нужны все пары видимых узлов.
+function completeRoutes(nested, edges, analysis) {
+  if (nested.frames.length < 2) return edges
+  const included = new Set(nested.links)
+  const ids = new Set(nested.nodes.map((n) => n.id))
+  const extra = nested.connections.filter(
+    (l) => !included.has(l) && ids.has(l.from) && ids.has(l.to),
+  )
+  return extra.length ? [...edges, ...compactRoutes(extra, analysis)] : edges
+}
+
 export function buildSequence(view, selection = '', all = false, narrow = false) {
   const graph = neighborhood(view, selection)
   const local = new Set(view.nodes.map((n) => n.id))
@@ -395,6 +406,7 @@ export function buildSequence(view, selection = '', all = false, narrow = false)
         Math.abs(a.x - b.x) > a.w + 65 &&
         (a.depth < 0 || b.depth < 0 || view.level === 'C2')
     }
+    model.allEdges = completeRoutes(nested, model.edges, view.analysis)
     const steps = expanded
       ? [{ added: model.nodes.map((n) => n.id), lines: model.edges.map(edgeKey) }]
       : buildSteps(model)
@@ -415,6 +427,41 @@ export function buildSequence(view, selection = '', all = false, narrow = false)
   return { model, steps, focused: !!focused, graph, expanded }
 }
 
+function nearbyRoute(from, to) {
+  if (!from || !to || from.frameKey !== to.frameKey) return false
+  if (from.kind === 'table' || to.kind === 'table') return false
+  const across = Math.abs(from.x - to.x)
+  const down = Math.abs(from.y - to.y)
+  return across < from.w + to.w && down < from.h + to.h
+}
+
+// Выбор блока подсвечивает соседей. Скрывать остальные связи можно только по кнопке.
+export function sectionRoutes(edges, layout, { filter = false, focus, audit } = {}) {
+  const section = layout?.activeFrame
+  if (!filter || !section || layout.frames.length < 2) return edges
+  const nodes = new Map(layout.nodes.map((n) => [n.id, n]))
+  const adjacent = (e) => e.source === focus || e.target === focus
+  const hasNeighbors = focus && edges.some(adjacent)
+  const overviewEdges = new Set(layout.edges)
+  return edges.filter((e) => {
+    if (e.delta || edgeKey(e) === focus || e.items.some((l) => l.planned)) return true
+    const mark = audit?.mark(e)
+    if (mark?.issues.length || (audit?.filter && mark && !mark.dim)) return true
+    if (hasNeighbors) return adjacent(e)
+    if (!overviewEdges.has(e)) return false
+    if (e.items.some((l) => l.type === 'ENTRY')) return true
+    const from = nodes.get(e.source)
+    const to = nodes.get(e.target)
+    const atRoot = section.depth === 0
+    const startsHere = from?.frameKey === section.key || (atRoot && from?.depth < 0)
+    const endsHere = to?.frameKey === section.key || (atRoot && to?.depth < 0)
+    if (startsHere && endsHere) return true
+    if (!startsHere && !endsHere) return nearbyRoute(from, to)
+    // Внешние ключи за пределами области раскрываются при выборе таблицы.
+    return !e.items.every((l) => l.type === 'FOREIGN_KEY')
+  })
+}
+
 export function frameAt(plan, position) {
   const ids = new Set(plan.steps.slice(0, position + 1).flatMap((s) => s.added))
   const nodes = plan.model.nodes.filter((n) => ids.has(n.id))
@@ -428,10 +475,10 @@ export function levelSummary(view, plan) {
   if (view.tableIndex)
     return (
       view.analysis?.summary ||
-      'Таблицы сгруппированы по именам и общим местам чтения и записи. Откройте область или найдите таблицу ниже.'
+      'Откройте область на схеме или найдите сущность по имени таблицы, класса или поля.'
     )
   if (view.tableCount)
-    return view.areaDescription || 'Выберите таблицу, чтобы увидеть столбцы и запросы к ней.'
+    return view.areaDescription || 'Выберите сущность, чтобы увидеть типы полей и связи.'
   if (plan.expanded)
     return (
       'На холсте весь уровень · ' +
@@ -475,13 +522,20 @@ export function levelSummary(view, plan) {
     if (ingress || exits) return [ingress, exits].filter(Boolean).join(' ')
   }
   if (active && view.level === 'C4') {
-    if (view.className)
-      return 'Выберите метод, чтобы увидеть его связи. В режиме «Рядом» откроется и соответствующая строка кода.'
+    const parent = model.frames.find((section) => section.key === active.scope)
+    const owner = (text) => (parent ? text + ' «' + parent.name + '». ' : '')
+    if (view.className) {
+      const location = owner('Класс объявлен в файле')
+      return location + 'Выберите метод, чтобы увидеть его связи и строку кода в режиме «Рядом».'
+    }
     if (view.nodes[0]?.body)
       return 'Классы и методы не распознаны. Текст файла доступен в режимах «Рядом» и «Код».'
-    if (view.methods)
-      return 'Выберите функцию, чтобы увидеть её связи. Режим «Рядом» покажет код и схему одновременно.'
-    return 'Внутри рамки видны файлы компонента. Откройте файл, чтобы увидеть его классы и функции.'
+    if (view.methods) {
+      const location = owner('Файл входит в компонент')
+      return location + 'Выберите класс или функцию, чтобы увидеть связи на схеме.'
+    }
+    const location = owner('Компонент входит в раздел')
+    return location + 'Откройте файл, чтобы увидеть его классы и функции.'
   }
   if (plan.focused) {
     const { current, inputs, outputs } = graph

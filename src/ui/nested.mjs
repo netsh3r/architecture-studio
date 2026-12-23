@@ -1,6 +1,6 @@
 // Каждая раскрытая карточка заменяется рамкой. Считаем размеры от листа
 // к корню, затем переводим локальные координаты в координаты одного холста.
-const resource = (n) => ['database', 'cache', 'queue'].includes(n.kind)
+const resource = (n) => n.deviceLocal || ['database', 'cache', 'queue'].includes(n.kind)
 const entry = (e) => ['ENTRY', 'PAGE', 'HTTP_REQUEST', 'STARTS', 'CONSUMES'].includes(e.type)
 const operation = (e) => !['CALLS', 'IMPORTS'].includes(e.type)
 const weight = (rows) => rows.reduce((sum, e) => sum + e.count * (e.type === 'IMPORTS' ? 1 : 5), 0)
@@ -53,7 +53,7 @@ function overview(nodes, port, depth, links, external, stores, through) {
     (a, n) => (!a || (degree.get(n.id) || 0) > (degree.get(a.id) || 0) ? n : a),
     null,
   )?.id
-  const limit = nodes.some((n) => n.kind === 'table') ? 6 : depth === 0 ? 12 : depth === 1 ? 5 : 4
+  const limit = nodes.some((n) => n.kind === 'table') ? 15 : depth === 0 ? 12 : depth === 1 ? 5 : 4
   const chosen = new Set()
   function add(id) {
     if (local.has(id) && chosen.size < limit) chosen.add(id)
@@ -133,7 +133,8 @@ function columnsFor(items, port, i, links, focus, attachments) {
     const client = items.find(
       (n) => n.actor || starts.has(n.id) || n.kind === 'client' || n.kind === 'mobile',
     )
-    const attached = (n) => !n.frame && links.some((l) => l.from === client?.id && l.to === n.id)
+    // Колонку задаёт связь на C2, даже когда вместо карточки уже видны таблицы.
+    const attached = (n) => links.some((l) => l.from === client?.id && l.to === n.id)
     for (const item of items) {
       if (item === client) first.push(item)
       else if (attached(item) && item.kind === 'native') first.unshift(item)
@@ -153,7 +154,9 @@ function columnsFor(items, port, i, links, focus, attachments) {
       if (proxy)
         return [first, [proxy], middle.filter((n) => n !== proxy), last].filter((col) => col.length)
     }
-    if (middle.length === 1 && last.length === 1 && !last[0].frame) middle.push(last.pop())
+    // У серверной базы сбоку нужен проход для общей линии запросов к таблицам.
+    const singleStorage = last.length === 1 && ['database', 'cache'].includes(last[0].kind)
+    if (middle.length === 1 && last.length === 1 && !singleStorage) middle.push(last.pop())
     return [first, middle, last].filter((col) => col.length)
   }
   const entryId = port.inputs.find((l) => l.type === 'ENTRY')?.to
@@ -259,9 +262,24 @@ function columnsFor(items, port, i, links, focus, attachments) {
 
 const contextCard = { w: 212, h: 88 }
 
+function referenceTable(items, links) {
+  if (items.length < 5 || items.some((n) => n.kind !== 'table')) return
+  const ids = new Set(items.map((n) => n.id))
+  const sources = new Map()
+  for (const link of links) {
+    if (link.type !== 'FOREIGN_KEY' || link.from === link.to) continue
+    if (!ids.has(link.from) || !ids.has(link.to)) continue
+    if (!sources.has(link.to)) sources.set(link.to, new Set())
+    sources.get(link.to).add(link.from)
+  }
+  const largest = [...sources].sort((a, b) => b[1].size - a[1].size)[0]
+  if (!largest || largest[1].size < 4) return
+  return items.find((n) => n.id === largest[0])
+}
+
 // Карточки и раскрытые области занимают разные ряды. В каждом ряду
 // отступы совпадают, поэтому у таблиц есть общий проход для шины.
-function catalogRows(items, gap) {
+function catalogRows(items, gap, reserved) {
   const cards = items.filter((n) => !n.frame)
   const areas = items.filter((n) => n.frame)
   const rows = []
@@ -273,7 +291,8 @@ function catalogRows(items, gap) {
       rows.push({ row, width, header })
     }
   }
-  const cols = Math.min(7, Math.ceil(Math.sqrt(cards.length * 0.78)))
+  const columns = Math.min(7, Math.ceil(Math.sqrt((cards.length + reserved) * 0.78)))
+  const cols = columns - reserved
   if (cards[0]?.body && cards.length % cols === 1) append([cards.shift()], 1)
   append(cards, cols)
   append(areas, Math.ceil(Math.sqrt(areas.length / 2)))
@@ -330,13 +349,16 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     pad = narrow ? 24 : 32
   const people = canvas.person ? [canvas.person] : []
   const stores = levels[0].nodes.filter(resource)
-  const external = levels[0].nodes.filter((n) => n.kind === 'external')
-  levels[0].nodes = levels[0].nodes.filter((n) => n.kind !== 'external')
+  const outsideSystem = (n) => n.kind === 'external' && !n.deviceLocal
+  const external = levels[0].nodes.filter(outsideSystem)
+  levels[0].nodes = levels[0].nodes.filter((n) => !outsideSystem(n))
   const links = [...canvas.links, ...internal]
   const attachments = new Map()
   for (const n of levels[0].nodes.filter((n) => n.kind === 'native' || resource(n))) {
-    for (const l of canvas.links)
-      if (l.to === n.id) attachments.set(l.from, resource(n) ? 'below' : 'native')
+    for (const l of canvas.links) {
+      const destination = l.to.startsWith('@body:') ? l.to.slice(6) : l.to
+      if (destination === n.id) attachments.set(l.from, resource(n) ? 'below' : 'native')
+    }
   }
   const revealed = new Set([...(view.revealed || []), selection])
   const through = new Set()
@@ -348,7 +370,7 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     frameKey: level?.key,
     parentScope: level?.current ? undefined : (level?.key ?? '@context'),
     w,
-    h: n.kind === 'table' || n.kind === 'area' ? h + 12 : h,
+    h: ['database', 'table', 'area'].includes(n.kind) ? h + 18 : h,
   })
   function branch(layer, depth) {
     const { key } = layer
@@ -378,13 +400,17 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     const rest = layer.nodes.filter(
       (n) => !chosen.has(n.id) && !byId.has(n.id) && (full || revealed.has(n.id)),
     )
-    const header = layer.name.length > 17 && layer.kind !== 'database' ? 92 : tiny ? 76 : 70
+    const title = layer.kind === 'database' ? layer.name.split(' · ')[0] : layer.name
+    const shortHeader = tiny ? 76 : 70
+    const header = title.length > 17 ? 92 : shortHeader
     const grouped = layer.nodes.some((n) => n.kind === 'area')
-    const catalog = layer.kind === 'database' || layer.kind === 'area'
+    const catalog = ['database', 'area', 'cache'].includes(layer.kind)
     const connection = catalog && layer.nodes[0]?.body
-    const rows = catalog
-      ? catalogRows(items.concat(rest.map((n) => leaf(n, layer, depth))), gap)
-      : []
+    const catalogItems = catalog ? items.concat(rest.map((n) => leaf(n, layer, depth))) : []
+    const anchor = referenceTable(catalogItems, links)
+    const gutter = anchor ? anchor.w + gap : 0
+    const peers = catalogItems.filter((n) => n !== anchor)
+    const rows = catalogRows(peers, gap, anchor ? 1 : 0)
     const columns = catalog ? [] : columnsFor(items, port, depth, topology, hub, attachments)
     if (catalog) rest.length = 0
     const height = (col) => col.reduce((sum, n) => sum + n.h + dy, 0) - dy
@@ -395,7 +421,7 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     const innerWidth = Math.max(
       w,
       contentWidth,
-      ...rows.map((r) => r.width),
+      ...rows.map((r) => r.width + gutter),
       (catalog ? 338 : titleWidth) - 2 * pad,
       (!catalog && rest.length) ||
         (items[0]?.kind === 'method' && layer.nodes.length > items.length)
@@ -421,7 +447,8 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     let bottom = header + innerHeight
     const gridWidth = Math.max(0, ...rows.filter((r) => !r.header).map((r) => r.width))
     for (const { row, width, header: inset } of rows) {
-      let left = pad + (innerWidth - (inset || row[0].body ? width : gridWidth)) / 2
+      const rowWidth = inset || row[0].body ? width : gridWidth
+      let left = pad + (innerWidth + gutter - rowWidth) / 2
       const top = bottom + (children.length ? dy : 34)
       for (const n of row) {
         n.x = left
@@ -430,6 +457,11 @@ export function nestedLayout(view, internal, selection, all, narrow) {
         left += n.w + gap
         bottom = Math.max(bottom, n.y + n.h)
       }
+    }
+    if (anchor) {
+      anchor.x = pad
+      anchor.y = (header + 34 + bottom - anchor.h) / 2
+      children.push(anchor)
     }
     const cols = Math.max(1, Math.floor((innerWidth + gap) / (w + gap)))
     rest.forEach((n, j) =>
@@ -456,6 +488,7 @@ export function nestedLayout(view, internal, selection, all, narrow) {
       header,
       current: layer.current,
       kind: layer.kind,
+      catalog,
       grouped,
       total: layer.nodes.length - Number(!!connection),
       shown: children.length - Number(!!connection),
@@ -463,14 +496,16 @@ export function nestedLayout(view, internal, selection, all, narrow) {
       ...boundary(ids, links),
     }
   }
-  function place(item, x, y) {
+  function place(item, x, y, sectionPath) {
     if (!item.frame) {
-      nodes.push({ ...item, x, y })
+      nodes.push({ ...item, x, y, sectionPath })
       return
     }
     const { children, members, ...frame } = item
     frames.push({ ...frame, x, y, width: item.w, height: item.h })
-    for (const child of children) place(child, x + child.x, y + child.y)
+    // Принадлежность задают открытые разделы, даже если все вызовы приходят извне.
+    const path = sectionPath ? sectionPath + ' › ' + item.name : item.name
+    for (const child of children) place(child, x + child.x, y + child.y, path)
   }
   const system = branch(levels[0], 0)
   place(system, 0, 0)
@@ -523,12 +558,83 @@ export function nestedLayout(view, internal, selection, all, narrow) {
   return { nodes, links: visible, connections: links, frames, compact: true, narrow }
 }
 
+export function restoreViewport(layout, saved, host) {
+  if (!saved || layout?.frames?.length !== 1) return saved
+  const { clientWidth: width, clientHeight: height } = host
+  if (!width || !height) return
+  const [frame] = layout.frames
+  const { zoom } = saved
+  const measured = Number.isFinite(saved.width) && Number.isFinite(saved.height)
+  const resized = saved.width !== width || saved.height !== height
+
+  // При смене размера окна удерживаем прежнюю точку в центре холста.
+  const x = saved.x + (measured ? (width - saved.width) / 2 : 0)
+  const y = saved.y + (measured ? (height - saved.height) / 2 : 0)
+  const left = x + frame.x * zoom
+  const top = y + frame.y * zoom
+  const w = frame.w * zoom
+  const h = frame.h * zoom
+
+  // В старых записях нет размера окна. Отличаем съехавший обзор от крупного плана.
+  const fits = w <= width && h <= height
+  const clipped = left < 0 || top < 0 || left + w > width || top + h > height
+  if (resized && fits && clipped) return
+
+  const visible = layout.nodes.some((node) => {
+    const cx = x + (node.x + node.w / 2) * zoom
+    const cy = y + (node.y + node.h / 2) * zoom
+    return cx >= 0 && cx <= width && cy >= 0 && cy <= height
+  })
+  if (visible) return { x, y, zoom }
+}
+
+export function catalogViewport(frame, host, selected, anchor) {
+  const { clientWidth: width, clientHeight: height } = host
+  if (!width || !height) return
+  const side = height < 460 ? 10 : 12
+  const top = height < 460 ? 6 : 12
+  const availableWidth = width - 2 * side
+  const availableHeight = height - top - (height < 460 ? 54 : 66)
+  const fit = Math.min(availableWidth / frame.w, availableHeight / frame.h)
+  const minimum = anchor || height < 460 ? 0.6 : 0.78
+  const automatic = Math.max(minimum, Math.min(anchor?.zoom ?? 1.08, fit))
+  let zoom = anchor?.manual ? anchor.zoom : automatic
+  // На узком экране ограничиваем приближение, пока рамка помещается вокруг карточки.
+  if (!anchor?.manual && anchor?.x != null && anchor.zoom < zoom) {
+    const centeredWidth = 2 * (Math.min(anchor.x, width - anchor.x) - side)
+    zoom = Math.max(0.54, anchor.zoom, Math.min(zoom, centeredWidth / frame.w))
+  }
+
+  // Сдвигаем рамку только по той оси, по которой она выходит за край.
+  function offset(axis, size, margin, space) {
+    const center = anchor?.[axis] ?? margin + space / 2
+    const span = frame[size] * zoom
+    if (span > space) {
+      const target = selected ? selected[axis] - frame[axis] + selected[size] / 2 : 0
+      // Не прокручиваем дальше последней строки или колонки таблиц.
+      const shift = Math.min(span - space, Math.max(0, target * zoom - space / 2))
+      return margin - frame[axis] * zoom - shift
+    }
+    const start = center - span / 2
+    const lastStart = margin + space - span
+    return Math.max(margin, Math.min(start, lastStart)) - frame[axis] * zoom
+  }
+  return {
+    x: offset('x', 'w', side, availableWidth),
+    y: offset('y', 'h', top, availableHeight),
+    zoom,
+  }
+}
+
 // При замене карточки рамкой и обратно удерживаем центр в экранных координатах.
 // Для рамки больше окна оставляем видимыми заголовок и начало первой колонки.
-export function branchViewport(previous, next, viewport, host, auto = false) {
+export function branchViewport(previous, next, viewport, host, auto = false, selection) {
   if (!previous?.frames || !next?.frames || !host?.clientWidth || !host.clientHeight) return
   let after = next.activeFrame
   let before = previous.nodes.find((n) => n.id === after?.id)
+  if (after?.catalog && previous.activeFrame?.id === after.id) {
+    before = previous.activeFrame
+  }
   if (!before) {
     before = previous.frames.find((f) => next.nodes.some((n) => n.id === f.id))
     if (!before) return
@@ -536,7 +642,23 @@ export function branchViewport(previous, next, viewport, host, auto = false) {
   }
   let px = viewport.x + (before.x + before.w / 2) * viewport.zoom
   const py = viewport.y + (before.y + before.h / 2) * viewport.zoom
-  if (px < 0 || px > host.clientWidth || py < 0 || py > host.clientHeight) return
+  const visibleX = px >= 0 && px <= host.clientWidth
+  const visibleY = py >= 0 && py <= host.clientHeight
+  if (after.catalog) {
+    const selected = next.nodes.find((n) => n.id === selection && n.frameKey === after.key)
+    const touchesCanvas =
+      px + (before.w * viewport.zoom) / 2 > 0 &&
+      px - (before.w * viewport.zoom) / 2 < host.clientWidth &&
+      py + (before.h * viewport.zoom) / 2 > 0 &&
+      py - (before.h * viewport.zoom) / 2 < host.clientHeight
+    return catalogViewport(after, host, selected, {
+      x: touchesCanvas ? px : undefined,
+      y: touchesCanvas ? py : undefined,
+      zoom: viewport.zoom,
+      manual: !auto,
+    })
+  }
+  if (!visibleX || !visibleY) return
   // В автоматическом обзоре оставляем место пользователю и внешним сервисам.
   // После ручного масштаба или панорамирования масштаб принадлежит пользователю.
   let zoom = viewport.zoom
@@ -599,6 +721,7 @@ function visibleConnections(shown, ids, selection, highlight, through) {
       a.depth < 0 ||
       b.depth < 0 ||
       (a.depth === 0 && b.depth === 0) ||
+      rows.some((l) => l.type === 'FOREIGN_KEY') ||
       rows.some((l) => l.planned || l.type === 'PAGE' || (highlight && highlight === l.id))
     )
       show(e)

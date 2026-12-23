@@ -16,9 +16,19 @@ import { promisify } from 'node:util'
 import { scan, digest } from './repository.mjs'
 import { compareArchitecture, fingerprints, reviewedView } from './review.mjs'
 import { legacyKeys, manualPlan, plannedClass } from './plan-layer.mjs'
-import { buildHierarchy, hierarchyView, resetViews, searchHierarchy } from './hierarchy.mjs'
+import {
+  buildHierarchy,
+  hierarchyView,
+  needsCatalog,
+  resetViews,
+  searchHierarchy,
+  upgradeCatalog,
+} from './hierarchy.mjs'
 import { areasFor } from './table-areas.mjs'
 import { evidencePacket, interpret } from './architecture-ai.mjs'
+import { investigate } from './architect/index.mjs'
+import { explainSelection, sourceRange } from './architect/explain.mjs'
+import { assemble } from './architect/model.mjs'
 import { discuss } from './discussion.mjs'
 import { simulate } from './trial.mjs'
 import { withObservations } from './facts.mjs'
@@ -442,12 +452,23 @@ function saveAccepted(p, map) {
   p.diff = null
 }
 
+function designHash(model) {
+  // План накладывается на принятую схему отдельно от разбора кода.
+  const { plans, ...design } = JSON.parse(model)
+  return digest(pretty(design))
+}
+
 function loadHierarchy(p, index) {
   const model = cachedText(p.file)
   const cached = !!p.hierarchy && p.hierarchyIndex === index.version
-  const accepted = readAccepted(p)
+  let accepted = readAccepted(p)
   if (cached && p.architecture === model) return p.hierarchy
-  let map = cached ? p.hierarchy : buildHierarchy(index)
+  if (accepted?.version === index.version && !index.errors.length && needsCatalog(accepted)) {
+    accepted = upgradeCatalog(index, accepted)
+    saveAccepted(p, accepted)
+  }
+  const sameBuild = accepted?.version === index.version && accepted.designHash === designHash(model)
+  let map = sameBuild ? accepted : buildHierarchy(index)
   const manual = validate(JSON.parse(model))
   const legacyPath = join(dirname(p.file), 'previous-model-keys.json')
   const previousKeys = cachedText(legacyPath)
@@ -459,10 +480,9 @@ function loadHierarchy(p, index) {
     return { ...target, plan }
   }
   map = withPlan(map)
-  if (!cached) fingerprints(map, index)
+  if (!sameBuild) fingerprints(map, index)
   // Миграция прежнего индекса допустима только для той же ревизии исходников.
-  const upgrade = accepted && (!accepted.tableAreas || !accepted.tables) && !index.errors.length
-  if (!accepted || ((!accepted.checks || upgrade) && accepted.version === index.version)) {
+  if (!accepted || (!accepted.checks && accepted.version === index.version)) {
     if (accepted?.signature === map.signature) map.analyses = accepted.analyses
     saveAccepted(p, map)
   } else {
@@ -496,6 +516,8 @@ function snapshotView(p, body, scope, working) {
     liveVersion: p.index?.version,
     acceptedVersion: base.signature,
     workingSignature: working?.signature,
+    architect: (preview ? working : base).architect,
+    builder: (preview ? working : base).builder || 'local',
   }
 }
 
@@ -562,17 +584,20 @@ function destinations(map, level) {
       count: parts.length,
     }))
     for (const n of map.units)
-      if (n.tableCount) rows.push({ id: n.id, name: n.name, count: n.tableCount, tables: true })
+      if (n.tableCount && !n.support)
+        rows.push({ id: n.id, name: n.name, count: n.tableCount, tables: true })
     return rows
   }
-  const areas = areasFor(map).map((g) => ({
-    id: g.id,
-    name: g.name,
-    parent: units.get(g.database),
-    parentId: g.database,
-    count: g.tableCount,
-    tables: true,
-  }))
+  const areas = areasFor(map)
+    .filter((g) => units.has(g.database))
+    .map((g) => ({
+      id: g.id,
+      name: g.name,
+      parent: units.get(g.database),
+      parentId: g.database,
+      count: g.tableCount,
+      tables: true,
+    }))
   return areas.concat(
     components.map((n) => ({
       id: n.id,
@@ -584,14 +609,107 @@ function destinations(map, level) {
   )
 }
 
+function modelSettings(body) {
+  const { engine = '', effort = '' } = body.settings || {}
+  if (typeof engine !== 'string' || typeof effort !== 'string') {
+    throw Error('Проверьте модель и глубину рассуждения.')
+  }
+  return { engine, effort }
+}
+
+function sameModel(previous, { engine, effort }) {
+  return engine === (previous?.engine ?? '') && effort === (previous?.effort ?? '')
+}
+
+async function buildProject(p, body, index, working, signal, run, progress) {
+  if (!['architect', 'local'].includes(body.builder)) throw Error('Неизвестный режим сборки.')
+  if (p.analyzing) throw Error('Архитектура уже строится.')
+  if (index.errors.length) throw Error('Проверьте ошибки чтения файлов перед сборкой.')
+  const { engine, effort } = modelSettings(body)
+  const previousSettings = p.accepted?.architect?.settings
+  const sameSettings = sameModel(previousSettings, { engine, effort })
+  // Явная проверка проекта всегда запускает выбранный анализ заново.
+  const reuse =
+    body.connecting &&
+    p.accepted?.builder === body.builder &&
+    (body.builder === 'local' || sameSettings) &&
+    p.accepted.version === index.version &&
+    p.accepted.designHash === designHash(p.architecture) &&
+    !p.diff
+  if (reuse) return { ...snapshotView(p, body, body.scope ?? '', working), restored: true }
+
+  p.analyzing = true
+  try {
+    const model = p.architecture
+    const accepted = p.accepted
+    const manual = index.manual || model !== pretty(index.baseline)
+    const design = manual ? validate(JSON.parse(model)) : undefined
+    const map = buildHierarchy(index)
+    const result =
+      body.builder === 'architect'
+        ? await investigate(index, map, design, signal, progress, run, { engine, effort })
+        : undefined
+    signal?.throwIfAborted()
+    assemble(map, design, result)
+    map.plan = working.plan
+    map.builder = body.builder
+    map.designHash = designHash(model)
+    fingerprints(map, index)
+    const current = await refresh(p, true)
+    signal?.throwIfAborted()
+    const changed =
+      current !== index ||
+      p.hierarchy !== working ||
+      p.accepted !== accepted ||
+      cachedText(p.file) !== model
+    if (changed) throw Error('Проект изменился во время сборки. Запустите проверку заново.')
+    const diff = p.diff && compareArchitecture(accepted, map, model)
+    if (!diff) saveAccepted(p, map)
+    else p.diff = diff
+    p.hierarchy = map
+    return snapshotView(p, { ...body, snapshot: 'preview' }, body.scope ?? '', map)
+  } finally {
+    p.analyzing = false
+  }
+}
+
+async function selectionAnswer(p, index, map, body, signal, run) {
+  const stale = 'Код или схема изменились. Обновите обзор и выберите блок ещё раз.'
+  if (
+    body.signature !== map.signature ||
+    body.version !== index.version ||
+    map.version !== index.version
+  )
+    throw Error(stale)
+  const { scope, selection, file, line, end } = body
+  const settings = modelSettings(body)
+  const key = digest(
+    JSON.stringify([map.signature, map.version, scope, selection, file, line, end, settings]),
+  )
+  const cache = (p.explanations ??= new Map())
+  if (cache.has(key)) return cache.get(key)
+  if (body.generate !== true) return {}
+  if (p.analyzing) throw Error('Дождитесь завершения анализа проекта.')
+  const result = await explainSelection(index, map, body, signal, run, settings)
+  signal?.throwIfAborted()
+  const current = await refresh(p, true)
+  signal?.throwIfAborted()
+  const active = body.snapshot === 'accepted' ? p.accepted : p.hierarchy
+  if (current !== index || active !== map || p.architecture !== cachedText(p.file))
+    throw Error(stale)
+  if (cache.size >= 128) cache.delete(cache.keys().next().value)
+  cache.set(key, result)
+  return result
+}
+
 export async function hierarchyRequest(p, body, signal, run, progress) {
   const { action, signature } = body
+  if (action === 'explain-selection' && body.generate !== true && !p.explanations?.size) return {}
   const scope = body.scope === '@system' ? '' : (body.scope ?? '')
   const restore =
     action === 'restore' || (action === 'view' && body.snapshot === 'accepted' && !p.index)
   const saved = restore && readAccepted(p)
-  const upgrading =
-    saved && (!saved.tableAreas || !saved.tables) && saved.files.some((f) => f.language === 'Rust')
+  const upgrading = saved && needsCatalog(saved)
   if (saved && !upgrading) {
     const result = snapshotView(p, body, scope, p.hierarchy)
     if (!p.hierarchy) result.liveVersion = undefined
@@ -607,7 +725,7 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
   const index = await refresh(
     p,
     ['refresh', 'packet', 'analyze', 'export', 'accept', 'discuss', 'apply-plan'].includes(action),
-    upgrading ? undefined : progress,
+    upgrading || (body.connecting && p.index) ? undefined : progress,
   )
   signal?.throwIfAborted()
   if (action === 'changes') return { version: index.version, changes: p.changes || [] }
@@ -624,6 +742,8 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     return Object.entries(notes).map(([line, note]) => ({ line: Number(line), ...note }))
   }
   const working = loadHierarchy(p, index)
+  if (action === 'refresh' && body.builder)
+    return buildProject(p, body, index, working, signal, run, progress)
   if (upgrading) return { ...snapshotView(p, body, scope, working), restored: true }
   if (action === 'apply-plan') {
     const draft = p.discussion
@@ -661,7 +781,9 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     return snapshotView(p, body, scope, working)
   const map = body.snapshot === 'accepted' ? p.accepted : working
   const path = hierarchyFile(p)
-  const threadPath = join(dirname(path), 'architecture-thread.json')
+  const chat = action === 'discuss'
+  const threadFile = chat ? 'architecture-chat-thread.json' : 'architecture-thread.json'
+  const threadPath = join(dirname(path), threadFile)
   let thread
   try {
     thread = JSON.parse(cachedText(threadPath) || 'null')
@@ -670,7 +792,9 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
   }
   if (!['refresh', 'sync'].includes(action) && signature && signature !== map.signature)
     throw Error('Изменились исходники. Обновите обзор.')
-  if (action === 'explain-change') return explainChange(p, body.id, signal, run)
+  if (action === 'explain-change')
+    return explainChange(p, body.id, signal, run, modelSettings(body))
+  if (action === 'explain-selection') return selectionAnswer(p, index, map, body, signal, run)
   if (action === 'export') return map
   if (action === 'inventory') return inventory(map)
   if (action === 'destinations') return destinations(map, body.level)
@@ -686,10 +810,7 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     )
       throw Error('Этот файл изменился. Откройте изменения, чтобы увидеть актуальные строки.')
     const entry = index.entries.get(body.file)
-    if (!entry || !Number.isSafeInteger(body.line) || body.line < 1)
-      throw Error('Нет строки в индексе')
-    const lines = entry.text.split('\n')
-    if (body.line > lines.length) throw Error('Строка вне файла')
+    const { lines, end } = sourceRange(index, body)
     const start = Math.max(1, body.line - 4)
     const change = p.changes?.find(
       (row) =>
@@ -702,10 +823,14 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     return {
       file: body.file,
       line: body.line,
+      end,
+      version: index.version,
+      signature: map.signature,
+      snapshot: body.snapshot,
       language: entry.language,
       change,
       start,
-      lines: lines.slice(start - 1, body.line + 12),
+      lines: lines.slice(start - 1, end + 12),
     }
   }
   const view =
@@ -732,21 +857,25 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
       ),
   }
   if (action === 'packet') return evidencePacket(index, map, grounded)
-  const chat = action === 'discuss'
   if (action !== 'analyze' && !chat) return result
   if (chat && body.version && body.version !== index.version)
     throw Error('Код изменился. Повторите вопрос для актуальной версии.')
   if (signature !== map.signature || !['once', 'thread', 'new', 'auto'].includes(body.mode))
     throw Error('Обновите обзор перед анализом.')
   if (p.analyzing) throw Error('Анализ этого проекта уже выполняется.')
+  const settings = modelSettings(body)
   if (
     !chat &&
     view.analysis &&
+    sameModel(view.analysis.settings, settings) &&
     (body.mode === 'auto' || view.analysis.mode === body.mode) &&
     !body.retry
   )
     return result
-  let session = body.mode === 'once' ? null : { id: body.mode === 'new' ? undefined : thread?.id }
+  // Сменив модель или глубину, передаём историю из интерфейса без настроек прошлого сеанса.
+  const resume = body.mode !== 'new' && sameModel(thread?.settings, settings)
+  const sessionId = resume ? thread?.id : undefined
+  let session = body.mode === 'once' ? null : { id: sessionId }
   if (
     body.mode === 'auto' &&
     session.id &&
@@ -770,8 +899,9 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
             session,
             signal,
             run,
+            settings,
           )
-        : interpret(index, map, grounded, session, signal, {}, run)
+        : interpret(index, map, grounded, session, signal, settings, run)
     async function verify() {
       signal?.throwIfAborted()
       const current = await refresh(p, true)
@@ -794,7 +924,9 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
       answer = await ask(null)
     }
     await verify()
-    if (session?.started) replaceSnapshot(threadPath, JSON.stringify({ id: session.started }))
+    if (session?.started) {
+      replaceSnapshot(threadPath, JSON.stringify({ id: session.started, settings }))
+    }
     if (chat) {
       const { next, ...response } = answer
       if (next)
@@ -812,6 +944,7 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     }
     const analysis = {
       ...answer,
+      settings,
       scope,
       mode: session ? 'thread' : 'once',
       at: new Date().toISOString(),
