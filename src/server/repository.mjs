@@ -10,6 +10,7 @@ import { analyze } from './evidence.mjs'
 import { buildFacts, projectEdges } from './facts.mjs'
 import { assignComponents } from './components.mjs'
 import { traceLevels } from './levels.mjs'
+import { sqlCalls } from './tables.mjs'
 export const digest = (value) => createHash('sha256').update(value).digest('hex').slice(0, 20)
 const skip =
   /^(node_modules|__pycache__|vendor|dist|coverage|out|target|obj|venv|Pods|DerivedData|bower_components|packages-lock|generated)$/i
@@ -351,6 +352,39 @@ function dispatchedMethod(index, caller, site, name, candidates) {
   }
 }
 
+function rustModuleTarget(caller, receiver, candidates, entries) {
+  if (!/^(?:\w+::)*\w+$/.test(receiver)) return
+  const parts = receiver.split('::')
+  const src = caller.file.match(/^(.*?\b)src\//)?.[0]
+  const root = src ? dirname(src.slice(0, -1)) : '.'
+  const cargo = entries.get(join(root, 'Cargo.toml'))?.text
+  const crate = cargo
+    ?.match(/\[package\]([^\[]*)/)?.[1]
+    .match(/^\s*name\s*=\s*["']([^"']+)/m)?.[1]
+    .replaceAll('-', '_')
+  const base = src ? src.slice(0, -1) : root
+  let dir = /^(?:main|lib|mod)\.rs$/.test(basename(caller.file))
+    ? dirname(caller.file)
+    : caller.file.slice(0, -3)
+  if (parts[0] === 'crate' || parts[0] === crate) {
+    parts.shift()
+    dir = base
+  } else if (parts[0] === 'self') parts.shift()
+  else
+    while (parts[0] === 'super') {
+      if (dir === base || dir === '.') return
+      parts.shift()
+      dir = dirname(dir)
+    }
+  const path = join(dir, ...parts)
+  const files =
+    path === base
+      ? [join(base, 'lib.rs'), join(base, 'main.rs')]
+      : [path + '.rs', join(path, 'mod.rs')]
+  const matches = candidates.filter((fn) => !fn.typeName && files.includes(fn.file))
+  if (matches.length === 1) return matches[0]
+}
+
 function collectLinks(functions, lookup, entries, files, unresolved) {
   const dispatch = dispatchIndex(functions)
   const dependencies = new Map()
@@ -373,8 +407,10 @@ function collectLinks(functions, lookup, entries, files, unresolved) {
       const typed = !imports && (site.receiverType || base || receiver === 'this')
       const importedType = imports?.names.get(receiver)
       const scope = importedType ? { paths: new Set([importedType.path]) } : imports
+      const rust = site.modulePath && rustModuleTarget(caller, receiver, candidates, entries)
       const method =
-        imports?.python && importedType
+        rust ||
+        (imports?.python && importedType
           ? resolveCall(
               candidates.filter((fn) => fn.file === importedType.path && !fn.typeName),
               importedType.path,
@@ -382,7 +418,7 @@ function collectLinks(functions, lookup, entries, files, unresolved) {
             )
           : typed
             ? dispatchedMethod(dispatch, caller, site, type, candidates)
-            : memberTarget(caller, importedType?.name ?? receiver, candidates, scope)
+            : memberTarget(caller, importedType?.name ?? receiver, candidates, scope))
       if (site.ambiguous || (site.registrationSource && !method)) {
         unresolved.push({
           type: 'CALLS',
@@ -551,6 +587,7 @@ function buildIndex(root, entries, version, errors) {
     files,
     version,
     errors,
+    sqlCalls: sqlCalls(functions),
     functions: functions.map(({ refs, sites, targets, ...f }) => f),
   }
 }

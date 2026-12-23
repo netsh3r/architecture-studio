@@ -129,9 +129,11 @@ function linkKeys(map) {
   )
 }
 const parts = (map) =>
-  [...map.units.filter((n) => !n.support), ...map.components.filter((n) => n.source)].map(
-    (n) => n.id,
-  )
+  [
+    ...map.units.filter((n) => !n.support),
+    ...map.components.filter((n) => n.source),
+    ...(map.tables || []),
+  ].map((n) => n.id)
 function fileTable(map) {
   return new Map(map.files.map((f, i) => [f.file, { f, check: map.checks?.[i] }]))
 }

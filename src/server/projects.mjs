@@ -16,7 +16,8 @@ import { promisify } from 'node:util'
 import { scan, digest } from './repository.mjs'
 import { compareArchitecture, fingerprints, reviewedView } from './review.mjs'
 import { legacyKeys, manualPlan, plannedClass } from './plan-layer.mjs'
-import { buildHierarchy, hierarchyView, searchHierarchy } from './hierarchy.mjs'
+import { buildHierarchy, hierarchyView, resetViews, searchHierarchy } from './hierarchy.mjs'
+import { areasFor } from './table-areas.mjs'
 import { evidencePacket, interpret } from './architecture-ai.mjs'
 import { discuss } from './discussion.mjs'
 import { simulate } from './trial.mjs'
@@ -460,7 +461,8 @@ function loadHierarchy(p, index) {
   map = withPlan(map)
   if (!cached) fingerprints(map, index)
   // Миграция прежнего индекса допустима только для той же ревизии исходников.
-  if (!accepted || (!accepted.checks && accepted.version === index.version)) {
+  const upgrade = accepted && (!accepted.tableAreas || !accepted.tables) && !index.errors.length
+  if (!accepted || ((!accepted.checks || upgrade) && accepted.version === index.version)) {
     if (accepted?.signature === map.signature) map.analyses = accepted.analyses
     saveAccepted(p, map)
   } else {
@@ -528,6 +530,7 @@ function syncView(map, scope, trail = [], expanded = []) {
     '@support',
     ...map.units.filter((n) => !n.support).map((n) => n.id),
     ...map.components.filter((c) => c.source).map((c) => c.id),
+    ...areasFor(map).map((g) => g.id),
   ])
   for (const n of map.plan?.nodes || []) valid.add(n.id)
   for (const c of map.plan?.components || [])
@@ -553,24 +556,43 @@ function destinations(map, level) {
   const components = map.components.filter((n) => n.source && units.has(n.unit))
   if (level === 'C3') {
     const counts = Map.groupBy(components, (n) => n.unit)
-    return Array.from(counts, ([id, parts]) => ({ id, name: units.get(id), count: parts.length }))
+    const rows = Array.from(counts, ([id, parts]) => ({
+      id,
+      name: units.get(id),
+      count: parts.length,
+    }))
+    for (const n of map.units)
+      if (n.tableCount) rows.push({ id: n.id, name: n.name, count: n.tableCount, tables: true })
+    return rows
   }
-  return components.map((n) => ({
-    id: n.id,
-    name: n.name,
-    parent: units.get(n.unit),
-    parentId: n.unit,
-    count: n.files.length,
+  const areas = areasFor(map).map((g) => ({
+    id: g.id,
+    name: g.name,
+    parent: units.get(g.database),
+    parentId: g.database,
+    count: g.tableCount,
+    tables: true,
   }))
+  return areas.concat(
+    components.map((n) => ({
+      id: n.id,
+      name: n.name,
+      parent: units.get(n.unit),
+      parentId: n.unit,
+      count: n.files.length,
+    })),
+  )
 }
 
 export async function hierarchyRequest(p, body, signal, run, progress) {
   const { action, signature } = body
   const scope = body.scope === '@system' ? '' : (body.scope ?? '')
-  if (
-    (action === 'restore' || (action === 'view' && body.snapshot === 'accepted' && !p.index)) &&
-    readAccepted(p)
-  ) {
+  const restore =
+    action === 'restore' || (action === 'view' && body.snapshot === 'accepted' && !p.index)
+  const saved = restore && readAccepted(p)
+  const upgrading =
+    saved && (!saved.tableAreas || !saved.tables) && saved.files.some((f) => f.language === 'Rust')
+  if (saved && !upgrading) {
     const result = snapshotView(p, body, scope, p.hierarchy)
     if (!p.hierarchy) result.liveVersion = undefined
     return { ...result, restored: true }
@@ -585,7 +607,7 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
   const index = await refresh(
     p,
     ['refresh', 'packet', 'analyze', 'export', 'accept', 'discuss', 'apply-plan'].includes(action),
-    progress,
+    upgrading ? undefined : progress,
   )
   signal?.throwIfAborted()
   if (action === 'changes') return { version: index.version, changes: p.changes || [] }
@@ -602,6 +624,7 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     return Object.entries(notes).map(([line, note]) => ({ line: Number(line), ...note }))
   }
   const working = loadHierarchy(p, index)
+  if (upgrading) return { ...snapshotView(p, body, scope, working), restored: true }
   if (action === 'apply-plan') {
     const draft = p.discussion
     if (
@@ -796,6 +819,15 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     const analyses = [...map.analyses.filter((item) => item.scope !== scope), analysis]
     if (map === p.accepted) replaceSnapshot(path, JSON.stringify({ ...map, analyses }))
     map.analyses = analyses
+    if (analysis.tableAreas) {
+      resetViews(map)
+      return {
+        ...result,
+        ...hierarchyView(map, scope, body.expanded),
+        analysis,
+        thread: !!session || !!thread,
+      }
+    }
     return { ...result, analysis, thread: !!session || !!thread }
   } finally {
     p.analyzing = false

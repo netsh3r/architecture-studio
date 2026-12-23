@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, writeFile, rm, realpath } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { hierarchyRequest, projectApi } from '../src/server/projects.mjs'
-import { buildHierarchy, hierarchyView } from '../src/server/hierarchy.mjs'
+import { buildHierarchy, hierarchyView, searchHierarchy } from '../src/server/hierarchy.mjs'
 import { groundedAnswer } from '../src/server/architecture-ai.mjs'
 import { rulesFor } from '../src/server/rules.mjs'
 import {
@@ -866,6 +866,303 @@ test('SQLx находит отдельное основание для PostgreSQ
   assert.equal(view.stats.unboundSQL, 1)
 })
 
+const rustCatalog = {
+  'backend/Cargo.toml': '[package]\nname = "test-service"\n[dependencies]\naxum = "0.8"',
+  'backend/src/database.rs': [
+    'static M: Migrator = sqlx::migrate!();',
+    'pub async fn connect() { open().await; }',
+    'async fn open() { PgConnection::connect_with(options).await; }',
+    'pub fn schema() -> String { String::new() }',
+  ].join('\n'),
+  'backend/src/main.rs': [
+    'async fn main() {',
+    '    test_service::database::connect().await;',
+    '    let name = format!("{}", test_service::database::schema());',
+    '    other_package::database::connect().await;',
+    '}',
+  ].join('\n'),
+  'backend/src/lib.rs': 'pub mod database;\npub mod pg;\npub fn check() { database::schema(); }',
+  'backend/src/pg.rs': 'pub fn query(sql: &str) { sqlx::query(sql); }',
+  'backend/src/tasks/mod.rs': [
+    'pub fn save() {',
+    '    super::database::schema();',
+    '    crate::pg::query(',
+    '        r#"INSERT INTO items(id) SELECT id FROM people WHERE name = \'FROM ignored\'"#,',
+    '    );',
+    '    sqlx::query_as::<_, Item>("SELECT * FROM items");',
+    '}',
+    '#[test]',
+    'fn fake() { crate::pg::query("DELETE FROM people"); }',
+  ].join('\n'),
+  'backend/migrations/001_init.sql': [
+    '-- CREATE TABLE invisible (password text);',
+    'CREATE TABLE IF NOT EXISTS people (id uuid PRIMARY KEY, name text);',
+    'CREATE TABLE items (',
+    '  id uuid, total numeric(10, 2), obsolete text,',
+    '  CONSTRAINT uq UNIQUE (id,total)',
+    ');',
+    'CREATE TABLE ignored (id integer);',
+    'CREATE TEMP TABLE scratch (id integer);',
+    'CREATE TABLE old (id integer);',
+  ].join('\n'),
+  'backend/migrations/002_change.up.sql': [
+    'DROP TABLE IF EXISTS old;',
+    "ALTER TABLE items ADD COLUMN IF NOT EXISTS note text DEFAULT 'secret-value', DROP COLUMN obsolete;",
+    'ALTER TABLE items RENAME COLUMN total TO balance;',
+  ].join('\n'),
+  'backend/migrations/002_change.down.sql': 'DROP TABLE items;',
+  'other/migrations/001_init.sql': 'CREATE TABLE unrelated (x text);',
+}
+
+test('Rust и SQLx сохраняют путь до подключения, таблицы, строки полей и обращения через обёртку', async (t) => {
+  const { p, view, request } = await project(t, rustCatalog)
+  const { hierarchy: map } = p
+  const db = view.nodes.find((n) => n.kind === 'database')
+  assert.ok(db.expandable)
+  assert.equal(db.tableCount, 3)
+  const inbound = map.links.filter(
+    (e) =>
+      e.type === 'CALLS' &&
+      e.target.file === 'backend/src/database.rs' &&
+      e.source.file !== e.target.file,
+  )
+  assert.deepEqual(
+    inbound.map((e) => [e.source.file, e.source.line, e.target.line]),
+    [
+      ['backend/src/lib.rs', 3, 4],
+      ['backend/src/main.rs', 2, 2],
+      ['backend/src/main.rs', 3, 4],
+      ['backend/src/tasks/mod.rs', 2, 4],
+    ],
+  )
+  const tables = await request({ scope: db.id })
+  const rows = tables.nodes.filter((n) => n.kind === 'table')
+  assert.deepEqual(
+    rows.map((n) => n.name),
+    ['ignored', 'items', 'people'],
+  )
+  const item = rows[1]
+  assert.deepEqual(
+    item.columns.map((c) => [c.name, c.type, c.source.line]),
+    [
+      ['id', 'uuid', 4],
+      ['note', 'text', 2],
+      ['balance', 'numeric(10, 2)', 3],
+    ],
+  )
+  assert.equal(item.columns[1].source.file, 'backend/migrations/002_change.up.sql')
+  assert.equal(searchHierarchy(map, 'items')[0].method, item.id)
+  assert.equal(searchHierarchy(map, 'items')[0].scope, db.id)
+  assert.doesNotMatch(JSON.stringify(map), /secret-value|INSERT INTO|SELECT \*/)
+  const sql = map.links.filter((e) => e.to.startsWith('table:'))
+  assert.deepEqual(
+    sql.map((e) => [e.type, e.to.split(':').at(-1), e.source.line]),
+    [
+      ['WRITES', 'items', 3],
+      ['READS', 'people', 3],
+      ['READS', 'items', 6],
+    ],
+  )
+  assert.equal(sql[0].via.file, 'backend/src/pg.rs')
+  assert.equal(sql[0].target.line, 3)
+  const diagram = buildSequence(tables).model
+  assert.ok(diagram.edges.some((e) => e.target === item.id))
+  assert.ok(diagram.edges.some((e) => e.target === '@body:' + db.id))
+  const file = await request({ scope: 'file:backend/src/database.rs', expanded: [db.id] })
+  const nested = buildSequence(file).model
+  assert.ok(nested.links.some((e) => e.toName === 'connect' && e.type === 'CALLS'))
+  assert.ok(nested.links.some((e) => e.fromName === 'open' && e.to === '@body:' + db.id))
+  assert.equal(nested.frames.find((f) => f.id === db.id).total, 3)
+})
+
+test('SQL в константе и групповой use ведут к таблице и обеим строкам исходника', async (t) => {
+  const { p, view, request } = await project(t, {
+    ...rustCatalog,
+    'backend/src/tasks/sync.rs': [
+      'use crate::{ App, pg, services::{other, helper} };',
+      'pub fn sync() { pg::query(SYNC); }',
+      'const SYNC: &str = "SELECT id FROM people";',
+      'const UNUSED: &str = "DELETE FROM ignored";',
+      'pub fn skip() { other::query(UNUSED); }',
+    ].join('\n'),
+  })
+  const db = view.nodes.find((n) => n.kind === 'database')
+  const result = await request({ scope: db.id })
+  const links = p.hierarchy.links.filter(
+    (l) => l.source.file.endsWith('/sync.rs') && l.to.startsWith('table:'),
+  )
+  assert.equal(links.length, 1)
+  const edge = links[0]
+  assert.equal(edge.to, 'table:' + db.id + ':people')
+  assert.equal(edge.source.line, 2)
+  assert.equal(edge.statement.line, 3)
+  assert.equal(edge.via.file, 'backend/src/pg.rs')
+  assert.ok(result.links.some((l) => l.refs.some((r) => r.statement?.line === 3)))
+  assert.doesNotMatch(JSON.stringify(p.hierarchy), /SELECT id FROM people|DELETE FROM ignored/)
+})
+
+test('Области PostgreSQL раскрываются до таблиц. ИИ распределяет весь каталог и сохраняет только проверенный результат', async (t) => {
+  const { p, view, request } = await project(t, {
+    ...rustCatalog,
+    'backend/migrations/003_scopes.sql': Array.from(
+      { length: 12 },
+      (_, i) => 'CREATE TABLE ' + (i < 6 ? 'teams' : 'projects') + '_' + i + ' (id uuid);',
+    ).join('\n'),
+  })
+  const db = view.nodes.find((n) => n.kind === 'database')
+  const catalog = await request({ scope: db.id })
+  const groups = catalog.nodes.filter((n) => n.kind === 'area')
+  assert.ok(groups.length >= 2)
+  assert.equal(catalog.tableIndex.length, 15)
+  const overview = buildSequence(catalog).model
+  const cells = overview.nodes.filter((n) => n.kind === 'area')
+  assert.equal(cells.length, groups.length)
+  assert.ok(new Set(cells.map((n) => n.x)).size > 1)
+  const item = catalog.tableIndex.find((t) => t.name === 'items')
+  const sibling = groups.find((g) => g.id !== item.scope)
+  const detail = await request({ scope: item.scope, expanded: [sibling.id] })
+  assert.equal(detail.level, 'C4')
+  assert.ok(detail.nodes.some((n) => n.id === item.id && n.kind === 'table'))
+  assert.ok(detail.canvas.levels.some((l) => l.key === sibling.id))
+  const model = buildSequence(detail, item.id).model
+  assert.ok(model.edges.some((e) => e.target === item.id))
+  const open = model.frames.filter((f) => f.kind === 'area')
+  const closed = model.nodes.filter((n) => n.kind === 'area' || n.body)
+  assert.equal(open.length, 2)
+  assert.ok(open.every((f) => closed.every((n) => n.y + n.h < f.y)))
+  assert.ok(open[0].y + open[0].height < open[1].y)
+  const boxes = new Map(
+    model.nodes.map((n) => [
+      n.id,
+      {
+        ...n,
+        x: n.x + n.w / 2,
+        y: n.y + n.h / 2,
+        w: n.w / 2,
+        h: n.h / 2,
+      },
+    ]),
+  )
+  const paths = nestedRoutes(model.edges, boxes, model.frames)
+  const sql = model.edges.filter((e) => ['area', 'table'].includes(boxes.get(e.target)?.kind))
+  assert.ok(sql.length >= 2)
+  const bus = paths.get(sql[0]).bus
+  assert.ok(bus)
+  assert.ok(sql.every((e) => paths.get(e).bus === bus))
+  const together = await request({ scope: item.scope, expanded: groups.map((g) => g.id) })
+  const grid = buildSequence(together).model
+  const panels = grid.frames.filter((f) => f.kind === 'area')
+  assert.equal(panels.length, groups.length)
+  assert.ok(new Set(panels.map((f) => f.x)).size > 1)
+  assert.ok(
+    panels.every((a) =>
+      panels.every(
+        (b) =>
+          a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y,
+      ),
+    ),
+  )
+  const body = {
+    scope: db.id,
+    action: 'analyze',
+    signature: view.signature,
+    mode: 'once',
+    retry: true,
+  }
+  const prior = await readFile(view.path, 'utf8')
+  const answer = {
+    summary: 'Области по владельцам записи.',
+    groups: [
+      { name: 'Команды', purpose: 'Планирование команд', tables: [0, 1] },
+      { name: 'Задачи', purpose: 'Учёт работы', tables: [1, 2] },
+    ],
+  }
+  await assert.rejects(
+    request(body, async () => answer),
+    /группировк/,
+  )
+  assert.equal(await readFile(view.path, 'utf8'), prior)
+  const good = await request(body, async (schema, prompt, signal, options, session) => {
+    assert.equal(session, null)
+    const rows = JSON.parse(prompt.split('\n').at(-1))
+    assert.equal(rows.length, 15)
+    assert.match(prompt, /tasks\/mod.rs/)
+    assert.match(prompt, /Для обзора базы выдели предметные области/)
+    assert.doesNotMatch(prompt, /INSERT INTO|secret-value/)
+    const team = (t) => t.name.startsWith('teams_')
+    answer.groups[0].tables = rows.filter(team).map((t) => t.i)
+    answer.groups[1].tables = rows.filter((t) => !team(t)).map((t) => t.i)
+    return answer
+  })
+  assert.deepEqual(
+    good.nodes.filter((n) => n.kind === 'area').map((n) => n.tableCount),
+    [6, 9],
+  )
+  const active = good.tableIndex.find((t) => t.name === 'items')
+  assert.equal(active.area, 'Задачи')
+  assert.equal(searchHierarchy(p.hierarchy, 'items')[0].scope, active.scope)
+  const next = await request({ scope: active.scope })
+  assert.ok(next.links.some((l) => l.to === active.id && l.type === 'WRITES'))
+  assert.ok(next.canvas.levels.some((l) => l.id === db.id))
+  const cold = { root: p.root, file: p.file }
+  const restored = await hierarchyRequest(cold, {
+    action: 'restore',
+    scope: db.id,
+    snapshot: 'accepted',
+  })
+  assert.equal(cold.index, undefined)
+  assert.deepEqual(restored.tableIndex, good.tableIndex)
+  assert.equal(restored.analysis.tableAreas.length, 2)
+  const saved = await readFile(view.path, 'utf8')
+  answer.groups[0].tables[0] = 100
+  await assert.rejects(
+    request({ ...body, mode: 'thread' }, async (...args) => {
+      assert.ok(args[4])
+      return answer
+    }),
+    /группировк/,
+  )
+  assert.equal(await readFile(view.path, 'utf8'), saved)
+})
+
+test('Два пула в пакете не получают произвольных связей с одним SQL-запросом', async (t) => {
+  const { p } = await project(t, {
+    ...rustCatalog,
+    'backend/src/other.rs': 'pub fn open(){ PgPool::connect(uri); }',
+  })
+  assert.equal(p.hierarchy.tables.length, 3)
+  assert.ok(!p.hierarchy.links.some((l) => l.to.startsWith('table:')))
+})
+
+test('Старый индекс обновляется один раз при тех же файлах и сохраняет ручную схему', async (t) => {
+  const { p, view } = await project(t, rustCatalog)
+  const model = await readFile(p.file, 'utf8')
+  const legacy = JSON.parse(await readFile(view.path, 'utf8'))
+  delete legacy.tables
+  const db = legacy.units.find((n) => n.tableCount)
+  delete db.tableCount
+  legacy.signature = 'old'
+  await writeFile(view.path, JSON.stringify(legacy))
+  const cold = () => ({ root: p.root, file: p.file })
+  const body = { action: 'restore', scope: '', snapshot: 'accepted' }
+  const next = await hierarchyRequest(cold(), body)
+  assert.ok(next.restored)
+  assert.equal(next.nodes.find((n) => n.id === db.id).tableCount, 3)
+  const repeated = cold()
+  await hierarchyRequest(repeated, body)
+  assert.equal(repeated.index, undefined)
+  await writeFile(view.path, JSON.stringify(legacy))
+  await writeFile(
+    join(p.root, 'backend/src/main.rs'),
+    rustCatalog['backend/src/main.rs'] + '\nfn added(){}',
+  )
+  const changed = await hierarchyRequest(cold(), body)
+  assert.equal(changed.signature, 'old')
+  assert.ok(changed.review)
+  assert.equal(await readFile(view.path, 'utf8'), JSON.stringify(legacy))
+  assert.equal(await readFile(p.file, 'utf8'), model)
+})
+
 test('Принятая схема восстанавливается до сканирования, правку можно отложить и отменить без записи', async (t) => {
   const file = 'backend/services/catalog.py'
   const { p, view, request } = await project(t, catalog)
@@ -1445,6 +1742,155 @@ test('Чат отклоняет выдуманные ссылки, удален�
     /план изменился/,
   )
   assert.equal(await readFile(p.file, 'utf8'), before)
+})
+
+test('Vue Router связывает оболочку со статической и ленивыми страницами, включая раскрытую ветку', async (t) => {
+  const names = [
+    'Home',
+    'Portfolio',
+    'Absences',
+    'Goals',
+    'TeamResources',
+    'AdminAccess',
+    'SprintCard',
+  ]
+  const { p, view } = await project(t, {
+    'frontend/src/main.js': "import router from './router/index.js'\ncreateApp(App).use(router)",
+    'frontend/src/router/index.js': [
+      "import {createRouter} from 'vue-router'",
+      "import Shell from '../views/Shell.vue'",
+      "import Helper from '../views/Helper.vue'",
+      'const routes=[{path:"/",component:Shell},',
+      ...names.map(
+        (n) => "{path:'/" + n + "', component:()=>import('../views/" + n + "View.vue')},",
+      ),
+      "{path:'/old',redirect:'/Home'}]",
+      'export default createRouter({routes})',
+    ].join('\n'),
+    'frontend/src/views/Shell.vue': '<template><router-view /></template>',
+    'frontend/src/views/Helper.vue': '<template>helper</template>',
+    ...Object.fromEntries(
+      names.map((n) => [
+        'frontend/src/views/' + n + 'View.vue',
+        '<script setup>function show(){}</script>',
+      ]),
+    ),
+  })
+  const map = p.hierarchy
+  const pages = map.links.filter((l) => l.type === 'PAGE' && !l.support)
+  assert.equal(pages.length, names.length + 1)
+  assert.ok(!pages.some((l) => l.target.file.endsWith('Helper.vue')))
+  const web = view.nodes.find((n) => n.kind === 'client').id
+  const list = hierarchyView(map, web)
+  for (const all of [true, false]) {
+    const diagram = buildSequence(list, '', all).model
+    for (const page of list.nodes.filter((n) => n.page))
+      assert.ok(
+        diagram.links.some((l) => l.to === page.id && l.type === 'PAGE'),
+        page.name,
+      )
+  }
+  const page = map.files.find((f) => f.file.endsWith('/PortfolioView.vue'))
+  const router = map.files.find((f) => f.file.endsWith('router/index.js'))
+  const detail = buildSequence(hierarchyView(map, page.part, [router.part])).model
+  assert.ok(detail.links.some((l) => l.from === router.id && l.to === page.id && l.type === 'PAGE'))
+  assert.ok(detail.links.some((l) => l.from === 'file:frontend/src/main.js' && l.to === router.id))
+})
+
+test('Axum отличает общий обработчик от точного пути, другого префикса и неверного метода', async (t) => {
+  const { p } = await project(t, {
+    'frontend/src/main.js': [
+      'fetch("/api/known")',
+      'fetch("/api/dynamic")',
+      'fetch("/assets/icon")',
+      'fetch("/api/known",{method:"POST"})',
+    ].join('\n'),
+    'backend/src/lib.rs': [
+      'pub fn router() -> axum::Router {',
+      ' axum::Router::new()',
+      '  .route("/api/known", get(known))',
+      '  .fallback(service::handle)',
+      '}',
+      'async fn known(){}',
+    ].join('\n'),
+    'backend/src/service/mod.rs': 'pub async fn handle(){}',
+  })
+  const http = p.hierarchy.links.filter((l) => l.type === 'HTTP_REQUEST')
+  assert.deepEqual(
+    http.map((l) => [l.source.line, l.route.line, !!l.route.fallback, l.target.line]),
+    [
+      [1, 3, false, 6],
+      [2, 4, true, 1],
+    ],
+  )
+})
+
+test('Четыре независимых метода выходят к одной шине без продолжения подсветки за API', () => {
+  const node = (id, kind) => ({ id, kind, name: id })
+  const methods = ['start', 'create', 'link', 'save'].map((id) => node(id, 'method'))
+  const link = (from, to, type) => ({ id: from + to, from, to, type, count: 1, refs: [] })
+  const calls = methods.map((m) => link(m.id, 'api', 'HTTP_REQUEST'))
+  const view = {
+    level: 'C4',
+    methods: true,
+    nodes: methods,
+    links: calls,
+    canvas: {
+      levels: [
+        {
+          ...node('@system', 'system'),
+          level: 'C2',
+          nodes: [node('web', 'client'), node('api', 'service')],
+        },
+        { ...node('web', 'client'), level: 'C3', nodes: [node('part', 'component')] },
+        {
+          ...node('part', 'component'),
+          level: 'C4',
+          nodes: [node('view', 'file'), node('file', 'file'), node('gantt', 'file')],
+        },
+        { ...node('file', 'file'), level: 'C4' },
+      ],
+      links: [
+        ...calls,
+        link('view', 'start', 'CALLS'),
+        link('view', 'gantt', 'CALLS'),
+        link('gantt', 'api', 'HTTP_REQUEST'),
+      ],
+    },
+  }
+  for (const narrow of [true, false]) {
+    const model = buildSequence(view, '', false, narrow).model
+    const selected = buildSequence(view, 'start', false, narrow).model
+    const coords = (m) => m.nodes.map((n) => [n.id, n.x, n.y])
+    assert.deepEqual(coords(selected), coords(model))
+    const boxes = new Map(
+      model.nodes.map((n) => [
+        n.id,
+        {
+          id: n.id,
+          x: n.x + n.w / 2,
+          y: n.y + n.h / 2,
+          w: n.w / 2,
+          h: n.h / 2,
+          frameKey: n.frameKey,
+        },
+      ]),
+    )
+    const paths = nestedRoutes(model.edges, boxes, model.frames)
+    const methodsToApi = model.edges.filter((e) => e.target === 'api' && e.source !== 'gantt')
+    assert.equal(methodsToApi.length, 4)
+    assert.equal(new Set(methodsToApi.map((e) => boxes.get(e.source).x)).size, 1)
+    const bus = paths.get(methodsToApi[0]).bus
+    assert.equal(bus.owner, 'api')
+    for (const edge of methodsToApi) {
+      const path = paths.get(edge)
+      assert.equal(path.bus, bus)
+      const y = boxes.get(edge.source).y,
+        target = boxes.get('api').y
+      for (const [, value] of path.trace[0].matchAll(/-?[\d.]+ (-?[\d.]+)/g))
+        assert.ok(+value >= Math.min(y, target) && +value <= Math.max(y, target), path.trace[0])
+    }
+  }
 })
 
 test('Шина ведёт пять веток в один вход API и не склеивает обратную связь', () => {

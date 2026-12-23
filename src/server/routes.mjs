@@ -10,6 +10,22 @@ export function routeIndex(entries, files, ownerAt) {
   }
 }
 
+export function axumHandler(file, handler, files) {
+  const parts = handler.split('::')
+  const name = parts.pop()
+  let module = file
+  if (parts.length) {
+    const root = dirname(file)
+    const dir = /^(lib|main|mod)\.rs$/.test(basename(file)) ? root : file.slice(0, -3)
+    const base = join(dir, ...parts)
+    const matches = [base + '.rs', join(base, 'mod.rs')].filter((p) => files.has(p))
+    if (matches.length !== 1) return
+    module = matches[0]
+  }
+  const matches = files.get(module).filter((fn) => fn.name === name && !fn.testOnly)
+  if (matches.length === 1) return matches[0]
+}
+
 // Axum допускает несколько методов на пути и квалифицированное имя обработчика.
 export function axumRoutes(file, lines, index, files) {
   if (!lines[index].includes('.route(')) return []
@@ -22,20 +38,8 @@ export function axumRoutes(file, lines, index, files) {
   for (const [, verb, handler] of call[2].matchAll(
     /(get|post|patch|put|delete)\(\s*([\w:]+)\s*\)/g,
   )) {
-    const parts = handler.split('::')
-    const name = parts.pop()
-    let module = file
-    if (parts.length) {
-      const root = dirname(file)
-      const dir = /^(lib|main|mod)\.rs$/.test(basename(file)) ? root : file.slice(0, -3)
-      const base = join(dir, ...parts)
-      const matches = [base + '.rs', join(base, 'mod.rs')].filter((p) => files.has(p))
-      if (matches.length !== 1) continue
-      module = matches[0]
-    }
-    const matches = files.get(module).filter((fn) => fn.name === name)
-    if (matches.length === 1)
-      routes.push({ path: call[1], fn: matches[0], method: verb.toUpperCase() })
+    const fn = axumHandler(file, handler, files)
+    if (fn) routes.push({ path: call[1], fn, method: verb.toUpperCase() })
   }
   return routes
 }

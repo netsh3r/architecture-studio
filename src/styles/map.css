@@ -304,7 +304,7 @@
   pointer-events: visibleStroke;
   cursor: pointer;
 }
-.levelGraph [data-neighborhood] .frameBus {
+.levelGraph [data-neighborhood] .frameBus:not([data-direction]) {
   opacity: 0.18;
 }
 .levelGraph .frameBus:has(.busTap:hover) :is(.branchStem, .busTap) {
@@ -313,9 +313,9 @@
 .levelGraph .graph:has(.busTap:hover) .busFlow {
   visibility: hidden;
 }
-.levelGraph .react-flow__edge:hover:not(:has(.branchStem:hover)) > .react-flow__edge-path,
+.levelGraph .react-flow__edge:hover > .react-flow__edge-path,
 .levelGraph .branchStem:hover .react-flow__edge-path,
-.levelGraph .react-flow__edge:hover:not(:has(.branchStem:hover)) .branchTrace,
+.levelGraph .react-flow__edge:hover .branchTrace,
 .levelGraph .frameBus .branchTrace {
   stroke: var(--accent) !important;
   stroke-width: 3;
@@ -325,7 +325,7 @@
   pointer-events: none;
   visibility: hidden;
 }
-.levelGraph .react-flow__edge:hover:not(:has(.branchStem:hover)) .branchTrace,
+.levelGraph .react-flow__edge:hover .branchTrace,
 .levelGraph .frameBus .branchTrace {
   visibility: visible;
 }
@@ -609,6 +609,36 @@
 }
 .dockBody .archSideRow button {
   padding-block: 6px;
+}
+.dockBody .regroupTables {
+  width: 100%;
+  color: var(--accent);
+  border: 1px solid var(--line);
+  margin-bottom: 14px;
+}
+.tableColumns {
+  margin: 8px 0 16px;
+}
+.tableColumns p {
+  color: var(--muted);
+  font-size: 13px;
+}
+.dockBody .tableColumns .archRef {
+  width: 100%;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.tableColumns .archRef span {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 3px 10px;
+}
+.tableColumns .archRef small {
+  color: var(--muted);
+  font-size: 13px;
 }
 .mapSteps {
   display: block;
@@ -1417,6 +1447,10 @@
 }
 .mapLevel .levelGraph .nestedBlock small {
   display: none;
+}
+.mapLevel .levelGraph .nestedBlock:has(.database, .table, .area) small {
+  display: block;
+  font-size: 13px;
 }
 .levelGraph .nestedBlock > div:has(strong) {
   flex: initial;

@@ -335,10 +335,32 @@ function roundedPath(best) {
 
 // Общая вертикаль проходит в свободном промежутке между колонками.
 // Узел на другой стороне рамки может выйти к ней через зазор между рядами.
-function busTap(peer, x, obstacles, taken, stagger = false) {
+function busTap(peer, x, obstacles, taken, frames, stagger = false) {
   const sign = Math.sign(x - peer.x)
   const side = sign > 0 ? 'right' : 'left'
   const port = ports(peer, side, 0)
+  // Если рамка целиком между источником и шиной, зазор между её методами
+  // не является проходом для вызовов соседнего файла.
+  const between = frames
+    .filter(
+      (f) =>
+        !(peer.kind === 'table' && f.kind === 'area') &&
+        f.x > Math.min(port.x, x) &&
+        f.x + f.width < Math.max(port.x, x),
+    )
+    .map((f) => ({
+      x: f.x + f.width / 2,
+      y: f.y + f.height / 2,
+      w: f.width / 2,
+      h: f.height / 2,
+    }))
+  obstacles = obstacles.concat(between)
+  // У таблиц одного ряда общая горизонтальная ветвь, вход в каждую карточку сверху.
+  if (!stagger && (peer.kind === 'table' || peer.kind === 'area')) {
+    const y = peer.y - peer.h - 21
+    const row = [ports(peer, 'top', 0), { x: peer.x, y }, { x, y }]
+    if (!blocked(row, obstacles)) return row
+  }
   const free = (points) =>
     !taken.some((y) => Math.abs(y - points.at(-1).y) < 20) && !blocked(points, obstacles)
   const straight = [port, { x, y: peer.y }]
@@ -358,10 +380,11 @@ function busTap(peer, x, obstacles, taken, stagger = false) {
   for (const y of gaps) {
     const turn = { x: port.x + sign * 32, y }
     const elbow = [port, { x: turn.x, y: peer.y }, turn, { x, y }]
+    if (Math.abs(y - peer.y) >= peer.h + 14) {
+      const vertical = [ports(peer, y < peer.y ? 'top' : 'bottom', 0), { x: peer.x, y }, { x, y }]
+      if (free(vertical)) return vertical
+    }
     if (Math.abs(y - peer.y) >= 14 && (x - turn.x) * sign > 12 && free(elbow)) return elbow
-    if (Math.abs(y - peer.y) < peer.h + 14) continue
-    const vertical = [ports(peer, y < peer.y ? 'top' : 'bottom', 0), { x: peer.x, y }, { x, y }]
-    if (free(vertical)) return vertical
   }
 }
 
@@ -444,6 +467,7 @@ function frameBuses(candidates, boxes, frames, routes, tracks) {
           x,
           obstacles.filter((box) => box !== peer),
           Array.from(taps.values(), (t) => t.y),
+          frames,
           true,
         )
         if (!points) break
@@ -483,7 +507,20 @@ function connectBus(group, boxes, frames, routes, tracks, offset) {
   const side = sign > 0 ? 'right' : 'left'
   const port = ports(owner, side, offset)
   const obstacles = [...boxes.values(), ...headers(frames)]
-  for (const ratio of [0.5, 0.35, 0.65, 0.25, 0.75]) {
+  // Крайние карточки не всегда заполняют ширину раскрытого блока.
+  // Сначала пробуем зазор до его границы, затем остальные свободные полосы.
+  const boundaries = frames
+    .map((f) => sign * ((sign > 0 ? f.x : f.x + f.width) - start))
+    .filter((d) => d >= 36 && d < width)
+  const gap = Math.min(width, ...boundaries)
+  const inside = frames
+    .filter(
+      (f) => owner.x > f.x && owner.x < f.x + f.width && owner.y > f.y && owner.y < f.y + f.height,
+    )
+    .map((f) => sign * ((sign > 0 ? f.x + f.width : f.x) - start))
+    .filter((d) => d >= 0 && d <= gap - 34)
+  const corridor = (Math.max(0, ...inside) + gap) / (2 * width)
+  for (const ratio of new Set([corridor, gap / width / 2, 0.5, 0.35, 0.65, 0.25, 0.75])) {
     const x = start + sign * width * ratio
     if (Math.min(width * ratio, width * (1 - ratio)) < 17) continue
     const taps = []
@@ -493,6 +530,7 @@ function connectBus(group, boxes, frames, routes, tracks, offset) {
         x,
         obstacles.filter((b) => b !== item.peer),
         taps.map((t) => t.y),
+        frames,
       )
       if (points) taps.push({ ...item, points, y: points.at(-1).y })
     }
@@ -540,12 +578,12 @@ export function nestedRoutes(edges, boxes, frames) {
     candidates.push({ edge, owner: a, peer: b, sign, incoming: false })
   }
   frameBuses(candidates, boxes, frames, routes, tracks)
-  const groups = Map.groupBy(candidates, ({ edge, owner, sign, incoming }) =>
+  const groups = Map.groupBy(candidates, ({ edge, owner, peer, sign, incoming }) =>
     JSON.stringify([
       owner.id,
       sign,
       incoming,
-      edge.label,
+      !incoming && (peer.kind === 'table' || peer.kind === 'area') ? 'SQL' : edge.label,
       edge.delta,
       edge.estimated,
       !incoming && !!edge.both,

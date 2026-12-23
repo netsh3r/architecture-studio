@@ -40,13 +40,14 @@ export function buildFacts(index) {
         edges.push({ type: 'USES_FILE', source, target: id, ...location })
       }
     }
-    for (const { target, line } of item.imports) {
+    for (const { target, line, page } of item.imports) {
       if (!target) {
         unresolved.push({ type: 'IMPORTS', file, line })
         continue
       }
       const destination = discovery.owners.get(target)
       const edge = { type: 'IMPORTS', source: id, target: 'file:' + target, file, line }
+      if (page && target.endsWith('.vue')) edge.page = true
       if (unit !== destination && libraries.has(destination) && item.role !== 'tests') {
         edge.projection = { source: unit, target: destination, label: 'Импорт' }
       }

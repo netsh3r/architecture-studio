@@ -130,6 +130,7 @@ export const relationName = (e) =>
     ENTRY: 'Вход',
     CALLS: 'Вызов',
     IMPORTS: 'Импорт',
+    PAGE: 'Страница',
     HTTP_REQUEST: 'HTTP',
     STARTS: 'Запуск',
     READS: 'Чтение',
@@ -148,7 +149,10 @@ function caption(node) {
   if (node.kind === 'method') return node.testOnly ? 'Тест' : node.tech
   if (node.kind === 'file') return node.methods ? 'Методов · ' + node.methods : node.tech
   if (node.kind === 'component') return 'Файлов · ' + node.files
-  if (node.kind === 'database') return 'База данных'
+  if (node.kind === 'database')
+    return node.tableCount ? 'Таблиц · ' + node.tableCount : node.body ? node.tech : 'База данных'
+  if (node.kind === 'table') return 'Столбцов · ' + node.columns.length
+  if (node.kind === 'area') return 'Таблиц · ' + node.tableCount
   if (node.kind === 'cache') return 'Хранилище'
   if (node.languages?.includes('Vue')) return 'Vue'
   return node.tech?.split(' · ')[0] || 'Связи с кодом'
@@ -421,6 +425,13 @@ export function frameAt(plan, position) {
 }
 
 export function levelSummary(view, plan) {
+  if (view.tableIndex)
+    return (
+      view.analysis?.summary ||
+      'Таблицы сгруппированы по именам и общим местам чтения и записи. Откройте область или найдите таблицу ниже.'
+    )
+  if (view.tableCount)
+    return view.areaDescription || 'Выберите таблицу, чтобы увидеть столбцы и запросы к ней.'
   if (plan.expanded)
     return (
       'На холсте весь уровень · ' +
@@ -536,6 +547,7 @@ export function stepText(view, frame) {
     ACCESSES: from + ' обращается к хранилищу ' + to + '.',
     CALLS: from + ' вызывает код из ' + to + '.',
     IMPORTS: from + ' подключает ' + to + '. Импорт сам по себе не подтверждает вызов.',
+    PAGE: from + ' открывает страницу «' + to + '» по маршруту приложения.',
     STARTS: from + ' запускает ' + to + '.',
     READS: from + ' читает данные из ' + to + '.',
     WRITES: from + ' записывает данные в ' + to + '.',

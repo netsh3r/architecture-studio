@@ -58,7 +58,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
     selected = '',
     ai = explain,
     target = snapshot,
-    { limit = depth, renew = false, version, proposal, expanded } = {},
+    { limit = depth, renew = false, version, proposal, expanded, regroup = false } = {},
   ) {
     if (busy === 'accept') return
     close()
@@ -105,7 +105,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
           Number(result.level[1]) > limit ||
           !result.nodes.some((n) => !n.planned) ||
           result.trail.some((n) => n.id === '@support') ||
-          (result.analysis && !refresh)
+          (result.analysis && !refresh && !regroup)
         )
           return result
         update({ stage: 'ai', scope: result.scope })
@@ -118,10 +118,22 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
               scope: result.scope,
               mode: 'auto',
               signature: result.signature,
-              retry: refresh,
+              retry: refresh || regroup,
+              expanded: body.expanded,
             },
             signal,
           )
+          if (answer.analysis?.tableAreas)
+            return {
+              ...result,
+              nodes: answer.nodes,
+              links: answer.links,
+              canvas: answer.canvas,
+              tableIndex: answer.tableIndex,
+              levelTitle: answer.levelTitle,
+              analysis: answer.analysis,
+              thread: answer.thread,
+            }
           return { ...result, analysis: answer.analysis, thread: answer.thread }
         } catch (err) {
           signal.throwIfAborted()
@@ -373,6 +385,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
     depth,
     collapse,
     overview: (scope) => load(scope, 'view', '', false, snapshot, { expanded: [] }),
+    regroup: () => load(view.scope, 'view', '', true, snapshot, { regroup: true, limit: 3 }),
     visit: (scope, selected) => load(scope, 'view', selected),
     locate: (scope, selected, version) =>
       load(scope, 'view', selected, false, view.review ? 'preview' : snapshot, {

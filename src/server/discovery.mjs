@@ -90,7 +90,7 @@ export function localImports({ file, imports, language }, entries) {
   if (language === 'Python') return pythonImports(file, imports, entries)
   const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.vue', '.svelte']
   const result = []
-  for (const { path, line, clause, worker } of imports) {
+  for (const { path, line, clause, worker, page } of imports) {
     if (worker || !path?.startsWith('.')) continue
     const base = join(dirname(file), path)
     const source = base.replace(/\.js$/, '.ts')
@@ -99,7 +99,7 @@ export function localImports({ file, imports, language }, entries) {
       candidates.push(base + ext, join(base, 'index' + ext))
     }
     const target = candidates.find((candidate) => entries.has(candidate))
-    result.push({ target, line, clause })
+    result.push({ target, line, clause, page })
   }
   return result
 }

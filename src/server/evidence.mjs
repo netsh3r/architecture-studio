@@ -1,7 +1,7 @@
 import { dirname, join } from 'node:path'
 import { connections } from './resources.mjs'
 import { workerTarget } from './discovery.mjs'
-import { axumRoutes, routeIndex, prefixedRequest } from './routes.mjs'
+import { axumHandler, axumRoutes, routeIndex, prefixedRequest } from './routes.mjs'
 import { configuredClients } from './python.mjs'
 
 const endpoint =
@@ -116,6 +116,7 @@ const httpAction =
 
 function indexRoutes(entries, files, tests, { mounts: mounted, local }) {
   const routes = new Map()
+  const fallback = new Map()
   function add(fn, path, method, file, routeLine, port) {
     if (fn.testOnly) return
     const key = pathKey(path)
@@ -139,6 +140,22 @@ function indexRoutes(entries, files, tests, { mounts: mounted, local }) {
       if (/^\s*(?:\/\/|#|\*)/.test(text)) continue
       if (dotnet) controller = text.match(/\bRoute\("([^"]+)"\)/)?.[1] ?? controller
       const action = dotnet && text.match(httpAction)
+      const handler = file.endsWith('.rs') && text.match(/\.fallback\(\s*([\w:]+)\s*\)/)?.[1]
+      if (handler) {
+        const owner = ownerAt(members, index + 1)
+        const fn = axumHandler(file, handler, files)
+        if (!fn || owner?.testOnly || !/\bRouter::new\(/.test(owner?.source)) continue
+        // Учитываем только префиксы маршрутов этого роутера. При двух обработчиках выбор неоднозначен.
+        const prefixes = new Set(
+          [...owner.source.matchAll(/\.route\(\s*"(\/[^/"{}]+)\//g)].map((m) => m[1]),
+        )
+        for (const prefix of prefixes) {
+          const targets = fallback.get(prefix) || []
+          targets.push({ file, line: fn.line, fn, routeLine: index + 1, fallback: true })
+          fallback.set(prefix, targets)
+        }
+        continue
+      }
       if (file.endsWith('.rs') && text.includes('.route(')) {
         if (ownerAt(members, index + 1)?.testOnly) continue
         for (const route of axumRoutes(file, lines, index, files)) {
@@ -171,7 +188,7 @@ function indexRoutes(entries, files, tests, { mounts: mounted, local }) {
       for (const url of mounted(file, text, path)) add(fn, url, method, file, index + 1)
     }
   }
-  return routes
+  return { routes, fallback }
 }
 
 function proxyRoutes(entries, files) {
@@ -211,7 +228,11 @@ function connectHttp(state, fn, line, address, method, via) {
     port = url.port
     address = url.pathname
   }
-  const routes = state.routes.get(pathKey(address)) ?? []
+  const key = pathKey(address)
+  const prefix = key.match(/^\/[^/]+(?=\/)/)?.[0]
+  const routes =
+    state.routes.get(key) ??
+    (!absolute && state.web.has(fn.unit) ? (state.fallback.get(prefix) ?? []) : [])
   const candidates = routes.filter(
     (route) =>
       (!route.port || route.port === port) && (!method || !route.method || route.method === method),
@@ -253,6 +274,7 @@ function connectHttp(state, fn, line, address, method, via) {
   op.route = {
     file: target.file,
     line: target.routeLine,
+    ...(target.fallback ? { fallback: true } : {}),
     endpoint: [target.method || method || 'HTTP', pathKey(address)].join(' '),
   }
 }
@@ -523,7 +545,7 @@ export function analyze(entries, functions, unresolved, digest, dependencies, gr
     unresolved,
     tests,
     entries,
-    routes: indexRoutes(entries, files, tests, paths),
+    ...indexRoutes(entries, files, tests, paths),
     configured: configuredClients(entries, dependencies, files, tests),
     proxies: proxyRoutes(entries, files),
     socket: paths.socket,

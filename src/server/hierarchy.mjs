@@ -2,6 +2,8 @@ import { basename } from 'node:path'
 import { createHash } from 'node:crypto'
 import { withManualPlan, plannedClass } from './plan-layer.mjs'
 import { rulesFor } from './rules.mjs'
+import { databaseCatalog } from './tables.mjs'
+import { areasFor, localAreas } from './table-areas.mjs'
 
 const digest = (value) => createHash('sha256').update(value).digest('hex').slice(0, 24)
 const auxiliary =
@@ -19,6 +21,7 @@ const relations = new Set([
   'ACCESSES',
 ])
 const rank = {
+  PAGE: 0,
   HTTP_REQUEST: 0,
   STARTS: 1,
   SOCKET: 1,
@@ -167,10 +170,15 @@ export function buildHierarchy(index) {
       if (!right && edge.connectionFile)
         anchor(to, location(edge.connectionFile, edge.connectionLine), 2)
     }
+    if (!support && edge.page && right) {
+      right.page = true
+      const part = parts.get(right.part)
+      if (part) part.page = true
+    }
     links.push({
       from,
       to,
-      type: edge.type,
+      type: edge.page ? 'PAGE' : edge.type,
       action: edge.projection?.label,
       source,
       support,
@@ -215,9 +223,23 @@ export function buildHierarchy(index) {
     })
     .sort((a, b) => unitOrder.indexOf(a.kind) - unitOrder.indexOf(b.kind))
   const components = [...parts.values()].map((p) => ({ ...p, source: anchors.get(p.id) }))
+  const tables = databaseCatalog(index, units, files, links)
+  const tableAreas = units
+    .filter((n) => n.tableCount)
+    .flatMap((db) => localAreas({ tables, links }, db))
   const rules = rulesFor(index)
   const signature = digest(
-    JSON.stringify([5, index.version, rules.text, units, components, links, [...files.values()]]),
+    JSON.stringify([
+      5,
+      index.version,
+      rules.text,
+      units,
+      components,
+      tables,
+      tableAreas,
+      links,
+      [...files.values()],
+    ]),
   )
   const map = {
     schemaVersion: 5,
@@ -227,6 +249,8 @@ export function buildHierarchy(index) {
     languages: rules.languages,
     units,
     components,
+    tables,
+    tableAreas,
     files: [...files.values()],
     links,
     unresolved: facts.unresolved,
@@ -318,6 +342,16 @@ export function searchHierarchy(map, query) {
     .toLowerCase()
   if (!text) return []
   const hits = []
+  const areas = areasFor(map)
+  for (const t of map.tables || []) {
+    if (t.name.toLowerCase().includes(text))
+      hits.push({
+        ...t.source,
+        name: t.name,
+        scope: areas.find((g) => g.members.includes(t.id))?.id || t.database,
+        method: t.id,
+      })
+  }
   for (const f of map.files) {
     if (f.file.toLowerCase().includes(text)) hits.push({ file: f.file, line: 1, scope: f.id })
     for (const m of [...f.types, ...f.methods]) {
@@ -387,8 +421,14 @@ function localView(map, scope = '') {
     }
   }
   const file = classFile || files.get(scope)
-  const part = parts.get(file?.part || scope)
+  const areas = areasFor(map)
+  const area = areas.find((g) => g.id === scope)
+  const part = area ? { ...area, unit: area.database } : parts.get(file?.part || scope)
   const unit = units.get(part?.unit || scope)
+  const catalog =
+    unit?.tableCount &&
+    map.tables?.filter((t) => (area ? area.members.includes(t.id) : t.database === scope))
+  const groups = catalog && !area ? areas.filter((g) => g.database === scope) : []
   const extra = scope === '@support'
   if (scope && !unit && !part && !file && !extra)
     throw Error('Состав проекта изменился. Вернитесь к обзору.')
@@ -409,6 +449,8 @@ function localView(map, scope = '') {
     name: duplicates.get(shortName(f.file)).length > 1 ? f.file : shortName(f.file),
     source: location(f.file),
     tech: f.language,
+    page: f.page,
+    entry: units.get(f.unit)?.source?.file === f.file,
     kind: 'file',
   })
   const unbound = new Set(
@@ -418,9 +460,11 @@ function localView(map, scope = '') {
     level === 0
       ? map.units.filter((n) => !n.support && !unbound.has(n.id))
       : level === 1
-        ? map.components.filter((p) => p.unit === scope && grouped.has(p.id))
+        ? groups.length
+          ? groups
+          : catalog || map.components.filter((p) => p.unit === scope && grouped.has(p.id))
         : level === 2
-          ? own.map(leaf)
+          ? catalog || own.map(leaf)
           : [
               ...(type
                 ? []
@@ -454,15 +498,28 @@ function localView(map, scope = '') {
       methods: n.methods ?? count(members),
       languages: unique(members.map((f) => f.language)).slice(0, 4),
       expandable:
-        n.kind === 'class'
+        !!n.tableCount ||
+        (n.kind === 'class'
           ? n.methods > 0
           : level < 3 &&
             members.length > 0 &&
-            (level !== 2 || members[0].methods.length > 0 || members[0].types.length > 0),
+            (level !== 2 || members[0].methods.length > 0 || members[0].types.length > 0)),
     }
   })
   // Вызов или вход уровня модуля нельзя приписывать ближайшему методу.
   let body
+  if (catalog && !area) {
+    body = {
+      id: '@body:' + scope,
+      kind: 'database',
+      name: 'Подключение',
+      tech: unit.name.split(' · ')[0],
+      source: unit.source,
+      body: true,
+      description: 'Здесь приложение устанавливает соединение с базой.',
+    }
+    nodes.unshift(body)
+  }
   if (file && !type) {
     const entry = map.context?.links.find((l) => l.type === 'ENTRY')?.refs[0]?.source
     const startsHere =
@@ -494,6 +551,9 @@ function localView(map, scope = '') {
   }
   const names = new Map(nodes.map((n) => [n.id, n.name]))
   const owners = new Map()
+  if (catalog && !area) owners.set(scope, body.id)
+  for (const t of map.tables || []) if (!names.has(t.id)) owners.set(t.id, t.database)
+  for (const g of groups) for (const id of g.members) owners.set(id, g.id)
   for (const f of map.files) {
     const id = children(f)
     owners.set(f.id, f === file && body ? body.id : id)
@@ -533,8 +593,7 @@ function localView(map, scope = '') {
       })
     const link = edges.get(key)
     link.count++
-    if (link.refs.length < 8)
-      link.refs.push({ source: e.source, target: e.target, via: e.via, route: e.route })
+    if (link.refs.length < 8) link.refs.push(linkReference(e))
   }
   const links = [...edges.values()].sort((a, b) => rank[a.type] - rank[b.type] || b.count - a.count)
   const trail = [
@@ -549,6 +608,21 @@ function localView(map, scope = '') {
   return {
     scope,
     level: scopeTypes[level],
+    tableCount: catalog?.length,
+    canGroupTables: !area && catalog?.length > 6,
+    tableIndex: groups.length
+      ? groups.flatMap((g) =>
+          g.members.map((id) => ({ id, scope: g.id, name: id.split(':').at(-1), area: g.name })),
+        )
+      : undefined,
+    levelTitle: groups.length
+      ? 'Области данных'
+      : area
+        ? 'Таблицы области'
+        : catalog
+          ? 'Таблицы базы данных'
+          : undefined,
+    areaDescription: area?.description,
     methods: !!file,
     file: file?.file,
     className: type?.name,
@@ -569,7 +643,7 @@ function localView(map, scope = '') {
       support: map.files.length - active.length,
       unresolved: map.unresolved.length + sql.length,
       unboundSQL: sql.length,
-      imports: map.links.filter((e) => e.type === 'IMPORTS').length,
+      imports: map.links.filter((e) => e.type === 'IMPORTS' || e.type === 'PAGE').length,
       calls: map.links.filter((e) => e.type === 'CALLS').length,
     },
   }
@@ -578,6 +652,10 @@ function localView(map, scope = '') {
 // На каждом уровне сохраняем ближайшие границы и входы/выходы всей системы.
 // Храним ограниченное число срезов только для текущего снимка индекса.
 const views = new WeakMap()
+function linkReference({ source, target, via, route, statement }) {
+  return { source, target, via, route, ...(statement && { statement }) }
+}
+
 function slice(map, scope) {
   if (!views.has(map)) views.set(map, new Map())
   const cache = views.get(map)
@@ -589,6 +667,7 @@ function slice(map, scope) {
 }
 export function resetViews(map) {
   views.delete(map)
+  owners.delete(map)
 }
 export function hierarchyView(map, scope = '', expanded = []) {
   if (scope === '@system') scope = ''
@@ -625,6 +704,11 @@ const owners = new WeakMap()
 function parentIndex(map) {
   if (owners.has(map)) return owners.get(map)
   const index = new Map()
+  for (const table of map.tables || []) index.set(table.id, table.database)
+  for (const g of areasFor(map)) {
+    index.set(g.id, g.database)
+    for (const id of g.members) index.set(id, g.id)
+  }
   for (const part of map.components) index.set(part.id, part.unit)
   for (const f of map.files) {
     index.set(f.id, f.part || f.unit)
@@ -708,8 +792,7 @@ function projectCanvas(map, view, expanded) {
       })
     const link = grouped.get(key)
     link.count++
-    if (link.refs.length < 8)
-      link.refs.push({ source: e.source, target: e.target, via: e.via, route: e.route })
+    if (link.refs.length < 8) link.refs.push(linkReference(e))
   }
   const links = [...grouped.values()].sort(
     (a, b) => rank[a.type] - rank[b.type] || b.count - a.count,

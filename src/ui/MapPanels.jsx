@@ -121,7 +121,11 @@ function Destinations({ data, rows }) {
             {shortName(r.name)}
             {r.id === current ? ' · Открыт' : ''}
             <small>
-              {r.parent ? shortName(r.parent) + ' · файлов ' + r.count : 'Компонентов · ' + r.count}
+              {r.tables
+                ? 'Таблиц · ' + r.count
+                : r.parent
+                  ? shortName(r.parent) + ' · файлов ' + r.count
+                  : 'Компонентов · ' + r.count}
             </small>
           </span>
           <ChevronRight />
@@ -171,7 +175,7 @@ export function MapSide({ data, close, children }) {
         }}
       >
         <Search />
-        Файл, класс или метод
+        Файл, класс, метод или таблица
       </button>
       <h2>
         Файлы проекта <small>{number(view.stats.files)}</small>
@@ -227,9 +231,11 @@ export function Outline({ data }) {
     more(60)
   }, [view?.scope])
   if (!view) return null
-  const rows = view.nodes
+  const finding = !!view.tableIndex && !!filter.trim()
+  const rows = (finding ? view.tableIndex : view.nodes)
+    .filter((n) => !view.tableCount || !n.body)
     .filter((n) =>
-      [n.name, n.source?.file, n.tech]
+      [n.name, n.source?.file, n.tech, n.area]
         .join(' ')
         .toLowerCase()
         .includes(filter.trim().toLowerCase()),
@@ -237,21 +243,36 @@ export function Outline({ data }) {
     .sort((a, b) => Number(!!shown?.has(b.id)) - Number(!!shown?.has(a.id)))
   return (
     <section className="archSide">
+      {view.canGroupTables && (
+        <button
+          disabled={!!busy || !!view.review}
+          className="regroupTables"
+          onClick={data.regroup}
+          title="ИИ получит список таблиц, имена миграций и файлы с запросами без содержимого базы"
+        >
+          <Sparkles />
+          {view.analysis?.tableAreas ? 'Уточнить области с ИИ' : 'Сгруппировать с ИИ'}
+        </button>
+      )}
       <h2>
-        {view.level === 'C4' && !view.design
-          ? view.methods
-            ? view.className
-              ? 'Методы'
-              : 'Объявления в файле'
-            : 'Файлы компонента'
-          : 'Блоки уровня'}{' '}
-        <span>{view.nodes.length}</span>
+        {view.tableIndex && !finding
+          ? 'Области данных'
+          : view.tableCount
+            ? 'Таблицы'
+            : view.level === 'C4' && !view.design
+              ? view.methods
+                ? view.className
+                  ? 'Методы'
+                  : 'Объявления в файле'
+                : 'Файлы компонента'
+              : 'Блоки уровня'}{' '}
+        <span>{view.tableIndex ? rows.length : view.tableCount || view.nodes.length}</span>
       </h2>
-      {view.nodes.length > 9 && (
+      {(view.nodes.length > 9 || view.canGroupTables) && (
         <input
           type="search"
-          placeholder="Фильтр по уровню"
-          aria-label="Фильтр по уровню"
+          placeholder={view.tableCount ? 'Найти таблицу' : 'Фильтр по уровню'}
+          aria-label={view.tableCount ? 'Найти таблицу' : 'Фильтр по уровню'}
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         />
@@ -264,16 +285,21 @@ export function Outline({ data }) {
             aria-pressed={selected === n.id}
             title={n.source?.file || n.name}
             onClick={() => {
+              if (finding) return visit(n.scope, n.id)
+              if (n.kind === 'area') return visit(n.id)
               pick(n.id)
+              if (n.kind === 'table') data.inspect('links', { id: n.id })
             }}
           >
-            <Badge kind={n.kind} />
+            <Badge kind={finding ? 'table' : n.kind} />
             <span>
               {(!n.sourceName &&
                 view.analysis?.blocks.find((b) => b.id === n.id && n.kind === 'component')?.name) ||
                 shortName(n.name)}
             </span>
-            {shown?.has(n.id) && !n.delta && !n.planned && (
+            {finding && <small>{n.area}</small>}
+            {n.kind === 'area' && <small>{n.tableCount}</small>}
+            {!finding && n.kind !== 'area' && shown?.has(n.id) && !n.delta && !n.planned && (
               <small className="shownOnMap">На схеме</small>
             )}
             {n.delta && (
@@ -285,7 +311,13 @@ export function Outline({ data }) {
             <Tool
               icon={ChevronRight}
               label={
-                (view.design ? 'Открыть' : n.kind === 'file' ? 'Открыть файл' : next[view.level]) +
+                (view.design
+                  ? 'Открыть'
+                  : n.tableCount
+                    ? 'Открыть таблицы'
+                    : n.kind === 'file'
+                      ? 'Открыть файл'
+                      : next[view.level]) +
                 ' · ' +
                 n.name
               }
@@ -420,8 +452,18 @@ function Links({ data, expanded = false }) {
             {l.delta !== 'removed' &&
               l.refs.map((ref, i) => (
                 <div className="archExamples" key={i}>
-                  {ref.route && <strong>{ref.route.endpoint}</strong>}
+                  {ref.route && (
+                    <strong>
+                      {ref.route.endpoint}
+                      {ref.route.fallback ? ' · общий обработчик Axum' : ''}
+                    </strong>
+                  )}
                   <Line source={ref.source} data={data} />
+                  {ref.statement && (
+                    <Line source={ref.statement} data={data}>
+                      SQL в константе · {ref.statement.file}:{ref.statement.line}
+                    </Line>
+                  )}
                   {ref.route &&
                     (ref.route.line !== ref.target?.line ||
                       ref.route.file !== ref.target?.file) && (
@@ -459,7 +501,7 @@ export function Insight({ data, full }) {
   return (
     <section className="archInsight">
       <strong>
-        <Sparkles /> Объяснение связей
+        <Sparkles /> {analysis.tableAreas ? 'Как сгруппированы таблицы' : 'Объяснение связей'}
       </strong>
       {!full && <p>{analysis.summary}</p>}
       {analysis.coverage && (
@@ -470,15 +512,20 @@ export function Insight({ data, full }) {
       )}
       <details>
         <summary>
-          Объяснения блоков · {analysis.blocks.length} · Вопросы для проверки ·{' '}
-          {analysis.hypotheses.length}
+          {analysis.tableAreas
+            ? 'Назначение областей · ' + analysis.tableAreas.length
+            : 'Объяснения блоков · ' +
+              analysis.blocks.length +
+              ' · Вопросы для проверки · ' +
+              analysis.hypotheses.length}
         </summary>
         {analysis.blocks.map((b) => (
           <div key={b.id}>
             <button
               onClick={() => {
                 data.close()
-                pick(b.id)
+                if (analysis.tableAreas) data.visit(b.id)
+                else pick(b.id)
               }}
             >
               {b.name}
@@ -534,7 +581,7 @@ function Find({ data }) {
         autoFocus
         type="search"
         aria-label="Поиск по проекту"
-        placeholder="Путь, класс, метод или маршрут"
+        placeholder="Файл, метод, таблица или маршрут"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
@@ -557,6 +604,16 @@ function Find({ data }) {
       ))}
     </>
   )
+}
+
+function columnExplanation(view, content) {
+  if (!view.tableCount) return
+  const fields = []
+  for (const table of view.nodes)
+    for (const field of table.columns || [])
+      if (field.source.file === content.file && field.source.line === content.line)
+        fields.push(table.name + '.' + field.name + ' (' + field.type + ')')
+  if (fields.length) return 'Эта строка миграции определяет ' + fields.join(', ') + '.'
 }
 
 export function Inspect({ data, report }) {
@@ -611,12 +668,13 @@ export function Inspect({ data, report }) {
             </div>
           ) : (
             <p>
-              {explainLine(content.lines[content.line - content.start], {
-                name: content.file,
-                module: true,
-                language: content.language,
-                continuation: content.lines.slice(content.line - content.start + 1),
-              })}
+              {columnExplanation(view, content) ||
+                explainLine(content.lines[content.line - content.start], {
+                  name: content.file,
+                  module: true,
+                  language: content.language,
+                  continuation: content.lines.slice(content.line - content.start + 1),
+                })}
             </p>
           )}
           <pre ref={snippet} className="mapCode">
@@ -699,6 +757,22 @@ export function MapDialog({ data }) {
   return null
 }
 
+export function TableColumns({ node, data }) {
+  if (node.kind !== 'table') return null
+  return (
+    <section className="tableColumns">
+      <p>Структура по миграциям проекта. Контур не подключался к базе.</p>
+      <h2>Столбцы · {node.columns.length}</h2>
+      {node.columns.map((column) => (
+        <Line key={column.name} source={column.source} data={data}>
+          <strong>{column.name}</strong>
+          <small>{column.type}</small>
+        </Line>
+      ))}
+    </section>
+  )
+}
+
 export function Connections({ data }) {
   const { view, dialog, visit } = data
   const context = dialog?.action === 'links' ? dialog : null
@@ -710,7 +784,15 @@ export function Connections({ data }) {
           {view.level} · {scopeTitle(view)}
         </small>
         <h2>{frame.name}</h2>
-        <p>Выберите входы и выходы или нажмите на стрелку на схеме.</p>
+        <p>
+          {view.tableIndex
+            ? 'Таблиц по миграциям · ' +
+              view.tableCount +
+              '. Откройте область или найдите таблицу по имени.'
+            : view.tableCount
+              ? 'Выберите таблицу, чтобы увидеть столбцы и запросы. Схема собрана по миграциям проекта.'
+              : 'Выберите входы и выходы или нажмите на стрелку на схеме.'}
+        </p>
         <Ports data={data} block={frame} />
         <Outline data={data} />
       </>
@@ -745,9 +827,14 @@ export function Connections({ data }) {
           {node.inferred && <p>Роль предполагается по наличию интерфейса в проекте.</p>}
           <p>{node.description || view.analysis?.blocks.find((b) => b.id === node.id)?.purpose}</p>
           <Line source={node.source} data={data} />
+          <TableColumns node={node} data={data} />
           {node.expandable && (
             <button className="primary" onClick={() => visit(node.id)}>
-              {view.design ? 'Открыть блок' : next[view.level]}
+              {view.design
+                ? 'Открыть блок'
+                : node.tableCount
+                  ? 'Открыть таблицы'
+                  : next[view.level]}
             </button>
           )}
         </>

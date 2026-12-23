@@ -18,6 +18,7 @@ import {
   Smartphone,
   Box,
   Database,
+  Table2,
   Layers,
   Settings2,
   Zap,
@@ -49,6 +50,8 @@ const icons = {
   native: PanelsTopLeft,
   service: Box,
   database: Database,
+  table: Table2,
+  area: Layers,
   queue: Layers,
   worker: Settings2,
   library: Component,
@@ -146,17 +149,21 @@ const nodeTypes = {
         }}
       >
         <b>{{ file: 'Файл', class: 'Класс' }[frame.kind] || frame.level}</b>{' '}
-        <span>{frame.name}</span>
+        <span>{frame.kind === 'database' ? frame.name.split(' · ')[0] : frame.name}</span>
         {frame.current && frame.level !== 'C2' && (
           <small>
             <span>
-              {frame.level === 'C3'
-                ? 'Компоненты'
-                : frame.kind === 'class'
-                  ? 'Методы'
-                  : frame.kind === 'file'
-                    ? 'Код'
-                    : 'Файлы'}{' '}
+              {frame.grouped
+                ? 'Области'
+                : frame.kind === 'database' || frame.kind === 'area'
+                  ? 'Таблицы'
+                  : frame.level === 'C3'
+                    ? 'Компоненты'
+                    : frame.kind === 'class'
+                      ? 'Методы'
+                      : frame.kind === 'file'
+                        ? 'Код'
+                        : 'Файлы'}{' '}
               ·{' '}
             </span>
             {frame.shown}
@@ -211,9 +218,9 @@ function branchPath(p) {
 
 // У большой схемы React Flow убирает рёбра за пределами экрана. Общая
 // шина должна оставаться видимой, даже если первая пара узлов ушла из окна.
-function FrameBus({ bus, style, inspect }) {
+function FrameBus({ bus, style, inspect, direction }) {
   const [hovered, point] = useState()
-  const active = bus.ends.find((end) => end.owner === hovered)
+  const active = bus.ends?.find((end) => end.owner === hovered)
   const arrowId = React.useId()
   const markerEnd = 'url(#' + arrowId + ')'
   function click(event, part) {
@@ -221,19 +228,35 @@ function FrameBus({ bus, style, inspect }) {
     inspect(part)
   }
   return (
-    <svg className="frameBus" width="1" height="1">
+    <svg className="frameBus" data-direction={direction} width="1" height="1">
       <defs>
-        <marker id={arrowId} markerWidth="5" markerHeight="5" refX="5" refY="2.5" orient="auto">
+        <marker
+          id={arrowId}
+          markerWidth="5"
+          markerHeight="5"
+          refX="5"
+          refY="2.5"
+          orient="auto-start-reverse"
+        >
           <path d="M0 0 L5 2.5 L0 5Z" fill={style.stroke} style={{ fill: 'context-stroke' }} />
         </marker>
       </defs>
       <g className="branchStem" onClick={(event) => click(event, bus)}>
         <BaseEdge path={bus.spine} interactionWidth={16} style={style} />
+        {bus.stem && (
+          <BaseEdge
+            path={bus.stem}
+            interactionWidth={16}
+            style={style}
+            markerEnd={bus.incoming ? markerEnd : undefined}
+            markerStart={!bus.incoming && bus.edges[0].both ? markerEnd : undefined}
+          />
+        )}
         {bus.dots.map((p) => (
           <circle key={p.y} cx={p.x} cy={p.y} r="3.3" fill={style.stroke} />
         ))}
       </g>
-      {bus.ends.map((end) => (
+      {bus.ends?.map((end) => (
         <g
           key={end.owner}
           className="busTap"
@@ -254,30 +277,6 @@ function FrameBus({ bus, style, inspect }) {
         <path key={d} className="branchTrace" d={d} markerEnd={markerEnd} />
       ))}
     </svg>
-  )
-}
-
-function BusStem({ bus, style, markerEnd, inspect }) {
-  return (
-    <g
-      className="branchStem"
-      onClick={(event) => {
-        event.stopPropagation()
-        inspect(bus)
-      }}
-    >
-      <BaseEdge path={bus.spine} interactionWidth={16} style={style} />
-      <BaseEdge
-        path={bus.stem}
-        interactionWidth={16}
-        style={style}
-        markerEnd={bus.incoming ? markerEnd : undefined}
-        markerStart={!bus.incoming && bus.edges[0].both ? markerEnd : undefined}
-      />
-      {bus.dots.map((p) => (
-        <circle key={p.y} cx={p.x} cy={p.y} r={3.3} fill={style.stroke} />
-      ))}
-    </g>
   )
 }
 
@@ -316,14 +315,6 @@ function Link(p) {
   }
   return (
     <>
-      {p.data.stem && !bus.ends && (
-        <BusStem
-          bus={bus}
-          style={trace ? p.style : style}
-          markerEnd={p.data.arrow || p.markerEnd}
-          inspect={p.data.inspectBus}
-        />
-      )}
       {bus && !trace && (
         <path className="branchTrace" d={wiring.trace[0]} markerEnd={p.markerEnd} />
       )}
@@ -656,6 +647,7 @@ export function Canvas({
         w,
         h,
         overflow: data.n.overflow,
+        kind: data.n.kind,
         frameKey: data.n.frameKey,
       })
     }
@@ -672,6 +664,7 @@ export function Canvas({
         w,
         h,
         overflow: n.overflow,
+        kind: n.kind,
         frameKey: n.frameKey,
       })
     }
@@ -709,6 +702,8 @@ export function Canvas({
         const activeRoute = hot && wire?.bus?.ends
         const idleClass = bundled || wire?.bus?.ends ? 'busFlow' : undefined
         const emphasis = direction && { stroke: 'var(--' + direction + ')', strokeWidth: 3 }
+        // Общая часть принадлежит владельцу шины. Остальные узлы выделяют только свой путь.
+        const busDirection = direction && focus.id === wire?.bus?.owner ? direction : undefined
         const arrow = direction && 'url(#' + focus.prefix + direction + ')'
         const lineStyle = {
           strokeWidth: 1.75,
@@ -743,9 +738,10 @@ export function Canvas({
             tall,
             boxes,
             wiring: wire,
-            busStyle: lineStyle,
+            busDirection,
+            busStyle: busDirection ? { ...lineStyle, ...emphasis } : lineStyle,
             stem: wire?.bus?.edges[0] === e,
-            trace: direction && focus.id !== wire?.bus?.owner,
+            trace: direction && !busDirection,
             inspectBus: (bus) => pick(edgeKey(e), bus),
             busRoute: bundled && busRoute(buses, bounds, e.source, e.target),
             shift: bundled ? 0 : (lane - (count - 1) / 2) * spacing,
@@ -1098,10 +1094,11 @@ export function Canvas({
       >
         <ViewportPortal>
           {edges.map(({ id, data }) =>
-            data.stem && data.wiring.bus.ends ? (
+            data.stem ? (
               <FrameBus
                 key={id}
                 bus={data.wiring.bus}
+                direction={data.busDirection}
                 style={data.busStyle}
                 inspect={data.inspectBus}
               />

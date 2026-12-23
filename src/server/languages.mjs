@@ -231,8 +231,70 @@ function rememberBinding(node, scope, bindings) {
   bindings.get(scope).set(key, type)
 }
 
+function rustFormatCalls(tree, owner) {
+  const tokens = tree.children
+  for (const [i, token] of tokens.entries()) {
+    if (
+      token.type !== 'identifier' ||
+      tokens[i - 1]?.type !== '::' ||
+      tokens[i + 1]?.type !== 'token_tree' ||
+      !tokens[i + 1].text.startsWith('(')
+    )
+      continue
+    let start = i
+    while (
+      tokens[start - 1]?.type === '::' &&
+      /^(identifier|self|super|crate)$/.test(tokens[start - 2]?.type)
+    )
+      start -= 2
+    if (start === i) continue
+    const receiver = tokens
+      .slice(start, i - 1)
+      .map((t) => t.text)
+      .join('')
+    owner.sites ??= []
+    owner.sites.push({
+      name: token.text,
+      receiver,
+      line: token.startPosition.row + 1,
+      memberCall: true,
+      modulePath: true,
+    })
+  }
+}
+
+function rustBindings(root) {
+  const modules = new Map()
+  const literals = new Map()
+  function remember(node, prefix = '') {
+    if (!node) return
+    if (node.type === 'scoped_use_list') {
+      const dir = prefix + node.childForFieldName('path')?.text + '::'
+      for (const item of node.childForFieldName('list')?.namedChildren || []) remember(item, dir)
+      return
+    }
+    if (!['identifier', 'scoped_identifier', 'use_as_clause'].includes(node.type)) return
+    const path =
+      prefix + (node.type === 'use_as_clause' ? node.childForFieldName('path')?.text : node.text)
+    if (!/^(crate|self|super)::/.test(path)) return
+    const key = node.childForFieldName('alias')?.text || path.split('::').at(-1)
+    modules.set(key, modules.has(key) ? null : path)
+  }
+  for (const node of root.namedChildren) {
+    if (node.type === 'use_declaration') remember(node.childForFieldName('argument'))
+    if (node.type !== 'const_item') continue
+    const value = node.childForFieldName('value')
+    const key = node.childForFieldName('name')?.text
+    if (key && /^(raw_)?string_literal$/.test(value?.type))
+      literals.set(key, literals.has(key) ? null : value)
+  }
+  return { modules, literals }
+}
+
 function collectSymbols(root, top, symbols, imports, grammar) {
   const testRanges = []
+  const rust = grammar === 'rust' && rustBindings(root)
+  const routeComponents = new Set()
   const bindings = new WeakMap()
   const classes = new WeakMap()
   const types = []
@@ -259,6 +321,11 @@ function collectSymbols(root, top, symbols, imports, grammar) {
       if (path) {
         imports.push({ path, line: node.startPosition.row + 1, worker: true })
       }
+    }
+    if (node.type === 'pair' && node.childForFieldName('key')?.text === 'component') {
+      const value = node.childForFieldName('value')?.text
+      const lazy = value?.match(/^\(\s*\)\s*=>\s*import\(\s*['"]([^'"]+)['"]/)
+      if (value) routeComponents.add(lazy?.[1] || value)
     }
     const loader = node.type === 'call_expression' && node.childForFieldName('function')?.text
     const dynamic = loader === 'import' || loader === 'require'
@@ -299,9 +366,17 @@ function collectSymbols(root, top, symbols, imports, grammar) {
     }
 
     if (node.type === 'selector') dartCall(node, owner)
+    if (
+      grammar === 'rust' &&
+      node.type === 'token_tree' &&
+      /^(format|format_args|println|eprintln)$/.test(node.parent?.childForFieldName('macro')?.text)
+    )
+      rustFormatCalls(node, owner)
     if (call.test(node.type)) {
-      const target =
+      let target =
         node.childForFieldName('name') ?? node.childForFieldName('function') ?? node.firstNamedChild
+      const generic = grammar === 'rust' && target?.type === 'generic_function'
+      if (generic) target = target.childForFieldName('function') || target.firstNamedChild
       const called = target?.childForFieldName('name') ?? target
       const reference = called?.text
         .replace(/<[^<>]+>$/, '')
@@ -319,6 +394,19 @@ function collectSymbols(root, top, symbols, imports, grammar) {
         const args = node.childForFieldName('arguments')?.text.slice(0, 200)
         const receiver = object?.text
         const site = { name: reference, line, args, memberCall, receiver }
+        if (rust && target?.type === 'scoped_identifier') {
+          site.modulePath = true
+          const module = rust.modules.get(receiver)
+          if (module) site.receiver = module
+          const arg = node.childForFieldName('arguments')?.firstNamedChild
+          if (/^query(?:_as|_scalar)?$/.test(reference)) {
+            const literal = arg?.type === 'identifier' ? rust.literals.get(arg.text) : arg
+            if (/^(raw_)?string_literal$/.test(literal?.type)) {
+              site.sqlRange = [literal.startIndex, literal.endIndex]
+              if (literal !== arg) site.sqlLine = literal.startPosition.row + 1
+            }
+          }
+        }
         if (node.type === 'invocation_expression') {
           site.arity = node.childForFieldName('arguments')?.namedChildCount
           if (/^Add(Scoped|Singleton|Transient|HttpClient)$/.test(reference)) {
@@ -345,6 +433,10 @@ function collectSymbols(root, top, symbols, imports, grammar) {
       site.receiverType =
         bindings.get(owner)?.get(field) ?? bindings.get(type)?.get(field) ?? moduleType
     }
+  }
+  if (routeComponents.size && imports.some((item) => item.path === 'vue-router')) {
+    for (const item of imports)
+      if (routeComponents.has(item.path) || routeComponents.has(item.clause)) item.page = true
   }
   return types
 }

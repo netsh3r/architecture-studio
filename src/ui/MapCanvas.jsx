@@ -37,7 +37,16 @@ import {
   scopeTitle,
   shortName,
 } from './hierarchy.mjs'
-import { Connections, Inspect, Insight, Line, MapDialog, Outline, Ports } from './MapPanels.jsx'
+import {
+  Connections,
+  Inspect,
+  Insight,
+  Line,
+  MapDialog,
+  Outline,
+  Ports,
+  TableColumns,
+} from './MapPanels.jsx'
 import { Changes } from './Changes.jsx'
 import { Discussion } from './Discussion.jsx'
 import { MapSource, Divider } from './MapSource.jsx'
@@ -126,6 +135,7 @@ function OpenBlock({ data, plan }) {
         {data.view.level} · {scopeTitle(data.view)}
       </small>
       <h2>{block.name}</h2>
+      {data.view.tableIndex && <p>Таблиц по миграциям · {data.view.tableCount}</p>}
       {block.shown < block.total && (
         <p>
           На схеме {block.shown} из {block.total}. Остальные доступны в списке ниже.
@@ -196,11 +206,13 @@ function BuildPanel({ data, plan, frame, position, running, choose, showCode }) 
               <small>
                 {showCode
                   ? 'Нажмите номер строки, чтобы увидеть пояснение.'
-                  : view.methods
-                    ? 'Откройте класс или нажмите на метод, чтобы увидеть код.'
-                    : view.level === 'C1'
-                      ? 'Откройте блок системы, чтобы увидеть приложения и сервисы.'
-                      : 'Нажмите на блок для погружения. Нажмите на стрелку, чтобы увидеть основания связи.'}
+                  : view.tableCount
+                    ? 'Структура по миграциям проекта. Контур не подключался к базе.'
+                    : view.methods
+                      ? 'Откройте класс или нажмите на метод, чтобы увидеть код.'
+                      : view.level === 'C1'
+                        ? 'Откройте блок системы, чтобы увидеть приложения и сервисы.'
+                        : 'Нажмите на блок для погружения. Нажмите на стрелку, чтобы увидеть основания связи.'}
               </small>
             )}
           </div>
@@ -215,6 +227,7 @@ function BuildPanel({ data, plan, frame, position, running, choose, showCode }) 
               {current.planned && <small>В плане · в коде не подтверждено</small>}
               {current.description && <p>{current.description}</p>}
               {current.delta !== 'removed' && <Line data={data} source={current.source} />}
+              <TableColumns node={current} data={data} />
               <button onClick={() => inspect('links', { id: current.id })}>
                 Все связи блока · {plan.graph.links.length}
               </button>
@@ -842,15 +855,17 @@ export function MapLevel({ data, edit, report }) {
                 >
                   {all
                     ? 'Только основные'
-                    : (view.level === 'C4' && !view.design
-                        ? view.methods
-                          ? view.className
-                            ? 'Все методы'
-                            : 'Все объявления'
-                          : 'Все файлы'
-                        : 'Все блоки') +
+                    : (view.tableCount
+                        ? 'Все таблицы'
+                        : view.level === 'C4' && !view.design
+                          ? view.methods
+                            ? view.className
+                              ? 'Все методы'
+                              : 'Все объявления'
+                            : 'Все файлы'
+                          : 'Все блоки') +
                       ' · ' +
-                      view.nodes.length}
+                      (view.tableCount || view.nodes.length)}
                 </button>
               </div>
             )}
