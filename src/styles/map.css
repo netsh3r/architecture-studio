@@ -339,7 +339,7 @@
   opacity: 0.3;
 }
 .levelGraph .graph:has(.busTap:hover) .busFlow {
-  visibility: hidden;
+  opacity: 0.45;
 }
 .levelGraph .react-flow__edge:hover > .react-flow__edge-path,
 .levelGraph .branchStem:hover .react-flow__edge-path,
@@ -1176,26 +1176,26 @@
 .mapBar .openReview b {
   font-weight: 600;
 }
-.levelGraph [data-change] .block {
+.levelGraph [data-change] :is(.block, .codeCard) {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 6%, var(--paper));
 }
-.levelGraph [data-change] .block small {
+.levelGraph [data-change] :is(.block small, .codeMeta) {
   color: var(--accent);
   font-weight: 500;
 }
-.levelGraph [data-change='added'] .block {
+.levelGraph [data-change='added'] :is(.block, .codeCard) {
   border: 2px dashed var(--accent);
 }
-.levelGraph [data-change='removed'] .block {
+.levelGraph [data-change='removed'] :is(.block, .codeCard) {
   border-color: var(--control);
   background: var(--bg);
   color: var(--muted);
 }
-.levelGraph [data-change='removed'] .block strong {
+.levelGraph [data-change='removed'] :is(.block, .codeCard) strong {
   text-decoration: line-through;
 }
-.levelGraph [data-change='removed'] .block small {
+.levelGraph [data-change='removed'] :is(.block small, .codeMeta) {
   color: var(--red);
 }
 .levelGraph .edge-removed {
@@ -1369,6 +1369,7 @@
 
 .layerFrame {
   --section-ink: var(--muted);
+  --section-line: light-dark(#7998b9, #758fad);
   container-type: inline-size;
   position: relative;
   display: flex;
@@ -1376,42 +1377,33 @@
   height: 100%;
   padding: 12px 16px;
 }
-.layerFrame::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  box-sizing: border-box;
-  z-index: -1;
-}
-/* Пунктир ограничивает систему, верхняя линия — приложение, боковая — его содержимое. */
-.layerFrame[data-level='C2']::before {
-  border: 2px dashed color-mix(in srgb, var(--muted) 55%, transparent);
+/* Рисуем на самой рамке. При изменении ширины контейнера браузер терял фон ::before. */
+.layerFrame[data-level='C2'] {
+  outline: 2px dashed color-mix(in srgb, var(--muted) 55%, transparent);
+  outline-offset: -2px;
   border-radius: 8px;
 }
 .layerFrame[data-level='C3'] {
   --section-ink: light-dark(#345374, #bbd3f0);
-}
-.layerFrame[data-level='C3']::before {
   background: light-dark(#edf2f8, #262e38);
-  border-top: 4px solid light-dark(#7998b9, #758fad);
+  box-shadow: inset 0 4px var(--section-line);
   border-radius: 5px;
 }
-.layerFrame[data-level='C4']::before {
+.layerFrame[data-level='C4'] {
   background: light-dark(#dce6f0, #1c2834);
-  border-left: 4px solid light-dark(#7998b9, #758fad);
+  box-shadow: inset 4px 0 var(--section-line);
 }
-.layerFrame[data-kind='file']::before {
+.layerFrame[data-kind='file'] {
   background: light-dark(#f5f8fc, #273748);
-  border-left: 0;
-  border-top: 2px solid light-dark(#7998b9, #758fad);
+  box-shadow: inset 0 2px var(--section-line);
 }
 .layerFrame[data-current],
 .levelGraph [data-writing] .layerFrame {
   --section-ink: var(--accent);
 }
-.layerFrame[data-current]:not([data-level='C2'])::before {
+.layerFrame[data-current]:not([data-level='C2']) {
   background: light-dark(#deeff1, #203a40);
-  border-color: var(--accent);
+  --section-line: var(--accent);
 }
 .layerFrame button {
   pointer-events: auto;
@@ -1662,9 +1654,17 @@
   width: 18px;
   height: 18px;
 }
+.levelGraph :is(.codeMeta, .nestedBlock) .drillCue {
+  display: block;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  stroke-width: 2.25;
+}
+.levelGraph :is(.codeMeta, .nestedBlock) .drillCue path {
+  vector-effect: non-scaling-stroke;
+}
 .levelGraph .nestedBlock .drillCue {
-  width: 15px;
-  height: 15px;
   position: absolute;
   right: 7px;
   top: 8px;
@@ -1847,6 +1847,14 @@
   min-height: 0;
   min-width: 0;
 }
+.mapStage.paired:not([data-vertical]) .levelGraph .graph > .directionKey {
+  inset: 4px auto auto 6px;
+  transform: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 4px 8px;
+}
 .sourceDivider {
   display: grid;
   place-items: center;
@@ -1964,6 +1972,10 @@
 }
 .mapLevel .levelGraph .nestedBlock:has(.connectionHint) > div strong {
   font-size: 15px;
+}
+.mapLevel .levelGraph [data-overview] [data-neighbor] .nestedBlock > div strong {
+  font-size: min(var(--label-size), 21px);
+  -webkit-line-clamp: 2;
 }
 @container (max-width:1060px) {
   .canvasApp .mapBar:has(.fileModes) .followCode .followDetail,

@@ -1,0 +1,196 @@
+/* Независимо от масштаба видна и доступна для клика вся шина. */
+.levelGraph .mapBus {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+  color: light-dark(#6d8192, #a6b9c4);
+  fill: currentColor;
+}
+.mapBus :is(.busBase, .busSegment, .busAccent, .busTip) {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.mapBus .busBase {
+  stroke: currentColor;
+  stroke-width: 1.65;
+}
+.mapBus .busSegment {
+  stroke: transparent;
+  stroke-width: 15;
+  stroke-linecap: butt;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.mapBus .busSegment:hover {
+  stroke: var(--accent);
+  stroke-opacity: 0.16;
+}
+.mapBus [data-ink='incoming'],
+.mapBus [data-ink='selected'] {
+  color: var(--accent);
+}
+.mapBus [data-ink='outgoing'] {
+  color: var(--outgoing);
+}
+.mapBus .busAccent {
+  stroke: currentColor;
+  stroke-width: 2.7;
+}
+.mapBus .busTip {
+  stroke: transparent;
+}
+.levelGraph .graph[data-map-pair] [data-trace] :is(.block, .codeCard) {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.levelGraph .graph[data-map-pair] .react-flow__node-block:not([data-trace]) :is(.block, .codeCard) {
+  color: var(--muted);
+  border-color: var(--line);
+  box-shadow: none;
+}
+.levelGraph .graph[data-bus-panel] {
+  --panel-width: clamp(315px, 31cqw, 380px);
+  right: var(--panel-width);
+}
+.levelGraph:has([data-bus-panel]) > :is(.mapScope, .resetLayout) {
+  display: none;
+}
+.levelGraph .mapBusPanel {
+  position: absolute;
+  left: 100%;
+  top: 0;
+  bottom: 0;
+  width: var(--panel-width);
+  background: var(--paper);
+  border-left: 1px solid var(--line);
+  z-index: 8;
+}
+.mapBusPanel header {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.mapBusPanel h2 {
+  font-size: 16px;
+  flex: 1;
+}
+.mapBusPanel header button {
+  color: var(--accent);
+  flex: none;
+}
+.mapBusPanel .busList {
+  padding: 0;
+}
+.mapBusPanel .busEntry {
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+}
+.mapBusPanel .busRow {
+  gap: 8px;
+  line-height: 1.35;
+  padding: 12px;
+  font-size: 14px;
+}
+.mapBusPanel .busRow strong {
+  font-weight: 500;
+}
+.mapBusPanel .busRow small {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.mapBusPanel .busOpen {
+  color: var(--muted);
+}
+.mapBusPanel input {
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+.levelGraph .graph[data-network] .routeMode {
+  min-width: 0;
+}
+.levelGraph .graph[data-network] .routeMode[aria-expanded='true'] {
+  color: var(--accent);
+  background: var(--tint);
+}
+@container (max-width: 800px) {
+  .levelGraph .graph[data-bus-panel] {
+    --panel-height: min(40%, 310px);
+    right: 0;
+    bottom: var(--panel-height);
+  }
+  .levelGraph .mapBusPanel {
+    inset: 100% 0 auto;
+    width: 100%;
+    height: min(66.6667%, 310px);
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .mapBusPanel header {
+    padding-block: 4px;
+  }
+  .mapBusPanel.busDetails > input {
+    margin: 4px 12px;
+  }
+}
+
+.levelGraph .busCount {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  height: 25px;
+  min-height: 25px;
+  min-width: 28px;
+  width: max-content;
+  white-space: nowrap;
+  padding-inline: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  background: var(--paper);
+  border: 1px solid color-mix(in srgb, var(--accent) 52%, var(--paper));
+  border-radius: 8px;
+  box-shadow: 0 2px 5px #15333c12;
+}
+.levelGraph .busCount:hover {
+  background: var(--accent);
+  color: var(--paper);
+}
+.levelGraph .graph[data-network] [data-neighbor='center'] .codeCard {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.levelGraph .codeMeta > .drillCue {
+  display: grid;
+  place-items: center;
+  height: 28px;
+  width: 28px;
+  margin: -4px -5px -4px auto;
+  border-radius: 6px;
+}
+.levelGraph .codeMeta > .drillCue:hover {
+  background: var(--tint);
+}
+.levelGraph .codeMeta .drillCue svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  stroke-width: 2.25;
+}
+@container (min-width: 620px) {
+  .levelGraph .graph[data-network] > .directionKey {
+    inset: auto 16px 30px auto;
+    transform: none;
+  }
+}

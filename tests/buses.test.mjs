@@ -49,6 +49,17 @@ test('Подсветка учитывает все операции и толь�
   assert.equal(neighborhood({ nodes, edges }, 'missing'), null)
 })
 
+test('Встречные вызовы на одной стрелке подсвечивают оба направления с каждого конца', () => {
+  const view = { nodes, edges: [{ source: 'client', target: 'api', both: true }] }
+  for (const [id, peer] of [['api', 'client'], ['client', 'api']]) {
+    const focus = neighborhood(view, id)
+    assert.equal(focus.incoming, 1)
+    assert.equal(focus.outgoing, 1)
+    assert.equal(focus.roles.get(peer), 'both')
+    assert.equal(focus.roles.get(id), 'center')
+  }
+})
+
 test('Две шины делят одну ветку, а запрос и ответ движутся навстречу друг другу', () => {
   const calls = Array.from({ length: 4 }, (_, i) => ({
     source: i % 2 ? 'api' : 'db',

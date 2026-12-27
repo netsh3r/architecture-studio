@@ -10,16 +10,18 @@ function blockId(element) {
   return element?.closest?.(cards)?.dataset.id
 }
 
-export function useNeighborhood(view) {
+export function useNeighborhood(view, selected, fixed = false) {
   const pinned = React.useContext(BusDock)?.selection?.pinned
   const [id, point] = useState()
   const prefix = useId()
   const focus = useMemo(() => {
-    const neighbors = neighborhood(view, id)
+    const neighbors = neighborhood(view, id) || neighborhood(view, selected)
     return neighbors && { ...neighbors, prefix }
-  }, [view, id, prefix])
+  }, [view, id, selected, prefix])
   // Пока маршрут закреплён, наведение на блоки не должно его перекрывать.
   if (pinned) return { focus: null, handlers: {} }
+
+  if (fixed) return { focus, handlers: { 'data-neighborhood': focus?.id } }
 
   const clear = () => point(undefined)
   const handlers = {
@@ -73,7 +75,7 @@ export function DirectionPaths({ focus, buses, boxes }) {
               markerHeight="5"
               refX="5"
               refY="2.5"
-              orient="auto"
+              orient="auto-start-reverse"
             >
               <path d="M0 0 L5 2.5 L0 5Z" />
             </marker>
