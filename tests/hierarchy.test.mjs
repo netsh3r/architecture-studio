@@ -23,9 +23,9 @@ import {
 import { scan } from '../src/server/repository.mjs'
 import { editorPosition } from '../src/server/changes.mjs'
 import { logicHints } from '../src/server/review.mjs'
-import { branchViewport, restoreViewport } from '../src/ui/nested.mjs'
+import { branchViewport, focusViewport, restoreViewport } from '../src/ui/nested.mjs'
 import { changeMeaning, lineMeaning } from '../src/shared/change-meaning.mjs'
-import { nestedRoutes, routeBetween, routeNested } from '../src/diagram/routing.mjs'
+import { nestedRoutes, routeBetween, routeEndpoint, routeNested } from '../src/diagram/routing.mjs'
 
 const example = {
   'backend/pyproject.toml': '[project]\nname="demo"',
@@ -558,6 +558,10 @@ test('C1 по документации сохраняет участников �
     assert.equal(view.level, level)
     const opened = frameAt(buildSequence(view), Infinity)
     assert.equal(opened.frames[0].id, '@system')
+    const [frame] = opened.frames
+    const system = routeEndpoint('@system', new Map(), opened.frames)
+    assert.equal(system.x - system.w, frame.x)
+    assert.equal(system.y + system.h, frame.y + frame.height)
     const outside = opened.nodes.filter((n) => n.depth === -1)
     const outsideIds = outside.map((n) => n.id)
     const connections = opened.edges.map((edge) => [edge.source, edge.target])
@@ -2792,8 +2796,7 @@ test('Двенадцать ключей сходятся в один вход н
   }
 })
 
-test('Фокус метода возвращает скрытый вызов и сохраняет замечания к другим связям', () => {
-  const names = ['start', 'read', 'save', 'end']
+function methodGraph(names) {
   const nodes = names.map((id) => ({ id, name: id, kind: 'method' }))
   const links = nodes.flatMap((source, index) =>
     nodes.slice(index + 1).map((target) => ({
@@ -2807,7 +2810,11 @@ test('Фокус метода возвращает скрытый вызов и 
   const file = { id: 'actions', kind: 'file', name: 'actions.js', level: 'C4' }
   const root = { id: 'app', kind: 'system', name: 'App', level: 'C2', nodes: [file] }
   const canvas = { levels: [root, file], links: [] }
-  const model = buildSequence({ level: 'C4', nodes, links, canvas }).model
+  return { level: 'C4', nodes, links, canvas }
+}
+
+test('Фокус метода возвращает скрытый вызов и сохраняет замечания к другим связям', () => {
+  const model = buildSequence(methodGraph(['start', 'read', 'save', 'end'])).model
   assert.equal(model.allEdges.length, 6)
   const extra = model.allEdges.find((e) => !model.edges.includes(e))
   assert.equal(sectionRoutes(model.allEdges, model, { focus: 'start' }), model.allEdges)
@@ -2819,6 +2826,83 @@ test('Фокус метода возвращает скрытый вызов и 
   const audit = { mark: (e) => (e === other ? conflict : undefined) }
   const filtered = { filter: true, focus: 'start', audit }
   assert.ok(sectionRoutes(model.allEdges, model, filtered).includes(other))
+})
+
+test('На плотной схеме выбор метода не скрывает связи до открытия списка объявлений', () => {
+  const view = methodGraph(['start', 'read', 'load', 'save', 'write', 'end'])
+  view.nodes.push({ id: 'alone', name: 'alone', kind: 'method' })
+  for (const narrow of [false, true, 'small']) {
+    const { model } = buildSequence(view, 'load', true, narrow)
+    const { allEdges } = model
+    assert.equal(allEdges.length, 15)
+    assert.equal(sectionRoutes(allEdges, model, { focus: 'load' }), allEdges)
+    assert.equal(sectionRoutes(allEdges, model, { focus: 'alone' }), allEdges)
+    const routes = sectionRoutes(allEdges, model, { filter: true, focus: 'load' })
+    assert.equal(routes.length, 5)
+    assert.ok(routes.every((e) => e.source === 'load' || e.target === 'load'))
+    assert.deepEqual(sectionRoutes(allEdges, model, { filter: true, focus: 'alone' }), [])
+  }
+})
+
+test('Явный фильтр раздела оставляет связи между ветками и скрывает внутренние вызовы соседей', () => {
+  const activeFrame = { key: 'web', depth: 1 }
+  const frames = [
+    { key: '' },
+    activeFrame,
+    { key: 'page', scope: 'web' },
+    { key: 'file', scope: 'page' },
+    { key: 'api', scope: '' },
+  ]
+  const nodes = [
+    { id: 'form', frameKey: 'web' },
+    { id: 'save', frameKey: 'page' },
+    { id: 'validate', frameKey: 'file' },
+    { id: 'post', frameKey: 'api' },
+    { id: 'insert', frameKey: 'api' },
+  ]
+  const edge = (source, target) => ({ source, target, items: [{ type: 'CALLS' }] })
+  const edges = [
+    edge('form', 'validate'),
+    edge('save', 'post'),
+    edge('validate', 'save'),
+    edge('post', 'insert'),
+  ]
+  const layout = { activeFrame, frames, nodes, edges, focusRoutes: true }
+  assert.equal(sectionRoutes(edges, layout), edges)
+  assert.deepEqual(sectionRoutes(edges, layout, { filter: true }), edges.slice(0, 2))
+  assert.deepEqual(sectionRoutes(edges, layout, { filter: true, focus: 'post' }), [edges[1], edges[3]])
+  edges[3].items[0].planned = true
+  assert.deepEqual(sectionRoutes(edges, layout, { filter: true, focus: 'form' }), [edges[0], edges[3]])
+})
+
+test('Окно фокуса вмещает оба конца стрелок и не уменьшает блок ради далёкого соседа', () => {
+  const host = { clientWidth: 720, clientHeight: 700 }
+  const activeFrame = { kind: 'file', x: 250, y: 50, w: 400, h: 320 }
+  const nodes = ['caller', 'fn', 'callee', 'other'].map((id, i) => ({
+    id,
+    x: i * 350,
+    y: 180,
+    w: 150,
+    h: 80,
+  }))
+  const allEdges = [
+    { source: 'caller', target: 'fn' },
+    { source: 'fn', target: 'callee' },
+  ]
+  const model = { nodes, activeFrame, allEdges }
+  const { x, y, zoom } = focusViewport(model, host, 'fn')
+  for (const box of [activeFrame, ...nodes.slice(0, 3)]) {
+    assert.ok(x + box.x * zoom >= 16)
+    assert.ok(x + (box.x + box.w) * zoom <= host.clientWidth - 16)
+    assert.ok(y + box.y * zoom >= 50)
+    assert.ok(y + (box.y + box.h) * zoom <= host.clientHeight - 100)
+  }
+  const split = focusViewport(model, { ...host, clientWidth: 521 }, 'fn')
+  assert.equal(split.zoom, 0.6)
+  assert.ok(split.x >= 5 && split.x + 850 * split.zoom <= 516)
+  assert.equal(focusViewport(model, host, 'other'), undefined)
+  nodes[0].x = -2000
+  assert.equal(focusViewport(model, host, 'fn'), undefined)
 })
 
 test('В большой группе последняя таблица остаётся над кнопками масштаба', () => {

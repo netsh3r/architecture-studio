@@ -53,15 +53,17 @@
   color: var(--accent);
   font-size: 13px;
 }
-.codeStudio [data-generating] :is(.block, .layerFrame) {
+.codeStudio [data-generating] :is(.block, .codeCard, .layerFrame) {
   --stage-ink: var(--accent);
   outline: 2px solid var(--stage-ink);
   outline-offset: 3px;
 }
-.codeStudio :is([data-generating='writing'], [data-generating='checking']) .block {
+.codeStudio
+  :is([data-generating='writing'], [data-generating='checking'])
+  :is(.block, .codeCard) {
   background: color-mix(in srgb, var(--accent) 12%, var(--paper));
 }
-.codeStudio [data-generating='failed'] :is(.block, .layerFrame) {
+.codeStudio [data-generating='failed'] :is(.block, .codeCard, .layerFrame) {
   --stage-ink: var(--red);
 }
 

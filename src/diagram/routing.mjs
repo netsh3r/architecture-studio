@@ -118,7 +118,7 @@ export function routeBetween(from, to, props) {
 }
 
 // Заголовки защищены даже в тех разделах, куда входит сама связь.
-function headers(frames) {
+export function headers(frames) {
   return frames.map((f) => ({
     x: f.x + f.width / 2,
     y: f.y + f.header / 2,
@@ -336,7 +336,7 @@ export function routeNested(from, to, boxes, frames, tracks = []) {
   return finish(best)
 }
 
-function roundedPath(best) {
+export function roundedPath(best) {
   let path = 'M' + best[0].x + ' ' + best[0].y
   let longest = 0,
     mid
@@ -607,6 +607,16 @@ function routingOrder(edges, boxes, frames) {
   return edges.toSorted((a, b) => distance(a) - distance(b))
 }
 
+// Рамка может быть концом связи, но не должна закрывать собственные внутренние пути.
+export function routeEndpoint(id, boxes, frames = []) {
+  if (boxes.has(id)) return boxes.get(id)
+  const frame = frames.find((f) => f.id === id)
+  if (!frame) return
+  const w = frame.width / 2
+  const h = frame.height / 2
+  return { id, x: frame.x + w, y: frame.y + h, w, h }
+}
+
 export function nestedRoutes(edges, boxes, frames) {
   const routes = new Map()
   const tracks = []
@@ -643,19 +653,10 @@ export function nestedRoutes(edges, boxes, frames) {
     connectBus(group, boxes, frames, routes, tracks, shift ? -20 : 0)
   }
   const nodes = [...boxes.values()]
-  // Рамка может быть концом связи, но не должна закрывать собственные внутренние пути.
-  function endpoint(id) {
-    if (boxes.has(id)) return boxes.get(id)
-    const frame = frames.find((f) => f.id === id)
-    if (!frame) return
-    const w = frame.width / 2
-    const h = frame.height / 2
-    return { id, x: frame.x + w, y: frame.y + h, w, h }
-  }
   for (const edge of routingOrder(edges, boxes, frames)) {
     if (routes.has(edge)) continue
-    const a = endpoint(edge.source)
-    const b = endpoint(edge.target)
+    const a = routeEndpoint(edge.source, boxes, frames)
+    const b = routeEndpoint(edge.target, boxes, frames)
     if (a && b) routes.set(edge, { arm: routeNested(a, b, nodes, frames, tracks) })
   }
   return routes

@@ -25,6 +25,8 @@ import {
 } from 'lucide-react'
 import { projectId, request } from './store.jsx'
 import { Canvas, StageFocus, Tool } from './Canvas.jsx'
+import { fileLayout } from './fileLayout.mjs'
+import { Review } from './Review.jsx'
 import { ScanProgress } from './Scan.jsx'
 import { download } from './Source.jsx'
 import { edgeKey } from '../shared/graph.mjs'
@@ -53,6 +55,7 @@ import { Changes } from './Changes.jsx'
 import { Discussion } from './Discussion.jsx'
 import { MapSource, Divider } from './MapSource.jsx'
 import '../styles/map.css'
+import '../styles/code-map.css'
 
 // В проекте из описания направления известны только для блока целиком.
 function DesignContext({ data }) {
@@ -341,6 +344,8 @@ function MovableGraph({
   choose,
   active,
   selection,
+  routeMode,
+  detail,
   storageKey,
   epoch,
   report,
@@ -384,15 +389,25 @@ function MovableGraph({
   }
   return (
     <>
+      {detail && (
+        <div className="fileOverview tools">
+          <button type="button" onClick={() => choose('')}>
+            <LayoutGrid aria-hidden /> Обзор
+          </button>
+        </div>
+      )}
       <Canvas
-        m={frame}
+        key={detail ? 'file' : 'map'}
+        locked={!!detail}
+        m={detail || frame}
         collapse={collapse}
         visit={visit}
-        cameraKey={storageKey + '.camera'}
-        layout={layout}
+        cameraKey={storageKey + (detail ? '.file.camera' : '.camera')}
+        layout={detail || layout}
         plainLinks
         edit={save}
         sel={selection}
+        routeMode={routeMode}
         epoch={epoch}
         pick={choose}
         active={active}
@@ -404,7 +419,7 @@ function MovableGraph({
           </>
         )}
       </Canvas>
-      {!!Object.keys(locations).length && (
+      {!detail && !!Object.keys(locations).length && (
         <Tool
           className="resetLayout tools"
           icon={LayoutGrid}
@@ -466,8 +481,8 @@ export function MapLevel({ data, edit, report }) {
   const target = writingTarget(view, latest)
   const [alongside, split] = useState(resume)
   const [displayedRange, setDisplayedRange] = useState(null)
-  const [ratio, resizeSplit] = useState(50)
-  const [width, measure] = useState(innerWidth * 0.6)
+  const [manualRatio, resizeSplit] = useState()
+  const [{ width, height }, measure] = useState({ width: innerWidth * 0.6, height: innerHeight })
   const vertical = width >= 740
   function fileMode(next) {
     split(next === 'split')
@@ -517,10 +532,19 @@ export function MapLevel({ data, edit, report }) {
     data.locate(target.scope, target.selection, latest.version)
   }, [tracking, open, busy, dialog, latest?.id, view.liveVersion])
   const stage = React.useRef()
+  // В низком окне даём списку место при раскрытии. Ручной размер сохраняет приоритет.
+  const expandList =
+    paired && !vertical && height < 900 && all && view.methods && selection && !state.allRoutes
+  const ratio = manualRatio ?? (expandList ? 75 : 50)
   const canvasWidth = paired && vertical ? (width * ratio) / 100 : width
+  const canvasHeight = paired && !vertical ? (height * ratio) / 100 : height
   const narrow = canvasWidth < 740 ? 'small' : canvasWidth < 1300
   React.useLayoutEffect(() => {
-    const onSize = () => measure(stage.current.clientWidth)
+    const onSize = () =>
+      measure({
+        width: stage.current.clientWidth,
+        height: stage.current.clientHeight,
+      })
     const observer = new ResizeObserver(onSize)
     observer.observe(stage.current)
     onSize()
@@ -586,8 +610,14 @@ export function MapLevel({ data, edit, report }) {
   const full = position === last
   function choose(id, bus) {
     if (busy) return
-    if (state.highlight && (!id || bus)) change({ highlight: undefined, selection: '' })
-    if (!id) return
+    if (!id) {
+      if (state.highlight || (full && view.canvas && selection && !draft)) {
+        if (dialog?.action === 'links') data.close()
+        data.pick('')
+      }
+      return
+    }
+    if (state.highlight && bus) change({ highlight: undefined, selection: '' })
     if (bus) {
       if (bus.ends) {
         return inspect('links', {
@@ -645,12 +675,23 @@ export function MapLevel({ data, edit, report }) {
           }
         : {
             ids: data.fresh || [],
-            lines: state.highlight
-              ? frame.edges
-                  .filter((e) => e.items.some((item) => item.id === state.highlight))
-                  .map(edgeKey)
-              : undefined,
+            highlight: state.highlight,
           }
+  const review = React.useContext(Review)
+  const showDetail =
+    full &&
+    !showCode &&
+    !draft &&
+    !review &&
+    !active.highlight &&
+    !replay &&
+    !view.design &&
+    (state.allRoutes === undefined ? plan.model.focusRoutes : !state.allRoutes)
+  const detail = useMemo(
+    () => showDetail && fileLayout(plan.model, selection, canvasWidth, canvasHeight, all),
+    [showDetail, plan.model, selection, canvasWidth, canvasHeight, all],
+  )
+  const hiddenRows = detail && detail.activeFrame.shown < view.nodes.length
   function exportMap() {
     if (data.exportMap) return data.exportMap()
     request('/hierarchy', { action: 'export', signature: view.signature, snapshot: data.snapshot })
@@ -858,6 +899,8 @@ export function MapLevel({ data, edit, report }) {
                 position={position}
                 choose={choose}
                 active={active}
+                routeMode={{ all: state.allRoutes, setAll: (allRoutes) => change({ allRoutes }) }}
+                detail={detail}
                 selection={
                   draft?.focus ||
                   selection ||
@@ -892,29 +935,33 @@ export function MapLevel({ data, edit, report }) {
                 <button onClick={() => toggle(true)}>Предпросмотр плана</button>
               </div>
             )}
-            {!draft && !showCode && !!selected && view.nodes.length > 1 && (focused || all) && (
-              <div className="mapScope tools">
-                <button
-                  onClick={() => {
-                    change({ all: !all, playing: false, position: Infinity })
-                  }}
-                >
-                  {all
-                    ? 'Только основные'
-                    : (view.tableCount
-                        ? 'Все таблицы'
-                        : view.level === 'C4' && !view.design
-                          ? view.methods
-                            ? view.className
-                              ? 'Все методы'
-                              : 'Все объявления'
-                            : 'Все файлы'
-                          : 'Все блоки') +
-                      ' · ' +
-                      (view.tableCount || view.nodes.length)}
-                </button>
-              </div>
-            )}
+            {!draft &&
+              !showCode &&
+              !!selected &&
+              view.nodes.length > 1 &&
+              (focused || hiddenRows || all) && (
+                <div className="mapScope tools">
+                  <button
+                    onClick={() => {
+                      change({ all: !all, playing: false, position: Infinity })
+                    }}
+                  >
+                    {all
+                      ? 'Только основные'
+                      : (view.tableCount
+                          ? 'Все таблицы'
+                          : view.level === 'C4' && !view.design
+                            ? view.methods
+                              ? view.className
+                                ? 'Все методы'
+                                : 'Все объявления'
+                              : 'Все файлы'
+                            : 'Все блоки') +
+                        ' · ' +
+                        (view.tableCount || view.nodes.length)}
+                  </button>
+                </div>
+              )}
           </div>
         )}
         {paired && <Divider vertical={vertical} ratio={ratio} resize={resizeSplit} />}

@@ -28,6 +28,7 @@ import {
   Scan,
   Focus,
   Waypoints,
+  GitFork,
   UserRound,
   FileCode,
   Braces,
@@ -37,8 +38,9 @@ import {
 import { kinds } from '../shared/model.mjs'
 import { edgeKey } from '../shared/graph.mjs'
 import { nestedRoutes, outerLane, routeLink } from '../diagram/routing.mjs'
-import { sectionRoutes } from './hierarchy.mjs'
-import { branchViewport, catalogViewport, restoreViewport } from './nested.mjs'
+import { fileViewport } from './fileLayout.mjs'
+import { MapBus, MapBusPanel, useMapBus } from './MapBus.jsx'
+import { branchViewport, catalogViewport, focusViewport, restoreViewport } from './nested.mjs'
 import { Mark, Review } from './Review.jsx'
 const icons = {
   class: Box,
@@ -87,10 +89,63 @@ function frameHandles({ w, h }) {
   ]
 }
 
+const fileForms = { one: 'файл', few: 'файла', many: 'файлов' }
+const fileCount = new Intl.PluralRules('ru')
+
+function codeCaption(n) {
+  if (n.delta) return { added: 'Добавлен', removed: 'Удалён', changed: 'Изменён' }[n.delta]
+  if (n.kind === 'component')
+    return n.files
+      ? 'Компонент · ' + n.files + ' ' + fileForms[fileCount.select(n.files)]
+      : 'Компонент'
+  if (n.body && n.kind === 'file') return n.name
+  if (n.kind === 'file') return n.languages?.[0] || 'Файл'
+  if (n.kind === 'method') return n.source?.file?.split('/').at(-1) || n.tech
+  return n.tech || kinds[n.kind]
+}
+
+function CodeBlock({ n, title }) {
+  return (
+    <div
+      className={n.fileRow ? 'codeRow' : 'codeCard'}
+      style={{ width: n.w, height: n.h }}
+      data-kind={n.kind}
+      data-planned={n.planned || undefined}
+      title={title}
+    >
+      <Handle type="target" position={Position.Left} />
+      <Mark id={n.id} />
+      {n.fileRow ? (
+        <>
+          <span className="codeLineNumber">{n.source?.line}</span>
+          <Badge kind={n.kind} />
+          <strong>{n.name}</strong>
+        </>
+      ) : (
+        <>
+          <div className="codeMeta">
+            <Badge kind={n.kind} />
+            <span>{codeCaption(n)}</span>
+            {n.expandable && (
+              <span className="drillCue" title={'Открыть · ' + n.name}>
+                <ChevronRight aria-hidden />
+              </span>
+            )}
+          </div>
+          <strong>{(n.body && n.source?.file?.split('/').at(-1)) || n.name}</strong>
+        </>
+      )}
+      <Handle type="source" position={Position.Right} />
+    </div>
+  )
+}
+
 function Block({ data: { n, tall, language, diagram } }) {
   const person = n.kind === 'person'
   const description = n.purpose || n.tech || kinds[n.kind] || 'Компонент'
   const title = (n.original || n.name) + ' · ' + description
+  if (n.fileRow || n.filePeer || n.codeCard)
+    return <CodeBlock n={n} title={n.sectionPath ? n.sectionPath + '\n' + title : title} />
   let style = person ? 'block entryBlock' : 'block'
   if (n.w && n.depth !== -1) style += ' nestedBlock'
   if (n.kind === 'file' && n.name.length >= 16) style += ' codeName'
@@ -144,49 +199,74 @@ function sectionContents(frame) {
 const nodeTypes = {
   block: Block,
   boundary: ({ data }) => <div className="containerFrame">{data.name}</div>,
-  level: ({ data: { frame, collapse, visit } }) => (
-    <div
-      className="layerFrame"
-      data-level={frame.level}
-      data-kind={frame.kind}
-      data-long={frame.header >= 92 || undefined}
-      data-current={frame.current || undefined}
-    >
-      <Handle type="target" position={Position.Left} />
-      <Handle type="source" position={Position.Right} />
-      <button
-        type="button"
-        className="nopan nodrag foldBranch"
-        aria-label={'Свернуть ' + frame.name}
-        title={'Свернуть ' + frame.name}
-        onClick={(event) => {
-          event.stopPropagation()
-          collapse(frame)
-        }}
+  level: ({ data: { frame, collapse, visit } }) =>
+    frame.fileDetail ? (
+      <div
+        className="layerFrame filePanel"
+        data-current
+        data-kind={frame.kind}
+        data-level={frame.level}
       >
-        <Minus aria-hidden />
-      </button>
-      <button
-        type="button"
-        className="nopan nodrag"
-        title={'Выбрать блок ' + frame.name}
-        aria-pressed={frame.current}
-        onClick={(event) => {
-          event.stopPropagation()
-          if (!frame.current) visit(frame.key)
-        }}
+        <div className="filePanelHeading">
+          <Badge kind={frame.kind} />
+          <div>
+            <strong title={frame.name}>{frame.name}</strong>
+            <span title={frame.parentName}>{frame.parentName}</span>
+          </div>
+          <button
+            type="button"
+            className="nopan nodrag foldBranch"
+            aria-label={'Свернуть ' + frame.name}
+            title={'Свернуть ' + frame.name}
+            onClick={() => collapse(frame)}
+          >
+            <Minus aria-hidden />
+          </button>
+        </div>
+      </div>
+    ) : (
+      <div
+        className="layerFrame"
+        data-level={frame.level}
+        data-kind={frame.kind}
+        data-long={frame.header >= 92 || undefined}
+        data-current={frame.current || undefined}
       >
-        <b>{{ file: 'Файл', class: 'Класс' }[frame.kind] || frame.level}</b>{' '}
-        <span>{frame.kind === 'database' ? frame.name.split(' · ')[0] : frame.name}</span>
-        {frame.level !== 'C2' && (
-          <small>
-            {sectionContents(frame)} · {frame.shown}
-            {frame.shown < frame.total ? ' из ' + frame.total : ''}
-          </small>
-        )}
-      </button>
-    </div>
-  ),
+        <Handle type="target" position={Position.Left} />
+        <Handle type="source" position={Position.Right} />
+        <button
+          type="button"
+          className="nopan nodrag foldBranch"
+          aria-label={'Свернуть ' + frame.name}
+          title={'Свернуть ' + frame.name}
+          onClick={(event) => {
+            event.stopPropagation()
+            collapse(frame)
+          }}
+        >
+          <Minus aria-hidden />
+        </button>
+        <button
+          type="button"
+          className="nopan nodrag"
+          title={'Выбрать блок ' + frame.name}
+          aria-pressed={frame.current}
+          onClick={(event) => {
+            event.stopPropagation()
+            if (!frame.current) visit(frame.key)
+          }}
+        >
+          <b>{{ file: 'Файл', class: 'Класс' }[frame.kind] || frame.level}</b>{' '}
+          <span>{frame.kind === 'database' ? frame.name.split(' · ')[0] : frame.name}</span>
+          {frame.level !== 'C2' && (
+            <small>
+              {sectionContents(frame)} · {frame.shown}
+              {frame.shown < frame.total ? ' из ' + frame.total : ''}
+            </small>
+          )}
+        </button>
+      </div>
+    ),
 }
 
 function boundaryNode(name, parts) {
@@ -346,7 +426,9 @@ function Link(p) {
           labelBgPadding: p.labelBgPadding,
           markerEnd: reverse || (bus?.incoming && !trace) ? undefined : p.data.arrow || p.markerEnd,
           markerStart:
-            reverse || (p.data.both && (!bus || bus.incoming || trace)) ? p.markerEnd : undefined,
+            reverse || (p.data.both && (!bus || bus.incoming || trace))
+              ? p.data.backArrow || p.markerEnd
+              : undefined,
           interactionWidth: 24,
         }}
         path={path}
@@ -492,6 +574,7 @@ export function Canvas({
   cameraKey,
   plainLinks,
   sel,
+  routeMode,
   pick,
   collapse,
   visit: activateFrame,
@@ -526,12 +609,8 @@ export function Canvas({
   const viewportSize = React.useRef()
   const [busMenu, mountMenu] = useState(null)
   const audit = React.useContext(Review)
-  // Фокус действует только там, где пользователь сам отфильтровал связи.
-  const [filteredSection, setFilteredSection] = useState(null)
-  const section = layout?.activeFrame?.key
-  const allRoutes = filteredSection !== section
-  useEffect(() => setFilteredSection(null), [section])
-  const pinned = !!React.useContext(BusDock)?.selection?.pinned
+  const allRoutes = routeMode?.all ?? !layout?.focusRoutes
+  const dockPinned = !!React.useContext(BusDock)?.selection?.pinned
   const [flow, init] = useState(null),
     [percent, zoom] = useState(Math.round((camera?.zoom || 1) * 100))
   const portrait = () =>
@@ -656,9 +735,10 @@ export function Canvas({
     return connectionBuses(m)
   }, [m, plainLinks])
   const { buses } = connections
+  const fileWiring = layout?.fileWiring
   const canFocusRoutes =
     layout?.allEdges &&
-    layout.frames.length > 1 &&
+    (fileWiring || layout.frames.length > 1) &&
     !active?.lines &&
     !active?.writing &&
     m.nodes.length === layout.nodes.length
@@ -670,17 +750,14 @@ export function Canvas({
       edges: [...m.edges, ...entries],
     }
   }, [m, entries, peopleBlocks, canFocusRoutes, layout?.allEdges])
-  const { focus, handlers } = useNeighborhood(neighborhood)
-  const displayNodes = useMemo(() => {
-    if (!focus) return nodes
-    return nodes.map((node) => ({
-      ...node,
-      domAttributes: {
-        ...node.domAttributes,
-        'data-neighbor': focus.roles.get(node.id),
-      },
-    }))
-  }, [nodes, focus])
+  const [marked, markBlock] = useState()
+  const markedId =
+    marked?.key === cameraKey && marked?.scope === layout?.activeFrame?.key && marked?.id
+  const { focus: around, handlers } = useNeighborhood(
+    neighborhood,
+    canFocusRoutes ? markedId || sel : undefined,
+    !!fileWiring,
+  )
   const bounds = useMemo(() => {
     const result = new Map()
     for (const { id, position, data } of nodes) {
@@ -718,19 +795,51 @@ export function Canvas({
     }
     return result
   }, [nodes, layout, tall])
-  const visible = useMemo(() => {
-    if (!canFocusRoutes) return neighborhood.edges
-    return sectionRoutes(neighborhood.edges, layout, {
-      filter: !allRoutes,
-      focus: focus?.id || sel,
-      audit,
-    })
-  }, [canFocusRoutes, allRoutes, neighborhood.edges, layout, focus?.id, sel, audit])
+  // Наведение меняет только подсветку. Сеть и список рёбер не зависят от курсора.
+  const visible = fileWiring ? layout.edges : neighborhood.edges
+  const shared =
+    canFocusRoutes &&
+    !fileWiring &&
+    !audit &&
+    !allRoutes &&
+    !visible.some((e) => e.delta || e.items.some((l) => l.planned))
+  const route = useMapBus({
+    enabled: shared,
+    edges: visible,
+    boxes: bounds,
+    frames: layout?.frames,
+    graph,
+    flow,
+    cameraKey,
+  })
+  const { network } = route
+  const highlight =
+    active?.highlight && !route.open
+      ? visible.find((e) => e.items?.some((item) => item.id === active.highlight))
+      : undefined
+  const pair = route.pair || (network && !markedId ? highlight : undefined)
+  const pinned = dockPinned || (route.open && !!route.pin)
+  const focus = route.open || pair ? null : around
+  const displayNodes = useMemo(() => {
+    if (!focus && !pair) return nodes
+    return nodes.map((node) => ({
+      ...node,
+      domAttributes: {
+        ...node.domAttributes,
+        'data-neighbor': focus?.roles.get(node.id),
+        'data-trace':
+          pair &&
+          (node.id === pair.source ? 'source' : node.id === pair.target ? 'target' : undefined),
+      },
+    }))
+  }, [nodes, focus, pair])
   const wiring = useMemo(() => {
-    if (!layout?.frames && !layout?.reserve) return null
+    if (fileWiring) return fileWiring
+    if (network || (!layout?.frames && !layout?.reserve)) return null
     return nestedRoutes(visible, bounds, layout.frames || [])
-  }, [visible, bounds, layout?.frames, layout?.reserve])
+  }, [visible, bounds, layout?.frames, layout?.reserve, fileWiring, network])
   const edges = useMemo(() => {
+    if (network) return []
     const boxes = [...bounds.values()]
     const singleColumn = tall && layout?.compact && boxes.every((box) => box.x === boxes[0].x)
     const groups = Map.groupBy(visible, (e) => e.source + ':' + e.target)
@@ -738,7 +847,7 @@ export function Canvas({
       .map((e) => {
         const peers = groups.get(e.source + ':' + e.target),
           back = groups.get(e.target + ':' + e.source)
-        const selected = edgeKey(e) === sel
+        const selected = pair ? pair === e : edgeKey(e) === sel
         const dir = active?.paths?.find(
           ([a, b]) =>
             (a === e.source && b === e.target) || (!back && a === e.target && b === e.source),
@@ -747,6 +856,7 @@ export function Canvas({
         const chosen = dir && (peers.find((item) => item.label === active.label) || peers[0])
         const hot =
           e === chosen ||
+          e === highlight ||
           active?.lines?.includes(edgeKey(e)) ||
           (active?.fn && (active.fn === e.fn || e.callers?.includes(active.fn)))
         const bundled = !e.entry && (buses.has(e.source) || buses.has(e.target))
@@ -756,7 +866,10 @@ export function Canvas({
         const wire = wiring?.get(e)
         const activeRoute = hot && wire?.bus?.ends
         const idleClass = bundled || wire?.bus?.ends ? 'busFlow' : undefined
-        const emphasis = direction && { stroke: 'var(--' + direction + ')', strokeWidth: 3 }
+        const emphasis = direction && {
+          stroke: 'var(--' + direction + ')',
+          strokeWidth: fileWiring ? 2 : 3,
+        }
         // Общая часть принадлежит владельцу шины. Остальные узлы выделяют только свой путь.
         const busDirection = direction && focus.id === wire?.bus?.owner ? direction : undefined
         const arrow = direction && 'url(#' + focus.prefix + direction + ')'
@@ -784,6 +897,13 @@ export function Canvas({
             reverse: !focus && reverse,
             hot: !focus && hot,
             arrow,
+            backArrow:
+              direction && e.both
+                ? 'url(#' +
+                  focus.prefix +
+                  (direction === 'incoming' ? 'outgoing' : 'incoming') +
+                  ')'
+                : undefined,
             observed: Boolean(e.proof),
             branch: layout?.compact,
             contextWidth: layout?.reserve && wire?.arm?.[3],
@@ -797,7 +917,8 @@ export function Canvas({
             busStyle: busDirection ? { ...lineStyle, ...emphasis } : lineStyle,
             stem: wire?.bus?.edges[0] === e,
             trace: direction && !busDirection,
-            inspectBus: (bus) => pick(edgeKey(e), bus),
+            inspectBus: (bus) =>
+              canFocusRoutes && !audit ? route.show(bus.edges) : pick(edgeKey(e), bus),
             busRoute: bundled && busRoute(buses, bounds, e.source, e.target),
             shift: bundled ? 0 : (lane - (count - 1) / 2) * spacing,
           },
@@ -820,18 +941,22 @@ export function Canvas({
           interactionWidth: 30,
           markerEnd: {
             type: MarkerType.ArrowClosed,
-            width: activeRoute ? 11 : 18,
-            height: activeRoute ? 11 : 18,
+            ...(layout?.frames && { markerUnits: 'userSpaceOnUse', orient: 'auto-start-reverse' }),
+            width: layout?.frames ? 14 : 18,
+            height: layout?.frames ? 14 : 18,
             color: e.entry || selected || activeRoute ? 'var(--accent)' : '#87949f',
           },
           style: {
             ...lineStyle,
             ...(activeRoute && { strokeWidth: 3 }),
-            ...(selected && e.delta !== 'removed' && { stroke: 'var(--accent)' }),
+            ...(selected && e.delta !== 'removed' && { stroke: 'var(--accent)', strokeWidth: 3 }),
             ...emphasis,
           },
           label:
-            wire?.bus || (bundled && hot) || (layout?.frames && (!e.caption || layout.narrow))
+            fileWiring ||
+            wire?.bus ||
+            (bundled && hot) ||
+            (layout?.frames && (!e.caption || layout.narrow))
               ? ''
               : e.label,
           labelStyle: { fontSize: layout ? 16 : 14, fontWeight: 500, fill: 'var(--muted)' },
@@ -840,7 +965,24 @@ export function Canvas({
         }
       })
       .filter(Boolean)
-  }, [m, visible, sel, active, tall, buses, bounds, focus, layout, wiring, pick])
+  }, [
+    m,
+    visible,
+    sel,
+    active,
+    tall,
+    buses,
+    bounds,
+    focus,
+    layout,
+    wiring,
+    pick,
+    network,
+    pair,
+    highlight,
+    canFocusRoutes,
+    audit,
+  ])
   const follow = active?.follow && (active.writing || tall || m.nodes.length > 10)
   const focusIds = active?.writing ? writingNeighborhood(m, active.writing, tall) : active?.ids
   const focusKey = follow ? JSON.stringify([...new Set(focusIds)]) : ''
@@ -861,6 +1003,10 @@ export function Canvas({
     if (automatic !== true) manualCamera.current = !!cameraKey
     const layout = layoutRef.current
     if (layout?.nodes.length) {
+      const host = graph.current
+      if (!host?.clientWidth || !host.clientHeight) return
+      if (layout.fileWiring)
+        return flow?.setViewport(fileViewport(layout, host, automatic === true))
       const points = layout.nodes
         .filter((n) => !n.overflow || !automatic)
         .map((n) => ({ ...point(n, tall), w: n.w || 212, h: n.h || 88 }))
@@ -871,17 +1017,19 @@ export function Canvas({
         y = Math.min(...points.map((p) => p.y))
       const width = Math.max(...points.map((p) => p.x + p.w)) - x
       const height = Math.max(...points.map((p) => p.y + p.h)) - y
-      const host = graph.current
-      if (!host?.clientWidth || !host.clientHeight) return
       // Проходы обратных стрелок масштабируются вместе с холстом, поля окна — нет.
       const widthWithRoutes = outer?.stacked ? width + 2 * outerLane : width
       const sideSpace = outer && host.clientWidth > 800 ? 50 : 26
       const paddingX = outer?.stacked ? 16 : sideSpace
-      const shortStage = generation && host.clientHeight < 480
-      const margin = outer ? 136 : 144
-      const centerOffset = outer ? 12 : 0
-      const controls = shortStage ? 72 : margin
-      const offsetY = shortStage ? 24 : centerOffset
+      let controls = outer ? 136 : 144
+      let offsetY = outer ? 12 : 0
+      if (network) {
+        controls = 166
+        offsetY = 26
+      } else if (generation && host.clientHeight < 480) {
+        controls = 72
+        offsetY = 24
+      }
       const keepReadable = !generation && automatic === true && !outer && !layout.horizontal
       let zoom = Math.max(
         keepReadable ? 0.82 : 0.03,
@@ -899,10 +1047,16 @@ export function Canvas({
       }
       // На большом холсте сохраняем читаемым открытый блок. Весь граф
       // остаётся доступен панорамированием и по кнопке «Вписать в окно».
-      const selectedOverview = frame?.depth === 0 && layout.frames.length > 1 && selected
       const comparingSystems = layout.frames?.filter((item) => item.depth === 0).length > 1
-      const focusBranch = !comparingSystems && (frame?.depth > 0 || selectedOverview)
-      if (automatic === true && focusBranch && zoom < 0.48) {
+      const canFocus = automatic === true && !comparingSystems && !route.open
+      const focusSelection = selected && canFocusRoutes && !allRoutes
+      if (canFocus && focusSelection && zoom < 0.6) {
+        const viewport = focusViewport(layout, host, sel)
+        if (viewport) return flow?.setViewport(viewport)
+      }
+      const selectedOverview = frame?.depth === 0 && layout.frames.length > 1 && selected
+      const focusBranch = frame?.depth > 0 || selectedOverview
+      if (canFocus && focusBranch && zoom < 0.48) {
         // Показываем родителя целиком, только если для этого не придётся мельчить текст.
         const parent = layout.frames.find((section) => section.key === frame.scope)
         if (parent && frame.depth > 1) {
@@ -1062,6 +1216,7 @@ export function Canvas({
     destination,
     layout?.nodes.length,
     layout?.narrow,
+    fileWiring,
     cameraKey,
   ])
   React.useLayoutEffect(() => {
@@ -1143,10 +1298,28 @@ export function Canvas({
       })
   }
   function visit(id) {
+    markBlock()
+    if (route.open) route.close()
     const person = peopleBlocks.find((block) => block.id === id)
     const entry = entries.find((edge) => edgeKey(edge) === id)
     if (person || entry) onPerson(person?.id || entry.source)
     else pick(id)
+  }
+  function clickBlock(event, node) {
+    if (node.type === 'level') return
+    const item = node.data.n
+    if (
+      network &&
+      item.codeCard &&
+      item.expandable &&
+      !route.open &&
+      markedId !== node.id &&
+      !event.target.closest('.drillCue')
+    ) {
+      markBlock({ key: cameraKey, scope: layout.activeFrame?.key, id: node.id })
+      return
+    }
+    visit(node.id)
   }
   const legend = <DirectionKey focus={focus} />
   const showBusMenu = children && buses.size > 0 && (percent < 20 || m.nodes.length >= 80)
@@ -1189,23 +1362,55 @@ export function Canvas({
           }}
         />
       )}
-      {canFocusRoutes && neighborhood.edges.length > 0 && (
+      {network && (
+        <>
+          <button
+            type="button"
+            className="routeMode"
+            ref={route.trigger}
+            title="Показать все связи шины"
+            aria-expanded={route.open}
+            aria-label={'Шина · ' + visible.length}
+            onClick={() => (route.open ? route.close() : route.show())}
+          >
+            <Waypoints aria-hidden size={17} />
+            <span className="routeLabel">Шина ·</span> {visible.length}
+          </button>
+          <Tool
+            label="Показать отдельные линии"
+            icon={GitFork}
+            onClick={() => {
+              markBlock()
+              if (route.open) route.close()
+              routeMode.setAll(true)
+            }}
+          />
+        </>
+      )}
+      {!network && canFocusRoutes && routeMode && neighborhood.edges.length > 0 && (
         <button
           type="button"
           className="routeMode"
-          aria-pressed={allRoutes}
+          aria-expanded={!fileWiring && (!allRoutes || audit) ? route.open : undefined}
           title={
-            allRoutes
-              ? `Видны все связи · ${visible.length}. Оставить связи раздела или блока`
-              : `Показать все связи · сейчас видно ${visible.length} из ${neighborhood.edges.length}`
+            fileWiring
+              ? `Показать все связи · сейчас видно ${visible.length} из ${neighborhood.edges.length}`
+              : allRoutes && !audit
+                ? 'Собрать связи в шину или открыть фокус файла'
+                : 'Показать список связей'
           }
-          onClick={() => setFilteredSection(allRoutes ? section : null)}
+          onClick={() => {
+            if (!fileWiring && (!allRoutes || audit))
+              return route.open ? route.close() : route.show()
+            if (route.open) route.close()
+            routeMode.setAll(!allRoutes)
+          }}
         >
           <Waypoints aria-hidden size={17} />
-          <span className="routeLabel">{allRoutes ? 'Все связи' : 'В фокусе'}</span>{' '}
+          <span className="routeLabel">{fileWiring ? 'В фокусе' : 'Все связи'}</span>{' '}
           <span>
             {visible.length}
-            {!allRoutes && ' / ' + neighborhood.edges.length}
+            {!!fileWiring && ' / ' + neighborhood.edges.length}
           </span>
         </button>
       )}
@@ -1216,7 +1421,11 @@ export function Canvas({
     <div
       ref={graph}
       className="graph"
-      {...handlers}
+      {...(route.open ? {} : handlers)}
+      data-network={!!network || undefined}
+      data-bus-panel={route.open || undefined}
+      data-map-pair={!!pair || undefined}
+      data-file-detail={layout?.fileSize}
       data-overview={percent < (layout?.frames ? 85 : 68) || undefined}
       data-tiny={percent < 68 || undefined}
       style={
@@ -1258,7 +1467,7 @@ export function Canvas({
         fitView={!layout}
         defaultViewport={camera}
         onMoveEnd={(event, v) => {
-          if (!cameraKey || (!event && !manualCamera.current)) return
+          if (route.open || !cameraKey || (!event && !manualCamera.current)) return
           try {
             const saved = { ...v, ...canvasSize() }
             localStorage.setItem(cameraKey, JSON.stringify(saved))
@@ -1276,11 +1485,20 @@ export function Canvas({
         onNodesChange={move}
         onConnect={wire}
         multiSelectionKeyCode={null}
-        onNodeClick={(_, n) => n.type !== 'level' && visit(n.id)}
-        onEdgeClick={(_, e) => visit(e.id)}
-        onPaneClick={() => pick('')}
+        onNodeClick={clickBlock}
+        onEdgeClick={(_, e) => {
+          const bus = e.data?.wiring?.bus
+          if (bus && canFocusRoutes && !audit) route.show(bus.edges)
+          else visit(e.id)
+        }}
+        onPaneClick={() => {
+          markBlock()
+          if (route.open) route.close()
+          else pick('')
+        }}
       >
         <ViewportPortal>
+          {network && <MapBus bus={route} percent={percent} focus={focus} pair={pair} />}
           {edges.map(({ id, data }) =>
             data.stem ? (
               <FrameBus
@@ -1305,6 +1523,15 @@ export function Canvas({
           )}
         </ViewportPortal>
       </ReactFlow>
+      {route.open && (
+        <MapBusPanel
+          key={JSON.stringify(route.links.map(edgeKey))}
+          bus={route}
+          nodes={[...m.nodes, ...(layout?.frames || [])]}
+          total={visible.length}
+          pick={pick}
+        />
+      )}
       {!children && legend}
       {children ? children(scaleTools, legend) : scaleTools}
     </div>

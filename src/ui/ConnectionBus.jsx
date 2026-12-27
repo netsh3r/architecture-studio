@@ -226,42 +226,18 @@ function BusDetails({ group, nodes, choose, close, layer, drawing, buses, boxes,
                 {title} · {matches.length}
               </h3>
               {matches.map(({ edge, name, peer, key }) => {
-                const action = choose?.(edge, peer)
-                const pressed = key === pinned
-                const label = edge.label || edge.basis || 'Без подписи'
-                const openTitle = 'Открыть · ' + name + ' · ' + label
                 return (
-                  <div className="busEntry" key={key}>
-                    <button
-                      className="busRow"
-                      aria-pressed={pressed}
-                      title={pressed ? 'Снять закрепление' : 'Закрепить подсветку'}
-                      data-preview={key === active || undefined}
-                      onPointerEnter={() => previewLink(key)}
-                      onPointerLeave={() => highlight(null)}
-                      onFocus={() => previewLink(key)}
-                      onBlur={() => highlight(null)}
-                      onClick={() => togglePin(key, edge)}
-                    >
-                      <Icon aria-hidden />
-                      <Mark id={edge} inline />
-                      <span>
-                        <strong>{name}</strong>
-                        <small>{edge.estimated ? 'Предположение · ' + label : label}</small>
-                      </span>
-                      <Pin aria-hidden />
-                    </button>
-                    {action && (
-                      <button
-                        className="busOpen"
-                        title={openTitle}
-                        aria-label={openTitle}
-                        onClick={action}
-                      >
-                        <ChevronRight aria-hidden />
-                      </button>
-                    )}
-                  </div>
+                  <BusEntry
+                    key={key}
+                    edge={edge}
+                    name={name}
+                    Icon={Icon}
+                    action={choose?.(edge, peer)}
+                    pressed={key === pinned}
+                    active={key === active}
+                    preview={(hover) => (hover ? previewLink(key) : highlight(null))}
+                    toggle={() => togglePin(key, edge)}
+                  />
                 )
               })}
             </section>
@@ -270,5 +246,38 @@ function BusDetails({ group, nodes, choose, close, layer, drawing, buses, boxes,
         {!rows.length && <p role="status">Таких связей нет</p>}
       </div>
     </section>
+  )
+}
+
+export function BusEntry({ edge, name, Icon, action, pressed, active, preview, toggle }) {
+  const label = edge.label || edge.basis || 'Без подписи'
+  const openTitle = 'Открыть · ' + name + ' · ' + label
+  return (
+    <div className="busEntry">
+      <button
+        className="busRow"
+        aria-pressed={pressed}
+        title={pressed ? 'Снять закрепление' : 'Закрепить подсветку'}
+        data-preview={active || undefined}
+        onPointerEnter={() => preview(true)}
+        onPointerLeave={() => preview(false)}
+        onFocus={() => preview(true)}
+        onBlur={() => preview(false)}
+        onClick={toggle}
+      >
+        <Icon aria-hidden />
+        <Mark id={edge} inline />
+        <span>
+          <strong>{name}</strong>
+          <small>{edge.estimated ? 'Предположение · ' + label : label}</small>
+        </span>
+        <Pin aria-hidden />
+      </button>
+      {action && (
+        <button className="busOpen" title={openTitle} aria-label={openTitle} onClick={action}>
+          <ChevronRight aria-hidden />
+        </button>
+      )}
+    </div>
   )
 }
