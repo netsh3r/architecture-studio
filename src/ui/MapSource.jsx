@@ -157,11 +157,12 @@ function SourcePage({ data, row, line, lines, version, onDisplay }) {
         pre.scrollTop = hit.offsetTop - Math.max(0, (pre.clientHeight - (bottom - top)) / 3)
     }
     if (initial) pre.scrollTop = hit.offsetTop - pre.clientHeight / 3
-    if (!focus) return revealSelection()
+    // В «Рядом» при изменении высоты списка удерживаем в кадре и строку метода.
+    if (!focus && replay) return revealSelection()
     const observer = new ResizeObserver(revealSelection)
     observer.observe(pre)
     return () => observer.disconnect()
-  }, [offset, active, focus])
+  }, [offset, active, focus, replay])
   const explain = React.useCallback(
     (number, last = number) => {
       pause(true)

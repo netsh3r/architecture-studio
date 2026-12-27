@@ -1,3 +1,5 @@
+import { neighborhood } from '../diagram/buses.mjs'
+
 // Каждая раскрытая карточка заменяется рамкой. Считаем размеры от листа
 // к корню, затем переводим локальные координаты в координаты одного холста.
 const resource = (n) => n.deviceLocal || ['database', 'cache', 'queue'].includes(n.kind)
@@ -158,6 +160,16 @@ function columnsFor(items, port, i, links, focus, attachments) {
     const singleStorage = last.length === 1 && ['database', 'cache'].includes(last[0].kind)
     if (middle.length === 1 && last.length === 1 && !singleStorage) middle.push(last.pop())
     return [first, middle, last].filter((col) => col.length)
+  }
+  // Не растягиваем всю колонку до ширины раскрытого файла или компонента.
+  const expanded = items.filter((n) => n.frame)
+  if (
+    expanded.length === 1 &&
+    !starts.has(expanded[0].id) &&
+    items.length > 2 &&
+    items.every((n) => ['component', 'file'].includes(n.kind) && !attachments.has(n.id))
+  ) {
+    return [items.filter((n) => !n.frame), expanded]
   }
   const entryId = port.inputs.find((l) => l.type === 'ENTRY')?.to
   const root = items.find((n) => n.id === entryId)
@@ -364,14 +376,24 @@ export function nestedLayout(view, internal, selection, all, narrow) {
   const through = new Set()
   const nodes = [],
     frames = []
-  const leaf = (n, level, depth) => ({
-    ...n,
-    depth,
-    frameKey: level?.key,
-    parentScope: level?.current ? undefined : (level?.key ?? '@context'),
-    w,
-    h: ['database', 'table', 'area'].includes(n.kind) ? h + 18 : h,
-  })
+  function leaf(n, level, depth) {
+    const codeCard = depth > 0 && ['component', 'file'].includes(n.kind)
+    return {
+      ...n,
+      depth,
+      codeCard,
+      frameKey: level?.key,
+      parentScope: level?.current ? undefined : (level?.key ?? '@context'),
+      w: codeCard ? (n.kind === 'component' ? 236 : 208) : w,
+      h: codeCard
+        ? n.kind === 'component'
+          ? 126
+          : 88
+        : ['database', 'table', 'area'].includes(n.kind)
+          ? h + 18
+          : h,
+    }
+  }
   function branch(layer, depth) {
     const { key } = layer
     const ids = new Set(layer.nodes.map((n) => n.id))
@@ -463,16 +485,19 @@ export function nestedLayout(view, internal, selection, all, narrow) {
       anchor.y = (header + 34 + bottom - anchor.h) / 2
       children.push(anchor)
     }
-    const cols = Math.max(1, Math.floor((innerWidth + gap) / (w + gap)))
-    rest.forEach((n, j) =>
+    const extraNodes = rest.map((n) => leaf(n, layer, depth))
+    const cellWidth = Math.max(w, ...extraNodes.map((n) => n.w))
+    const cellHeight = Math.max(h, ...extraNodes.map((n) => n.h))
+    const cols = Math.max(1, Math.floor((innerWidth + gap) / (cellWidth + gap)))
+    extraNodes.forEach((n, j) =>
       children.push({
-        ...leaf(n, layer, depth),
+        ...n,
         overflow: !!full && !revealed.has(n.id),
-        x: pad + (cols === 1 ? (innerWidth - w) / 2 : (j % cols) * (w + gap)),
-        y: bottom + dy + Math.floor(j / cols) * (h + dy),
+        x: pad + (cols === 1 ? (innerWidth - n.w) / 2 : (j % cols) * (cellWidth + gap)),
+        y: bottom + dy + Math.floor(j / cols) * (cellHeight + dy),
       }),
     )
-    const extra = Math.ceil(rest.length / cols) * (h + dy)
+    const extra = Math.ceil(rest.length / cols) * (cellHeight + dy)
     return {
       id: layer.id,
       frame: true,
@@ -556,6 +581,30 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     }
   }
   return { nodes, links: visible, connections: links, frames, compact: true, narrow }
+}
+
+// При открытии файла оставляем в кадре оба конца его выделенных связей.
+// Если места мало, сохраняем читаемый масштаб выбранного блока.
+export function focusViewport({ nodes, allEdges, activeFrame }, host, selection) {
+  const focus = neighborhood({ nodes, edges: allEdges }, selection)
+  if (!focus || focus.roles.size < 2) return
+  const boxes = nodes.filter((n) => focus.roles.has(n.id))
+  if (activeFrame.kind === 'file') boxes.push(activeFrame)
+  const left = Math.min(...boxes.map((n) => n.x))
+  const top = Math.min(...boxes.map((n) => n.y))
+  const right = Math.max(...boxes.map((n) => n.x + n.w))
+  const bottom = Math.max(...boxes.map((n) => n.y + n.h))
+  const { clientWidth: width, clientHeight: height } = host
+  const spanX = right - left
+  const spanY = bottom - top
+  // На границе двух режимов сначала уменьшаем поля вокруг схемы.
+  const zoom = Math.max(0.6, Math.min(1, (width - 32) / spanX, (height - 160) / spanY))
+  if (spanX * zoom > width - 10 || spanY * zoom > height - 144) return
+  return {
+    x: (width - (left + right) * zoom) / 2,
+    y: (height - (top + bottom) * zoom) / 2 - 24,
+    zoom,
+  }
 }
 
 export function restoreViewport(layout, saved, host) {

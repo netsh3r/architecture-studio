@@ -1,0 +1,301 @@
+/* Карточки на плане и у входов и выходов выбранного метода. */
+.levelGraph .codeCard,
+.levelGraph .codeRow {
+  display: flex;
+  position: relative;
+  background: var(--paper);
+  min-width: 0;
+}
+.levelGraph .codeCard {
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--control);
+  border-radius: 12px;
+  box-shadow:
+    0 2px 4px #10263709,
+    0 5px 16px #10263708;
+}
+.levelGraph .codeCard .react-flow__handle,
+.levelGraph .codeRow .react-flow__handle {
+  visibility: hidden;
+}
+.codeMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.codeMeta > span:not(.badge) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.levelGraph .codeCard strong {
+  font-size: 16px;
+  line-height: 1.24;
+  overflow-wrap: anywhere;
+  letter-spacing: -0.012em;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.levelGraph .codeCard[data-kind='component'] strong {
+  -webkit-line-clamp: 4;
+  text-wrap: pretty;
+}
+.sheet .levelGraph .codeCard .badge,
+.sheet .levelGraph .codeRow .badge {
+  opacity: 1;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: none;
+  color: var(--route-color, var(--accent));
+}
+.sheet .levelGraph .codeCard .badge svg,
+.sheet .levelGraph .codeRow .badge svg {
+  width: 18px;
+  height: 18px;
+}
+.levelGraph .codeCard[data-kind='component'] {
+  --type-color: light-dark(#475c96, #b3c8fa);
+}
+.levelGraph .codeCard[data-kind='component'] .badge {
+  color: var(--route-color, var(--type-color));
+}
+.levelGraph [data-neighbor] .codeCard {
+  border-color: color-mix(in srgb, var(--route-color, var(--accent)) 58%, var(--paper));
+  background: color-mix(in srgb, var(--route-color, var(--accent)) 4%, var(--paper));
+}
+.levelGraph [data-neighbor] .codeMeta {
+  color: var(--route-color, var(--accent));
+}
+.levelGraph [data-neighbor='both'] .codeCard {
+  border-color: var(--incoming) var(--outgoing) var(--outgoing) var(--incoming);
+}
+.levelGraph .codeCard[data-planned] {
+  border-style: dashed;
+}
+.levelGraph .selected .codeCard,
+.levelGraph .codeCard:hover {
+  border-color: var(--route-color, var(--accent));
+  box-shadow:
+    0 3px 6px #12273710,
+    0 8px 22px #12273712;
+}
+.levelGraph .codeCard:hover {
+  background: color-mix(in srgb, var(--route-color, var(--accent)) 8%, var(--paper));
+}
+
+/* Уровни разделены тонкими контурами и оттенками, файл читается как единый лист. */
+.levelGraph .layerFrame:not([data-level='C2']) {
+  border-radius: 14px;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--section-line) 55%, transparent);
+}
+.levelGraph .layerFrame[data-current]:not([data-level='C2']) {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+.fileOverview {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 4;
+  color: var(--accent);
+}
+.levelGraph .layerFrame.filePanel[data-current] {
+  display: block;
+  padding: 0;
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow:
+    0 2px 4px #0a283912,
+    0 10px 32px #0a283912;
+  outline: 1px solid light-dark(#b2cbd0, #41626b);
+  outline-offset: -1px;
+}
+.filePanelHeading {
+  height: 88px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 16px;
+  background: light-dark(#deeff1, #203a40);
+  border-radius: 14px 14px 0 0;
+}
+.filePanelHeading > div {
+  flex: 1;
+  min-width: 0;
+}
+.filePanelHeading > div > span,
+.filePanelHeading strong {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.filePanelHeading strong {
+  font-size: 18px;
+  line-height: 1.28;
+  letter-spacing: -0.015em;
+}
+.filePanelHeading > div > span {
+  display: -webkit-box;
+  white-space: normal;
+  text-wrap: balance;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.3;
+  font-size: 13px;
+  color: light-dark(#375561, #b4cfd7);
+  margin-top: 3px;
+}
+.sheet .levelGraph .filePanelHeading .badge {
+  opacity: 1;
+  width: 28px;
+  height: 32px;
+  background: transparent;
+}
+.levelGraph .filePanelHeading .badge svg {
+  height: 26px;
+  width: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+.filePanel .filePanelHeading .foldBranch {
+  width: 32px;
+  padding: 0;
+}
+.filePanel .filePanelHeading .foldBranch svg {
+  height: 20px;
+  width: 20px;
+}
+.filePanel .filePanelHeading .foldBranch:hover {
+  background: var(--paper);
+}
+.levelGraph .codeRow {
+  align-items: center;
+  padding: 0 12px;
+  gap: 12px;
+  font:
+    14px/1.4 'IBM Plex Mono',
+    monospace;
+  border-radius: 7px;
+}
+.codeLineNumber {
+  min-width: 3ch;
+  flex: none;
+  text-align: right;
+  color: var(--muted);
+  font-size: 13px;
+}
+.levelGraph .codeRow strong {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.levelGraph .codeRow:hover {
+  background: var(--tint);
+}
+.sheet .levelGraph .selected .codeRow {
+  color: var(--paper);
+  background: var(--accent);
+}
+.levelGraph .selected .codeRow strong {
+  font-weight: 600;
+}
+.sheet .levelGraph .selected .codeRow :is(.badge, .codeLineNumber) {
+  color: inherit;
+}
+.levelGraph .codeRow .badge svg {
+  stroke-width: 1.9;
+}
+.levelGraph .graph[data-file-detail] > .directionKey,
+.mapStage.paired:not([data-vertical]) .levelGraph .graph[data-file-detail] > .directionKey {
+  inset: auto auto 66px 50%;
+  transform: translateX(-50%);
+  flex-direction: row;
+  border: none;
+  background: var(--paper);
+  gap: 24px;
+}
+@container (max-width: 560px) {
+  .levelGraph .fileOverview {
+    left: 6px;
+    top: 4px;
+  }
+}
+
+.levelGraph .graph[data-file-detail] .react-flow__attribution {
+  top: auto;
+  bottom: 0;
+}
+.levelGraph .graph:is([data-file-detail='compact'], [data-file-detail='mini']) .filePanelHeading {
+  height: 78px;
+  gap: 8px;
+  padding: 6px 8px;
+}
+.levelGraph [data-file-detail='compact'] .filePanelHeading strong {
+  font-size: 15px;
+}
+.levelGraph [data-file-detail='compact'] .codeCard {
+  padding: 6px 9px;
+  gap: 3px;
+}
+.levelGraph [data-file-detail='compact'] .codeCard strong {
+  font-size: 14px;
+}
+.levelGraph [data-file-detail='compact'] .codeCard[data-kind='component'] strong {
+  -webkit-line-clamp: 3;
+}
+
+/* В низкой панели «Рядом» оставляем место для вызовов и управления масштабом. */
+.levelGraph .graph[data-file-detail='mini'] .filePanelHeading {
+  height: 36px;
+  padding-block: 0;
+}
+.levelGraph [data-file-detail='mini'] .filePanelHeading > div > span,
+.levelGraph [data-file-detail='mini'] .codeMeta > :not(.badge) {
+  display: none;
+}
+.levelGraph [data-file-detail='mini'] .filePanelHeading strong {
+  font-size: 14px;
+}
+.levelGraph [data-file-detail='mini'] .codeRow {
+  font-size: 13px;
+  gap: 8px;
+  padding-inline: 6px;
+}
+.levelGraph [data-file-detail='mini'] .codeCard {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 4px 8px;
+}
+.levelGraph [data-file-detail='mini'] .codeCard strong {
+  font-size: 13px;
+  -webkit-line-clamp: 2;
+}
+.levelGraph .graph[data-file-detail='mini'] > .directionKey {
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.levelGraph .graph[data-file-detail='mini'] > .zoom {
+  bottom: 5px;
+}
+.levelGraph:has([data-file-detail='mini']) :is(.fileOverview, .mapScope) {
+  top: 4px;
+}

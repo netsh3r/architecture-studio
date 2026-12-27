@@ -63,12 +63,12 @@ export function neighborhood({ nodes, edges }, id) {
   let incoming = 0
   let outgoing = 0
   for (const edge of edges) {
-    if (edge.target === id) {
-      sources.add(edge.source)
+    if (edge.target === id || (edge.both && edge.source === id)) {
+      sources.add(edge.target === id ? edge.source : edge.target)
       incoming++
     }
-    if (edge.source === id) {
-      targets.add(edge.target)
+    if (edge.source === id || (edge.both && edge.target === id)) {
+      targets.add(edge.source === id ? edge.target : edge.source)
       outgoing++
     }
   }

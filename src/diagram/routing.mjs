@@ -117,7 +117,7 @@ export function routeBetween(from, to, props) {
 }
 
 // Заголовки защищены даже в тех разделах, куда входит сама связь.
-function headers(frames) {
+export function headers(frames) {
   return frames.map((f) => ({
     x: f.x + f.width / 2,
     y: f.y + f.header / 2,
@@ -236,6 +236,9 @@ export function routeNested(from, to, boxes, frames, tracks = []) {
       return (p.x - n.x) * (next.x - p.x) + (p.y - n.y) * (next.y - p.y) > 0
     }
     if (!outward(from, p, points[1]) || !outward(to, q, points.at(-2))) return
+    // Две первые или последние точки могут лежать на разных сторонах одной
+    // карточки. Даже короткий разворот не должен пересекать саму карточку.
+    if (blocked(points.slice(1), [from]) || blocked(points.slice(0, -1), [to])) return
     const distance = points
       .slice(1)
       .reduce((d, v, i) => d + Math.abs(v.x - points[i].x) + Math.abs(v.y - points[i].y), 0)
@@ -325,7 +328,7 @@ export function routeNested(from, to, boxes, frames, tracks = []) {
   return finish(best)
 }
 
-function roundedPath(best) {
+export function roundedPath(best) {
   let path = 'M' + best[0].x + ' ' + best[0].y
   let longest = 0,
     mid

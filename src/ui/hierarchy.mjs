@@ -203,6 +203,8 @@ function routes(links, analysis) {
   }).sort((a, b) => a.priority - b.priority)
 }
 
+const overviewLimit = 14
+
 function placement(nodes, edges, hub) {
   if (hub) {
     const positions = new Map([[hub, { x: 308, y: 0 }]])
@@ -235,7 +237,7 @@ function placement(nodes, edges, hub) {
       hub,
     }
   }
-  if (nodes.length > 9 || edges.length > 14) {
+  if (nodes.length > 9 || edges.length > overviewLimit) {
     const size = Math.ceil(Math.sqrt(nodes.length))
     return {
       nodes: nodes.map((n, i) => ({ ...n, x: (i % size) * 316, y: Math.floor(i / size) * 156 })),
@@ -381,7 +383,7 @@ export function buildSequence(view, selection = '', all = false, narrow = false)
   const graph = neighborhood(view, selection)
   const local = new Set(view.nodes.map((n) => n.id))
   const internal = view.links.filter((e) => local.has(e.from) && local.has(e.to))
-  const dense = view.nodes.length > 9 || internal.length > 14
+  const dense = view.nodes.length > 9 || internal.length > overviewLimit
   const focused =
     !all &&
     graph.current &&
@@ -407,6 +409,7 @@ export function buildSequence(view, selection = '', all = false, narrow = false)
         (a.depth < 0 || b.depth < 0 || view.level === 'C2')
     }
     model.allEdges = completeRoutes(nested, model.edges, view.analysis)
+    model.focusRoutes = model.allEdges.length > overviewLimit
     const steps = expanded
       ? [{ added: model.nodes.map((n) => n.id), lines: model.edges.map(edgeKey) }]
       : buildSteps(model)
@@ -427,36 +430,39 @@ export function buildSequence(view, selection = '', all = false, narrow = false)
   return { model, steps, focused: !!focused, graph, expanded }
 }
 
-function nearbyRoute(from, to) {
-  if (!from || !to || from.frameKey !== to.frameKey) return false
-  if (from.kind === 'table' || to.kind === 'table') return false
-  const across = Math.abs(from.x - to.x)
-  const down = Math.abs(from.y - to.y)
-  return across < from.w + to.w && down < from.h + to.h
+// В обзоре раздела раскрытая ветка остаётся одним блоком. Внутренние
+// вызовы этой ветки видны при переходе в неё или выборе конкретного узла.
+function sectionOwners({ activeFrame: section, frames, nodes }) {
+  const children = new Map()
+  for (const frame of frames) {
+    if (frame.scope === section.key) children.set(frame.key, frame.key)
+    else if (children.has(frame.scope)) children.set(frame.key, children.get(frame.scope))
+  }
+  const owners = new Map()
+  for (const n of nodes) {
+    if (n.frameKey === section.key || (section.depth === 0 && n.depth < 0)) owners.set(n.id, n.id)
+    else if (children.has(n.frameKey)) owners.set(n.id, children.get(n.frameKey))
+  }
+  return owners
 }
 
-// Выбор блока подсвечивает соседей. Скрывать остальные связи можно только по кнопке.
+// Отбор связей включается явно при открытии списка объявлений файла.
 export function sectionRoutes(edges, layout, { filter = false, focus, audit } = {}) {
-  const section = layout?.activeFrame
-  if (!filter || !section || layout.frames.length < 2) return edges
-  const nodes = new Map(layout.nodes.map((n) => [n.id, n]))
-  const adjacent = (e) => e.source === focus || e.target === focus
-  const hasNeighbors = focus && edges.some(adjacent)
-  const overviewEdges = new Set(layout.edges)
+  if (!filter || !layout?.activeFrame) return edges
+  const selected = focus && layout.nodes.some((n) => n.id === focus)
+  if (!selected && layout.frames.length < 2) return edges
+  const owners = !selected && sectionOwners(layout)
+  const overviewEdges = !selected && new Set(layout.edges)
   return edges.filter((e) => {
     if (e.delta || edgeKey(e) === focus || e.items.some((l) => l.planned)) return true
     const mark = audit?.mark(e)
     if (mark?.issues.length || (audit?.filter && mark && !mark.dim)) return true
-    if (hasNeighbors) return adjacent(e)
+    if (selected) return e.source === focus || e.target === focus
     if (!overviewEdges.has(e)) return false
-    if (e.items.some((l) => l.type === 'ENTRY')) return true
-    const from = nodes.get(e.source)
-    const to = nodes.get(e.target)
-    const atRoot = section.depth === 0
-    const startsHere = from?.frameKey === section.key || (atRoot && from?.depth < 0)
-    const endsHere = to?.frameKey === section.key || (atRoot && to?.depth < 0)
-    if (startsHere && endsHere) return true
-    if (!startsHere && !endsHere) return nearbyRoute(from, to)
+    const from = owners.get(e.source)
+    const to = owners.get(e.target)
+    if (from === to) return false
+    if (from && to) return true
     // Внешние ключи за пределами области раскрываются при выборе таблицы.
     return !e.items.every((l) => l.type === 'FOREIGN_KEY')
   })
