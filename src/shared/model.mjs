@@ -65,12 +65,15 @@ const base = z.strictObject({
 })
 const plannedBlock = z.strictObject({
   id,
+  // Связь между блоками обозначает взаимодействие, владение задаём отдельно.
+  systemId: str(4096).optional(),
   name: str(64),
   description: z.string().max(2000),
   kind: z.enum([...Object.keys(kinds), 'person', 'component', 'class', 'method']).optional(),
 })
 const plan = z.strictObject({
   scope: str(2048),
+  showComponents: z.array(id).max(250).optional(),
   labels: z
     .array(z.strictObject({ id: str(4096), name: str(64), description: str(2000) }))
     .max(250)

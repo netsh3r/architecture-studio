@@ -1,4 +1,5 @@
-import { useEffect, useReducer, useRef } from 'react'
+import { useEffect, useLayoutEffect, useReducer, useRef } from 'react'
+import { followArchitecture } from './architecture-sync.mjs'
 import { validate } from '../shared/model.mjs'
 import { reconcile } from '../shared/reconcile.mjs'
 import { rememberRemoval } from '../shared/exclusions.mjs'
@@ -32,16 +33,26 @@ export async function request(url, body, signal, progress) {
   if (!res.ok) throw Object.assign(Error(data.error || 'Ошибка сервера'), { status: res.status })
   return data
 }
-export function useStudio() {
+export function useStudio(locked = false) {
   const s = useRef({ past: [], future: [], epoch: 0 }).current
   const [, draw] = useReducer((v) => v + 1, 0)
+  function readPending() {
+    if (s.pendingRead && !s.dirty && !s.locked && !s.reading) pull()
+  }
   async function pull() {
-    if (s.dirty || s.reading) return
+    if (s.dirty || s.locked || s.reading) {
+      s.pendingRead = true
+      return
+    }
+    s.pendingRead = false
     s.reading = true
     const version = s.version
     try {
       const data = await request('/model')
-      if (s.dirty || s.version !== version) return
+      if (s.dirty || s.locked || s.version !== version) {
+        s.pendingRead = true
+        return
+      }
       if (s.version !== data.version) {
         if (s.model) {
           s.past = [...s.past.slice(-99), s.model]
@@ -50,6 +61,9 @@ export function useStudio() {
         Object.assign(s, data)
         s.saved = data.model
         s.epoch++
+        draw()
+      } else if (s.snapshotRevision !== data.snapshotRevision) {
+        s.snapshotRevision = data.snapshotRevision
         draw()
       }
       if (s.error) {
@@ -61,13 +75,14 @@ export function useStudio() {
       draw()
     } finally {
       s.reading = false
+      readPending()
     }
   }
-  useEffect(() => {
-    pull()
-    const timer = setInterval(pull, 1000)
-    return () => clearInterval(timer)
-  }, [])
+  useLayoutEffect(() => {
+    s.locked = locked
+    readPending()
+  }, [locked])
+  useEffect(() => followArchitecture(projectId, pull), [])
   useEffect(() => {
     const warn = (e) => {
       if (s.dirty) {
@@ -109,6 +124,7 @@ export function useStudio() {
       s.error = e.message
     } finally {
       s.writing = false
+      readPending()
       draw()
     }
   }

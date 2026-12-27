@@ -65,6 +65,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.archSide:not([data-catalog='true']) .archSideRow button span:not(.badge) {
+  flex: 1;
+  text-align: left;
+}
+.archSide:not([data-catalog='true']) .archSideRow small {
+  white-space: nowrap;
+}
 .archSideRow svg {
   color: var(--muted);
 }
@@ -310,7 +317,8 @@
   background: var(--tint);
   box-shadow: 0 0 0 1px var(--accent);
 }
-.levelGraph .block .react-flow__handle {
+.levelGraph .block .react-flow__handle,
+.levelGraph .layerFrame .react-flow__handle {
   opacity: 0;
 }
 .levelGraph .block:hover {
@@ -1442,6 +1450,14 @@
   padding: 4px;
   justify-content: center;
 }
+/* Расширяем зону нажатия в поля рамки, сохраняя место для заголовка. */
+.levelGraph [data-overview] .layerFrame button.foldBranch {
+  --target: clamp(36px, var(--fold-size), 72px);
+  width: var(--target);
+  min-height: var(--target);
+  margin-top: max(-12px, calc((36px - var(--target)) / 2));
+  margin-left: max(-16px, calc(36px - var(--target)));
+}
 .layerFrame button small {
   justify-self: end;
   font-weight: 500;
@@ -1483,6 +1499,9 @@
 .mapBar .mapPath button:last-of-type {
   flex-shrink: 0;
 }
+.mapBar .mapPath:has(.planBadge) button:last-of-type {
+  flex-shrink: 1;
+}
 .mapBar .mapPath svg {
   flex-shrink: 0;
   color: var(--muted);
@@ -1510,6 +1529,16 @@
 .mapBar .mapPath::after {
   content: '';
   flex: 1;
+}
+.mapBar .planBadge {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--tint);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
 }
 .mapBar .mapPath button:first-child {
   margin-left: 0;

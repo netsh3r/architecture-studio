@@ -6,11 +6,21 @@ import { edgeKey } from '../shared/graph.mjs'
 import { SourceLine } from './Analysis.jsx'
 import { AutoTextarea } from './Controls.jsx'
 import { projectId } from './store.jsx'
-export function Inspector({ item, m, edit, pick, link, code, inspect, evidence }) {
+export function Inspector({ item, m, edit, pick, link, code, inspect, evidence, onDraft }) {
   const node = !!item.id
   const location = !node && evidence?.get(edgeKey(item))
-  const [v, set] = useState(item),
-    field = (key) => ({ value: v[key], onChange: (e) => set({ ...v, [key]: e.target.value }) })
+  const [draft, setDraft] = useState(null)
+  const hasDraft = draft !== null
+  const v = draft || item
+  const field = (key) => ({
+    value: v[key],
+    onChange: (e) => setDraft({ ...v, [key]: e.target.value }),
+  })
+  React.useLayoutEffect(() => {
+    if (!hasDraft) return
+    onDraft(true)
+    return () => onDraft(false)
+  }, [hasDraft, onDraft])
   const related = m.edges.filter((e) => [e.source, e.target].includes(item.id))
   const options = m.nodes.map((n) => (
     <option key={n.id} value={n.id}>
@@ -25,8 +35,10 @@ export function Inspector({ item, m, edit, pick, link, code, inspect, evidence }
           ? { ...m, nodes: m.nodes.map((n) => (n === item ? v : n)) }
           : { ...m, edges: m.edges.map((l) => (l === item ? v : l)) },
       )
-    )
+    ) {
+      setDraft(null)
       pick(node ? v.id : edgeKey(v))
+    }
   }
   const remove = () => {
     const remaining = {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { projectId, request } from './store.jsx'
 import { useAI } from './ModelPicker.jsx'
 import { takeConnection } from './modelPreferences.mjs'
-import { latestRequest, neighborhood, reconcileSelection } from './hierarchy.mjs'
+import { collapsedView, latestRequest, neighborhood, reconcileSelection } from './hierarchy.mjs'
 
 export const initial = { selection: '', position: 0, all: false, playing: false }
 export const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -83,6 +83,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
       visited.current.set(view.scope, { ...ready, selection: state.selection, all: state.all })
     const body = {
       scope,
+      presented: view?.presented ?? saved.presented,
       expanded: expanded ?? (view ? view.canvas?.levels.map((l) => l.id) : saved.expanded),
       action: build ? 'refresh' : action,
       builder: build ? builder : undefined,
@@ -197,7 +198,8 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
           explain: action === 'view' && !version,
           code: !!version && !!old.code,
         }))
-        currentModel.current = modelVersion
+        // Восстановленный индекс мог быть записан раньше внешней правки плана.
+        currentModel.current = action === 'restore' ? undefined : modelVersion
         if (result.architect?.settings) remember(result.architect.settings)
         setView(result)
         proposal?.done()
@@ -253,6 +255,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
         viewKey,
         JSON.stringify({
           scope: view.scope,
+          presented: view.presented,
           trail: view.trail.map((n) => n.id),
           expanded: view.canvas?.levels.map((l) => l.id),
           revealed: state.revealed,
@@ -266,6 +269,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
     }
   }, [
     view?.scope,
+    view?.presented,
     view?.preview,
     view?.canvas,
     state.selection,
@@ -293,6 +297,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
             action: 'sync',
             snapshot: 'accepted',
             scope: view.scope,
+            presented: view.presented,
             expanded: view.canvas?.levels.map((l) => l.id),
             trail: view.trail.map((n) => n.id),
           },
@@ -373,18 +378,8 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
     })
   }
   function collapse(frame) {
-    const closed = new Set([frame.key])
-    for (const l of view.canvas.levels) if (closed.has(l.scope)) closed.add(l.key)
-    const expanded = view.canvas.levels.filter((l) => !closed.has(l.key)).map((l) => l.id)
-    const inside = closed.has(view.scope)
-    load(
-      inside ? frame.scope : view.scope,
-      'view',
-      inside ? frame.id : state.selection,
-      false,
-      snapshot,
-      { expanded },
-    )
+    const { scope, selection, expanded } = collapsedView(view, frame, state.selection)
+    load(scope, 'view', selection, false, snapshot, { expanded })
   }
   return {
     view,

@@ -48,11 +48,16 @@ const levels = [
   ['C4', 'Код'],
 ]
 
-export function LevelNavigation({ data }) {
+export function LevelNavigation({ data, onNavigate }) {
   const { view, busy, visit, inspect } = data
   function select(level) {
+    onNavigate?.()
     if (level === 'C1') return data.overview('@context')
     if (level === 'C2') return data.overview('')
+    if (level === 'C3' && view.systemId) {
+      const target = view.trail[2]?.id || view.nodes.find((node) => node.child)?.child
+      if (target) return visit(target)
+    }
     if (level === 'C3' && view.trail[2] && view.trail[2].id !== '@support')
       return data.overview(view.trail[2].id)
     inspect('destinations', { level })
@@ -289,7 +294,7 @@ export function Outline({ data }) {
             title={n.source?.file || n.name}
             onClick={() => {
               if (finding) return visit(n.scope, n.id)
-              if (n.kind === 'area') return visit(n.id)
+              if (n.contextSystem || n.kind === 'area') return visit(n.id)
               pick(n.id)
               if (n.kind === 'table') data.inspect('links', { id: n.id })
             }}
@@ -316,7 +321,7 @@ export function Outline({ data }) {
             <Tool
               icon={ChevronRight}
               label={
-                (view.design
+                (view.design || n.contextSystem
                   ? 'Открыть'
                   : n.tableCount
                     ? 'Открыть таблицы'
@@ -328,7 +333,7 @@ export function Outline({ data }) {
               }
               disabled={!!busy}
               onClick={() => {
-                visit(n.id)
+                visit(n.child || n.id)
               }}
             />
           )}
@@ -1072,7 +1077,7 @@ export function Connections({ data }) {
           <p>{node.description || view.analysis?.blocks.find((b) => b.id === node.id)?.purpose}</p>
           <Line source={node.source} data={data} />
           {node.expandable && (
-            <button className="primary" onClick={() => visit(node.id)}>
+            <button className="primary" onClick={() => visit(node.child || node.id)}>
               {view.design
                 ? 'Открыть блок'
                 : node.tableCount

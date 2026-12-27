@@ -8,6 +8,7 @@ import { buildHierarchy, hierarchyView, searchHierarchy } from '../src/server/hi
 import { groundedAnswer } from '../src/server/architecture-ai.mjs'
 import { rulesFor } from '../src/server/rules.mjs'
 import {
+  collapsedView,
   latestRequest,
   neighborhood,
   overview,
@@ -529,6 +530,235 @@ test('Схема показывает малый граф целиком и пе
   )
 })
 
+test('C1 по документации сохраняет участников и связи на общем холсте до C4', async (t) => {
+  const { p, request } = await project(t, { 'README.md': '# Проект' })
+  const model = JSON.parse(await readFile(p.file, 'utf8'))
+  model.plans = [
+    {
+      scope: '@canvas:@context',
+      nodes: [
+        { id: 'owner', name: 'Владелец', kind: 'person', description: '' },
+        { id: 'mail', name: 'Почта', kind: 'external', description: '' },
+      ],
+      edges: [
+        { source: '@plan:owner', target: '@system', label: 'Вход' },
+        { source: '@system', target: '@plan:mail', label: '' },
+        { source: '@plan:mail', target: '@plan:owner', label: 'Код' },
+      ],
+    },
+  ]
+  await writeFile(p.file, JSON.stringify(model))
+
+  const context = await request({ scope: '@context' })
+  const closed = frameAt(buildSequence(context), Infinity)
+  const contextEdges = closed.edges.map((edge) => [edge.source, edge.target])
+  assert.equal(contextEdges.length, 3)
+  let view = await request()
+  for (const level of ['C2', 'C3', 'C4']) {
+    assert.equal(view.level, level)
+    const opened = frameAt(buildSequence(view), Infinity)
+    assert.equal(opened.frames[0].id, '@system')
+    const outside = opened.nodes.filter((n) => n.depth === -1)
+    const outsideIds = outside.map((n) => n.id)
+    const connections = opened.edges.map((edge) => [edge.source, edge.target])
+    assert.deepEqual(outsideIds, ['@plan:owner', '@plan:mail'])
+    assert.deepEqual(connections, contextEdges)
+    if (level === 'C4') break
+    view = await request({ scope: view.nodes.find((n) => n.expandable).id })
+  }
+})
+
+async function deviceProject(t) {
+  const { p, request } = await project(t, { 'README.md': '# Проект' })
+  const model = JSON.parse(await readFile(p.file, 'utf8'))
+  const clients = ['phone', 'web']
+  const clientStores = clients.map((id) => ({
+    id: id + '_db',
+    systemId: '@plan:' + id,
+    name: 'База ' + id,
+    kind: 'database',
+    description: '',
+  }))
+  model.plans = [
+    {
+      scope: '@canvas:@context',
+      nodes: [{ id: 'owner', name: 'Владелец', kind: 'person', description: '' }],
+      edges: clients.map((id) => ({
+        source: '@plan:owner',
+        target: '@plan:' + id,
+        label: 'Вход',
+      })),
+    },
+    {
+      scope: '@canvas:',
+      nodes: [
+        { id: 'phone', name: 'Телефон', kind: 'mobile', description: '' },
+        { id: 'web', name: 'Веб', kind: 'client', description: '' },
+        { id: 'api', name: 'Сервер', kind: 'service', description: '' },
+        ...clientStores,
+      ],
+      edges: clients.flatMap((id) => [
+        { source: '@plan:' + id, target: '@plan:' + id + '_db', label: 'Запись' },
+        { source: '@plan:' + id, target: '@plan:api', label: 'Обмен' },
+      ]),
+    },
+    {
+      scope: '@canvas:@plan:phone',
+      labels: [{ id: '@plan:phone', name: 'Flutter', description: 'Клиент для телефона' }],
+      nodes: [],
+      edges: [],
+    },
+  ]
+  return { p, request, model, clients }
+}
+
+function deviceComponents(client) {
+  const app = '@plan:' + client
+  const names = Array.from({ length: 7 }, (_, index) => client + '_' + index)
+  const ids = names.map((name) => '@plan:' + name)
+  const steps = ids.slice(1).map((target, index) => ({
+    source: ids[index],
+    target,
+    label: 'Шаг',
+  }))
+  return {
+    scope: '@canvas:@components:' + app,
+    nodes: names.map((id) => ({ id, name: id, kind: 'component', description: '' })),
+    edges: [
+      ...steps,
+      { source: '@plan:owner', target: ids[0], label: 'Вход' },
+      { source: ids[5], target: app + '_db', label: 'Запись' },
+      { source: ids[6], target: '@plan:api', label: 'Обмен' },
+    ],
+  }
+}
+
+test('Отдельные системы C1 сохраняют входы владельца без дублей на C2', async (t) => {
+  const { p, request, model, clients } = await deviceProject(t)
+  await writeFile(p.file, JSON.stringify(model))
+
+  const context = await request({ scope: '@context' })
+  const applications = await request()
+  assert.equal(context.planOnly, true)
+  assert.equal(applications.planOnly, true)
+  const closed = frameAt(buildSequence(context), Infinity)
+  const opened = frameAt(buildSequence(applications), Infinity)
+  assert.equal(closed.nodes.length, 3)
+  assert.equal(closed.edges.length, 2)
+  assert.equal(opened.edges.length, 6)
+  for (const client of clients) {
+    const id = '@plan:' + client
+    assert.ok(closed.nodes.some((n) => n.id === id && n.contextSystem))
+    assert.equal(opened.nodes.filter((n) => n.id === id).length, 1)
+    assert.ok(opened.edges.some((e) => e.source === '@plan:owner' && e.target === id))
+    assert.equal(neighborhood(applications, id).inputs[0].name, 'Владелец')
+    assert.ok(applications.nodes.find((n) => n.id === id).expandable)
+
+    const device = await request({ scope: id })
+    const diagram = frameAt(buildSequence(device), Infinity)
+    assert.equal(device.level, 'C2')
+    assert.equal(device.trail.at(-1).name, context.nodes.find((n) => n.id === id).name)
+    assert.deepEqual(
+      device.nodes.map((n) => n.id),
+      [id, id + '_db'],
+    )
+    assert.equal(diagram.frames[0].key, id)
+    assert.equal(new Set(diagram.nodes.map((n) => n.id)).size, 5)
+    assert.equal(diagram.edges.length, 4)
+    assert.ok(diagram.nodes.some((n) => n.contextSystem && n.id !== id && n.expandable))
+    assert.equal(diagram.nodes.find((n) => n.id === '@plan:api').depth, -1)
+    const synced = await request({ action: 'sync', scope: id, trail: ['@context', id] })
+    assert.equal(synced.scope, id)
+  }
+  const phone = await request({ scope: '@plan:phone' })
+  assert.equal(phone.nodes[0].name, 'Flutter')
+  assert.equal(phone.canvas.links.find((l) => l.from === '@plan:owner').toName, 'Flutter')
+
+  const [first] = phone.canvas.levels
+  const both = await request({ scope: '@plan:web', expanded: [first.id] })
+  const levels = both.canvas.levels
+  assert.deepEqual(
+    levels.map((level) => level.key),
+    ['@plan:phone', '@plan:web'],
+  )
+  const expanded = levels.map((level) => level.id)
+  const synced = await request({ action: 'sync', scope: '@plan:phone', expanded })
+  for (const view of [both, synced]) {
+    const diagram = buildSequence(view).model
+    assert.equal(diagram.activeFrame.key, view.scope)
+    assert.equal(diagram.frames.length, 2)
+    assert.equal(diagram.nodes.length, 6)
+    assert.equal(new Set(diagram.nodes.map((n) => n.id)).size, 6)
+    assert.equal(diagram.edges.length, 6)
+    for (const client of clients) {
+      const id = '@plan:' + client
+      const store = diagram.nodes.find((n) => n.id === id + '_db')
+      assert.equal(store.frameKey, id)
+      assert.ok(diagram.edges.some((e) => e.source === id && e.target === store.id))
+    }
+  }
+
+  const [mobileFrame, webFrame] = levels
+  assert.deepEqual(collapsedView(both, mobileFrame, '@plan:web_db'), {
+    scope: '@plan:web',
+    selection: '@plan:web_db',
+    expanded: [webFrame.id],
+  })
+  assert.deepEqual(collapsedView(both, webFrame, '@plan:web_db'), {
+    scope: '@plan:phone',
+    selection: '',
+    expanded: [mobileFrame.id],
+  })
+  assert.deepEqual(collapsedView(phone, first, ''), {
+    scope: '@context',
+    selection: '@plan:phone',
+    expanded: [],
+  })
+})
+
+test('Два плана C3 открываются вместе и не отменяют ручное сворачивание', async (t) => {
+  const { p, request, model, clients } = await deviceProject(t)
+  await writeFile(p.file, JSON.stringify(model))
+  const snapshot = 'accepted'
+  const phone = await request({ action: 'view', snapshot, scope: '@plan:phone' })
+  assert.equal(phone.nodes[0].child, undefined)
+
+  model.plans[0].showComponents = clients
+  model.plans.push(...clients.map(deviceComponents))
+  await writeFile(p.file, JSON.stringify(model))
+  const sync = await request({ action: 'sync', snapshot, scope: phone.scope })
+  const fresh = await request({ action: 'restore', snapshot, scope: '@context' })
+  for (const view of [sync, fresh]) {
+    assert.equal(view.level, 'C3')
+    assert.equal(view.canvas.levels.length, 4)
+    for (const narrow of [false, 'small']) {
+      const diagram = buildSequence(view, '', false, narrow).model
+      assert.equal(diagram.nodes.length, 18)
+      assert.equal(diagram.edges.length, 18)
+      const pairs = new Set(diagram.edges.map((e) => e.source + ' → ' + e.target))
+      assert.equal(pairs.size, 18)
+      for (const plan of model.plans.slice(-2)) {
+        for (const { source, target } of plan.edges) {
+          assert.ok(pairs.has(source + ' → ' + target), source + ' → ' + target)
+        }
+      }
+    }
+  }
+
+  const expanded = sync.canvas.levels.map((frame) => frame.id)
+  const parent = await request({ action: 'view', snapshot, scope: phone.scope, expanded })
+  const store = neighborhood(parent, '@plan:phone_db')
+  const sources = store.inputs.map((input) => input.id)
+  assert.deepEqual(sources, ['@plan:phone_5'])
+  assert.equal(buildSequence(parent).model.edges.length, 18)
+
+  const web = sync.canvas.levels.find((frame) => frame.id === '@plan:web')
+  const closed = collapsedView(sync, web, '')
+  const next = await request({ action: 'sync', snapshot, presented: sync.presented, ...closed })
+  assert.equal(next.canvas.levels.length, 3)
+  assert.equal(buildSequence(next).model.edges.length, 12)
+})
+
 test('C1 содержит границу системы, вход и внешние вызовы, раскрытие не изменяет ручную схему', async (t) => {
   const { request, view, p } = await project(t, {
     ...example,
@@ -537,6 +767,7 @@ test('C1 содержит границу системы, вход и внешн�
   const saved = await readFile(p.file, 'utf8')
   const context = await request({ scope: '@context' })
   assert.equal(context.level, 'C1')
+  assert.equal(context.planOnly, false)
   assert.deepEqual(
     context.nodes.map((n) => n.kind),
     ['person', 'system', 'external'],
@@ -638,6 +869,26 @@ test('Стрелка между колонками огибает карточк
   assert.ok(path.includes(' Q'))
   assert.ok(x > middle.x - middle.w && x < middle.x + middle.w)
   assert.ok(y >= middle.y + middle.h + 10)
+})
+
+test('Занятый выход C3 не уводит стрелку за соседнюю карточку', () => {
+  const trial = { id: 'trial', x: 0, y: 118, w: 78, h: 41 }
+  const plan = { ...trial, id: 'plan', y: 0 }
+  // От проверки покупки уже идёт стрелка к прогнозу через верхний выход.
+  const forecast = [
+    { x: 0, y: 72 },
+    { x: 0, y: 61 },
+    { x: 184, y: 61 },
+    { x: 184, y: 72 },
+  ]
+  const tracks = [forecast]
+  routeNested(trial, plan, [trial, plan], [], tracks)
+  const route = tracks[1]
+  assert.ok(route)
+  for (const point of route) {
+    const withinWidth = Math.abs(point.x - plan.x) < plan.w
+    if (withinWidth) assert.ok(point.y > plan.y + plan.h)
+  }
 })
 
 test('Большой уровень раскрывается целиком без страниц, наложений и посторонних узлов', () => {

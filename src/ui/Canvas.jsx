@@ -36,7 +36,7 @@ import {
 } from 'lucide-react'
 import { kinds } from '../shared/model.mjs'
 import { edgeKey } from '../shared/graph.mjs'
-import { nestedRoutes, routeLink } from '../diagram/routing.mjs'
+import { nestedRoutes, outerLane, routeLink } from '../diagram/routing.mjs'
 import { sectionRoutes } from './hierarchy.mjs'
 import { branchViewport, catalogViewport, restoreViewport } from './nested.mjs'
 import { Mark, Review } from './Review.jsx'
@@ -152,6 +152,8 @@ const nodeTypes = {
       data-long={frame.header >= 92 || undefined}
       data-current={frame.current || undefined}
     >
+      <Handle type="target" position={Position.Left} />
+      <Handle type="source" position={Position.Right} />
       <button
         type="button"
         className="nopan nodrag foldBranch"
@@ -292,6 +294,19 @@ function FrameBus({ bus, style, inspect, direction }) {
   )
 }
 
+function labelLimit(p) {
+  const { contextWidth, branch, singleColumn, tall, crowded } = p.data
+  if (contextWidth != null) {
+    const available = Math.floor((contextWidth - 36) / 9)
+    return available >= p.label?.length ? available : 0
+  }
+  if (branch) return singleColumn ? 26 : 9
+  if (tall) return crowded ? 10 : 16
+  if (Math.abs(p.sourceY - p.targetY) >= 70) return 16
+  const gap = Math.abs(p.targetX - p.sourceX)
+  return Math.max(4, Math.min(16, Math.floor((gap - 36) / 8)))
+}
+
 function Link(p) {
   const audit = React.useContext(Review)
   const badge = audit?.mark(p.id)
@@ -306,16 +321,8 @@ function Link(p) {
     (trace ? wiring.trace : wiring?.arm) ||
     p.data.busRoute ||
     (p.data.branch ? branchPath(p) : routeLink(p))
-  const gap = Math.abs(p.targetX - p.sourceX)
-  const short = !p.data.tall && Math.abs(p.sourceY - p.targetY) < 70
-  const limit = p.data.branch
-    ? p.data.singleColumn
-      ? 26
-      : 9
-    : short
-      ? Math.max(4, Math.floor((gap - 36) / 8))
-      : 16
-  const text = p.label || ''
+  const limit = labelLimit(p)
+  const text = limit ? p.label || '' : ''
   const label = text.length > limit ? text.slice(0, limit - 1) + '…' : text
   const packets = p.data.streams?.filter((stream) => stream.line === p.id) || [{}]
   const color = packets[0]?.color || 'var(--accent)'
@@ -477,6 +484,8 @@ function blockClass(node, active, problem) {
   return active.issue ? 'lit warning' : 'lit'
 }
 
+export const StageFocus = React.createContext(null)
+
 export function Canvas({
   m: model,
   layout,
@@ -498,6 +507,10 @@ export function Canvas({
   onPerson,
   children,
 }) {
+  const generation = React.useContext(StageFocus)
+  const phaseFor = (id, original) => {
+    if (generation?.ids.has(id) || generation?.ids.has(original)) return generation.phase
+  }
   const graph = React.useRef(null)
   const camera = useMemo(() => {
     if (!cameraKey) return
@@ -584,6 +597,7 @@ export function Canvas({
         'data-change': n.delta,
         'data-context': n.context && n.id !== '@empty' ? 'true' : undefined,
         'data-writing': active?.writing === n.id || undefined,
+        'data-generating': phaseFor(n.id, n.originalId),
       },
       position: point(n, tall),
       data: { n, tall, language: active?.languages?.get(n.id), diagram: !!layout },
@@ -598,10 +612,16 @@ export function Canvas({
     }))
     if (layout?.frames) {
       const frames = layout.frames.map((frame, i) => ({
-        id: '@layer:' + i,
+        id: frame.id,
         type: 'level',
+        initialWidth: frame.width,
+        initialHeight: frame.height,
+        handles: frameHandles(frame),
         data: { frame, collapse, visit: activateFrame },
-        domAttributes: { 'data-writing': active?.writing === frame.key || undefined },
+        domAttributes: {
+          'data-writing': active?.writing === frame.key || undefined,
+          'data-generating': phaseFor(frame.key, frame.id),
+        },
         position: { x: frame.x, y: frame.y },
         style: { width: frame.width, height: frame.height, pointerEvents: 'none' },
         zIndex: i - layout.frames.length,
@@ -625,6 +645,7 @@ export function Canvas({
     destination,
     peopleBlocks,
     layout,
+    generation,
     collapse,
     activateFrame,
   ])
@@ -705,10 +726,10 @@ export function Canvas({
       audit,
     })
   }, [canFocusRoutes, allRoutes, neighborhood.edges, layout, focus?.id, sel, audit])
-  const wiring = useMemo(
-    () => (layout?.frames ? nestedRoutes(visible, bounds, layout.frames) : null),
-    [visible, bounds, layout?.frames],
-  )
+  const wiring = useMemo(() => {
+    if (!layout?.frames && !layout?.reserve) return null
+    return nestedRoutes(visible, bounds, layout.frames || [])
+  }, [visible, bounds, layout?.frames, layout?.reserve])
   const edges = useMemo(() => {
     const boxes = [...bounds.values()]
     const singleColumn = tall && layout?.compact && boxes.every((box) => box.x === boxes[0].x)
@@ -755,8 +776,6 @@ export function Canvas({
           : peers.indexOf(e) + (back && e.source > e.target ? back.length : 0)
         const count = peers.length + (back?.length || 0)
         const spacing = Math.min(28, 64 / Math.max(1, count - 1))
-        const limit = singleColumn ? 26 : tall && m.nodes.length > 4 ? 10 : 16
-        const shortLabel = e.label.length > limit ? e.label.slice(0, limit - 1) + '…' : e.label
         return {
           ...e,
           type: 'stream',
@@ -767,6 +786,8 @@ export function Canvas({
             arrow,
             observed: Boolean(e.proof),
             branch: layout?.compact,
+            contextWidth: layout?.reserve && wire?.arm?.[3],
+            crowded: m.nodes.length > 4,
             singleColumn,
             both: e.both,
             tall,
@@ -812,7 +833,7 @@ export function Canvas({
           label:
             wire?.bus || (bundled && hot) || (layout?.frames && (!e.caption || layout.narrow))
               ? ''
-              : shortLabel,
+              : e.label,
           labelStyle: { fontSize: layout ? 16 : 14, fontWeight: 500, fill: 'var(--muted)' },
           labelBgStyle: { fill: 'var(--paper)' },
           labelBgPadding: [6, 4],
@@ -844,19 +865,30 @@ export function Canvas({
         .filter((n) => !n.overflow || !automatic)
         .map((n) => ({ ...point(n, tall), w: n.w || 212, h: n.h || 88 }))
       const outer = layout.frames?.[0] || layout.reserve
-      if (outer) points.push(outer)
+      if (layout.frames?.length) points.push(...layout.frames)
+      else if (outer) points.push(outer)
       const x = Math.min(...points.map((p) => p.x)),
         y = Math.min(...points.map((p) => p.y))
       const width = Math.max(...points.map((p) => p.x + p.w)) - x
       const height = Math.max(...points.map((p) => p.y + p.h)) - y
       const host = graph.current
       if (!host?.clientWidth || !host.clientHeight) return
+      // Проходы обратных стрелок масштабируются вместе с холстом, поля окна — нет.
+      const widthWithRoutes = outer?.stacked ? width + 2 * outerLane : width
+      const sideSpace = outer && host.clientWidth > 800 ? 50 : 26
+      const paddingX = outer?.stacked ? 16 : sideSpace
+      const shortStage = generation && host.clientHeight < 480
+      const margin = outer ? 136 : 144
+      const centerOffset = outer ? 12 : 0
+      const controls = shortStage ? 72 : margin
+      const offsetY = shortStage ? 24 : centerOffset
+      const keepReadable = !generation && automatic === true && !outer && !layout.horizontal
       let zoom = Math.max(
-        automatic === true && !outer && !layout.horizontal ? 0.82 : 0.03,
+        keepReadable ? 0.82 : 0.03,
         Math.min(
           1.12,
-          (host.clientWidth - (outer && host.clientWidth > 800 ? 50 : 26)) / width,
-          (host.clientHeight - (outer ? 136 : 144)) / height,
+          (host.clientWidth - paddingX) / widthWithRoutes,
+          (host.clientHeight - controls) / height,
         ),
       )
       const frame = layout.activeFrame
@@ -868,7 +900,9 @@ export function Canvas({
       // На большом холсте сохраняем читаемым открытый блок. Весь граф
       // остаётся доступен панорамированием и по кнопке «Вписать в окно».
       const selectedOverview = frame?.depth === 0 && layout.frames.length > 1 && selected
-      if (automatic === true && (frame?.depth > 0 || selectedOverview) && zoom < 0.48) {
+      const comparingSystems = layout.frames?.filter((item) => item.depth === 0).length > 1
+      const focusBranch = !comparingSystems && (frame?.depth > 0 || selectedOverview)
+      if (automatic === true && focusBranch && zoom < 0.48) {
         // Показываем родителя целиком, только если для этого не придётся мельчить текст.
         const parent = layout.frames.find((section) => section.key === frame.scope)
         if (parent && frame.depth > 1) {
@@ -909,7 +943,7 @@ export function Canvas({
       const py = focus ? point(center, tall).y + 44 : y + height / 2
       flow?.setViewport({
         x: host.clientWidth / 2 - px * zoom,
-        y: host.clientHeight / 2 - py * zoom - (outer ? 12 : 0),
+        y: host.clientHeight / 2 - py * zoom - offsetY,
         zoom,
       })
       return
@@ -979,11 +1013,11 @@ export function Canvas({
           }
           return restoreCamera(camera)
         }
-        // У C1 и C2 общая область. Сохранённая камера нужна при загрузке
-        // проекта, но не должна подменять текущую в момент раскрытия.
+        // Только общий C2 использует те же координаты, что и контекст.
+        const sharedOverview = (model) => model?.frames?.length === 1 && model.frames[0].key === ''
         if (
-          (previous?.reserve && layout.frames?.length === 1) ||
-          (layout.reserve && previous?.frames?.length === 1)
+          (previous?.reserve && sharedOverview(layout)) ||
+          (layout.reserve && sharedOverview(previous))
         )
           return
         // Карточку базы удерживаем и при первом раскрытии с общего плана C2.
@@ -1189,6 +1223,7 @@ export function Canvas({
         layout?.frames
           ? {
               visibility: camera && !flow ? 'hidden' : undefined,
+              '--fold-size': Math.ceil(2400 / Math.max(1, percent)) + 'px',
               '--label-size':
                 Math.min(23, Math.max(16, Math.ceil(1300 / Math.max(1, percent)))) + 'px',
             }

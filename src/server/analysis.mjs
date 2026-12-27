@@ -150,9 +150,13 @@ function includeFailureSources(index, code, http) {
   return [...sources, ...code.filter(({ file }) => !required.has(file))].slice(0, 32)
 }
 
+export function isProjectDocument(file) {
+  return documentation.test(file) && !infrastructure.test(file)
+}
+
 export function analysisDocument(index, file) {
   const entry = index.entries.get(file)
-  if (!entry || !documentation.test(file) || infrastructure.test(file)) {
+  if (!entry || !isProjectDocument(file)) {
     throw Error('Документ не найден в индексе проекта.')
   }
   return excerpt(entry, 'document', () => true)

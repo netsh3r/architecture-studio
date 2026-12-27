@@ -24,7 +24,7 @@ import {
   Radio,
 } from 'lucide-react'
 import { projectId, request } from './store.jsx'
-import { Canvas, Tool } from './Canvas.jsx'
+import { Canvas, StageFocus, Tool } from './Canvas.jsx'
 import { ScanProgress } from './Scan.jsx'
 import { download } from './Source.jsx'
 import { edgeKey } from '../shared/graph.mjs'
@@ -154,7 +154,8 @@ function BuildPanel({ data, plan, frame, position, running, choose, showCode }) 
   const last = plan.steps.length - 1
   const full = position === last
   const ref = frame.current?.items[0]?.refs[0]?.source
-  const current = view.canvas && !data.state.selection ? null : plan.graph.current
+  const overview = view.canvas && !view.systemId && !data.state.selection
+  const current = overview ? null : plan.graph.current
   const seek = (position) => change({ position, playing: false })
   return (
     <section className="mapSteps" aria-label="Построение схемы">
@@ -226,7 +227,9 @@ function BuildPanel({ data, plan, frame, position, running, choose, showCode }) 
                 <span>{current.name}</span>
                 <ChevronRight />
               </button>
-              {current.sourceName && <small>В индексе · {current.sourceName}</small>}
+              {current.sourceName && !current.planned && (
+                <small>В индексе · {current.sourceName}</small>
+              )}
               {current.planned && <small>В плане · в коде не подтверждено</small>}
               {current.description && <p>{current.description}</p>}
               {current.delta !== 'removed' && <Line data={data} source={current.source} />}
@@ -416,6 +419,12 @@ function MovableGraph({
   )
 }
 
+function reviewLabel(view, deferred) {
+  if (view.outdated) return 'Новые изменения'
+  if (view.preview) return 'Предпросмотр'
+  return deferred ? 'Отложено' : 'Изменения'
+}
+
 export function MapLevel({ data, edit, report }) {
   const { view, state, change, inspect, busy, visit, dialog } = data
   const { selection, all, playing } = state
@@ -477,7 +486,8 @@ export function MapLevel({ data, edit, report }) {
     (!target.selection || selection === target.selection)
       ? latest
       : null
-  const [open, toggle] = useState(() => innerWidth > 760 || !!view.design)
+  const generation = React.useContext(StageFocus)
+  const [open, toggle] = useState(() => !generation && (innerWidth > 760 || !!view.design))
   const [wide, resize] = useState(false)
   function focusChange(id) {
     pin(id)
@@ -606,7 +616,8 @@ export function MapLevel({ data, edit, report }) {
     if (draft) return toggle(true)
     if (!view.design && !node.outside && node.delta !== 'removed') {
       // Открытие панели до загрузки таблиц сдвигает карточку из-под курсора.
-      if (!node.tableCount) toggle(true)
+      const opensBranch = node.contextSystem || node.child
+      if (!node.tableCount && !opensBranch) toggle(true)
       if (mode === 'changes') select('build')
     }
     if (node.parentScope !== undefined) {
@@ -619,7 +630,7 @@ export function MapLevel({ data, edit, report }) {
     if (node.delta === 'removed') return select('changes')
     if (node.outside) return node.source ? inspect('code', node.source) : select('changes')
     if (node.expandable || (node.kind === 'file' && !node.body && !node.planned))
-      return visit(node.id)
+      return visit(node.child || node.id)
     data.pick(node.id)
     if (following) follow(false)
     inspect('links', { id })
@@ -717,6 +728,14 @@ export function MapLevel({ data, edit, report }) {
               </React.Fragment>
             ),
           )}
+          {view.planOnly && (
+            <span
+              className="planBadge"
+              title="Архитектура в плане. В подключённой папке пока только документация."
+            >
+              Без кода
+            </span>
+          )}
         </div>
         {fileModes && (
           <div className="fileModes" role="group" aria-label="Вид файла">
@@ -779,18 +798,10 @@ export function MapLevel({ data, edit, report }) {
               if (!view.preview || view.outdated) data.review()
             }}
             title="Посмотреть изменения"
-            aria-label="Посмотреть изменения"
+            aria-label={reviewLabel(view, data.deferred) + ' ' + (view.review.files.length || '')}
           >
             <GitCompareArrows />
-            <span>
-              {view.outdated
-                ? 'Новые изменения'
-                : view.preview
-                  ? 'Предпросмотр'
-                  : data.deferred
-                    ? 'Отложено'
-                    : 'Изменения'}
-            </span>
+            <span>{reviewLabel(view, data.deferred)}</span>{' '}
             {!!view.review.files.length && <b>{view.review.files.length}</b>}
           </button>
         )}

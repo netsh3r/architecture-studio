@@ -8,7 +8,9 @@ import { validate } from './src/shared/model.mjs'
 import { schemaCatalog } from './src/shared/schema.mjs'
 import { syntaxTokens } from './src/server/syntax.mjs'
 import { schedule } from './src/server/watch.mjs'
+import { architectureChanged, streamArchitecture } from './src/server/architecture-events.mjs'
 import { pretty } from './src/shared/scaffold.mjs'
+import { codeAction } from './src/server/generation/session.mjs'
 import { modelOptions, suggest } from './src/server/assistant.mjs'
 import { inspectBatch } from './src/server/inspection.mjs'
 import { rulesFor, rulesPath } from './src/server/rules.mjs'
@@ -79,6 +81,7 @@ function save({ model }, target = file) {
   const tmp = target + '.' + process.pid + '.tmp'
   writeFileSync(tmp, pretty(validate(model)), { flag: 'w', mode: 0o600 })
   renameSync(tmp, target)
+  architectureChanged(target)
   return current(target)
 }
 async function streamBuild(res, project, url, body) {
@@ -96,6 +99,17 @@ async function streamBuild(res, project, url, body) {
   }
   progress.summaryOnly = body.summaryOnly === true
   try {
+    if (url === '/code-stage') {
+      const result = await codeAction(project, body, {
+        emit,
+        signal: job.signal,
+        settings: { engine: body.engine, effort: body.effort },
+        current: () => current(project.file),
+        refresh: () => refresh(project, true),
+      })
+      emit({ result })
+      return res.end()
+    }
     const result =
       url === '/projects'
         ? await openProject(body.folder, progress)
@@ -131,6 +145,13 @@ createServer(async (req, res) => {
         .end(body)
     }
     if (req.method === 'GET' && req.url === '/models') return send(await modelOptions())
+    const events = req.url.match(/^\/architecture-events(?:\?project=([a-f0-9]{20}))?$/)
+    if (req.method === 'GET' && events) {
+      if (req.headers.origin && req.headers.origin !== 'http://' + host)
+        return send({ error: 'Запрос отклонён' }, 403)
+      const owner = events[1] && (await byId(events[1], true))
+      return streamArchitecture(owner?.file ?? file, res)
+    }
     const projectKey = req.headers['x-kontur-project']
     const project = projectKey
       ? await byId(projectKey, req.url === '/model' || req.url === '/hierarchy')
@@ -138,6 +159,7 @@ createServer(async (req, res) => {
     if (req.method === 'GET' && req.url === '/model')
       return send({
         ...current(project?.file),
+        snapshotRevision: project?.snapshotRevision,
         root: project?.root,
         rulesPath: project && rulesPath,
       })
@@ -164,6 +186,9 @@ createServer(async (req, res) => {
       if (raw.length > 1500000) throw Error('Слишком большая модель')
     }
     const body = JSON.parse(raw)
+    if (project && req.url === '/code-stage') {
+      return await streamBuild(res, project, req.url, body)
+    }
     if (
       body.progress &&
       (req.url === '/projects' ||

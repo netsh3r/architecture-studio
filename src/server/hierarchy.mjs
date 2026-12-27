@@ -1,6 +1,16 @@
 import { basename } from 'node:path'
 import { createHash } from 'node:crypto'
-import { withManualPlan, plannedClass } from './plan-layer.mjs'
+import {
+  componentPlan,
+  componentScope,
+  plannedClass,
+  plannedContext,
+  plannedLinkId,
+  systemBoundaryId,
+  systemCanvas,
+  systemLevel,
+  withManualPlan,
+} from './plan-layer.mjs'
 import { rulesFor } from './rules.mjs'
 import { databaseCatalog } from './tables.mjs'
 import { areasFor, localAreas } from './table-areas.mjs'
@@ -458,6 +468,14 @@ function tableDetails(map, areas, catalog) {
   return catalog.map((table) => ({ ...table, relations: relations.get(table.id) }))
 }
 
+export function contextSystem(map, scope) {
+  if (!map.context || !map.plan) return
+  const detail = scope.startsWith('@components:')
+  const id = detail ? scope.slice('@components:'.length) : scope
+  if (!id.startsWith('@plan:') || (detail && !componentPlan(map, id))) return
+  return slice(map, '@context').nodes.find((n) => n.contextSystem && n.id === id)
+}
+
 // Для экрана возвращаем только один уровень. Межуровневые переходы сохраняют обе строки вызова.
 function localView(map, scope = '') {
   const planned = plannedClass(map, scope)
@@ -474,6 +492,20 @@ function localView(map, scope = '') {
       links: [],
     }
   }
+  const system = contextSystem(map, scope)
+  if (system) {
+    if (scope === system.id) return systemLevel(map, slice(map, ''), system)
+    const parent = slice(map, system.id)
+    const app = parent.nodes.find((node) => node.id === system.id)
+    return {
+      ...parent,
+      scope,
+      level: 'C3',
+      trail: [...parent.trail, { id: scope, name: app.name }],
+      nodes: [],
+      links: [],
+    }
+  }
   if (scope === '@context') {
     const view = slice(map, '')
     const person = map.context?.nodes.find((n) => n.kind === 'person')
@@ -484,10 +516,10 @@ function localView(map, scope = '') {
     )
     return {
       ...view,
-      ...map.context,
+      ...plannedContext(map, view),
       // Только геометрия следующего уровня, без исходников и ссылок на методы.
       outline: {
-        nodes: view.nodes.map(({ id, kind }) => ({ id, kind })),
+        nodes: view.nodes.map(({ id, kind, planned }) => ({ id, kind, planned })),
         links: [
           ...entries.map((n) => ({ from: person.id, to: n.id, type: 'ENTRY', count: 1 })),
           ...view.links.map(({ from, to, type, count }) => ({ from, to, type, count })),
@@ -732,6 +764,9 @@ function localView(map, scope = '') {
     nodes,
     links,
     languages: map.languages,
+    planOnly:
+      !!map.plan?.details.some((plan) => plan.scope.startsWith('@canvas:') && plan.nodes.length) &&
+      map.files.every((file) => file.language === 'Markdown' || file.language === 'Text'),
     analysis,
     errors: map.errors,
     gaps: [...map.unresolved, ...sql],
@@ -782,8 +817,9 @@ export function hierarchyView(map, scope = '', expanded = []) {
   if (map.context && !view.trail.some((n) => n.id === '@support')) {
     for (let i = view.trail.length - 1; i > 0; i--) {
       const current = view.trail[i]
-      const id = current.id || '@system'
+      const child = current.id || '@system'
       const parent = slice(map, view.trail[i - 1].id)
+      const id = parent.nodes.find((n) => n.child === child)?.id || child
       const links = parent.links.filter((l) => l.from === id || l.to === id)
       const node = parent.nodes.find((n) => n.id === id)
       parents.push({
@@ -796,8 +832,18 @@ export function hierarchyView(map, scope = '', expanded = []) {
       })
     }
   }
+  let nodes = view.nodes
+  if (!scope && map.context && map.plan) {
+    const context = slice(map, '@context')
+    const systems = new Set(context.nodes.filter((n) => n.contextSystem).map((n) => n.id))
+    if (systems.size)
+      nodes = nodes.map((n) =>
+        systems.has(n.id) ? { ...n, contextSystem: true, expandable: true } : n,
+      )
+  }
   return {
     ...view,
+    nodes,
     parents,
     canvas: parents.length ? projectCanvas(map, view, expanded) : undefined,
     analysis: map.analyses.find((a) => a.scope === scope),
@@ -828,9 +874,25 @@ function parentIndex(map) {
 // Раскрытые ветки образуют дерево. Выбор блока для инспектора не меняет
 // соседние ветки. Повторно открываем только потомков уже проверенных узлов.
 function projectCanvas(map, view, expanded) {
+  const context = slice(map, '@context')
+  if (view.systemId) {
+    const open = new Set(expanded)
+    open.add(systemBoundaryId(view.systemId))
+    if (view.level === 'C3') open.add(view.systemId)
+    // Порядок задаёт C1, чтобы смена фокуса не переставляла системы.
+    const systems = context.nodes
+      .filter((n) => n.contextSystem && open.has(systemBoundaryId(n.id)))
+      .map((n) => slice(map, n.id))
+    const details = systems.flatMap((system) => {
+      if (!open.has(system.scope)) return []
+      const plan = componentPlan(map, system.scope)
+      if (!plan) return []
+      return [{ ...slice(map, componentScope(system.scope)), edges: plan.edges }]
+    })
+    return systemCanvas(context, slice(map, ''), view, systems, details)
+  }
   const owners = parentIndex(map)
   const requested = new Set([...expanded, ...view.trail.slice(2).map((n) => n.id)])
-  const context = slice(map, '@context')
   const root = context.nodes.find((n) => n.id === '@system') || { id: '@system', name: map.project }
   const levels = [],
     visible = new Map(),
@@ -864,6 +926,14 @@ function projectCanvas(map, view, expanded) {
     }
   }
   collect(root, '@context', '')
+  // У плана по документации ещё нет вызовов, по которым можно восстановить окружение.
+  const surroundings = context.nodes.filter((n) => n.id !== root.id && !n.contextSystem)
+  for (const n of surroundings) visible.set(n.id, n)
+  const plan = map.plan?.details.find((part) => part.scope === '@canvas:@context')
+  const explicit = new Set(plan?.edges.map(plannedLinkId))
+  for (const link of context.links) {
+    if (link.planned && explicit.has(link.id)) planned.push(link)
+  }
   const resolved = new Map()
   function owner(id) {
     if (resolved.has(id)) return resolved.get(id)
@@ -906,9 +976,10 @@ function projectCanvas(map, view, expanded) {
   const links = [...grouped.values()].sort(
     (a, b) => rank[a.type] - rank[b.type] || b.count - a.count,
   )
+  const endpoints = new Set([...visible.keys(), ...open.keys()])
   for (const l of planned) {
-    if (visible.has(l.from) && visible.has(l.to) && !(local.has(l.from) && local.has(l.to)))
-      links.push(l)
+    const alreadyLocal = local.has(l.from) && local.has(l.to)
+    if (!alreadyLocal && endpoints.has(l.from) && endpoints.has(l.to)) links.push(l)
   }
   const entry = context.links.find((l) => l.type === 'ENTRY')
   const person = context.nodes.find((n) => n.id === entry?.from)
@@ -927,5 +998,5 @@ function projectCanvas(map, view, expanded) {
       }
     }
   }
-  return { levels, links, person }
+  return { levels, links, person, surroundings }
 }

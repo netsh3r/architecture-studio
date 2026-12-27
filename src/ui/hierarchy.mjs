@@ -27,6 +27,25 @@ export function latestRequest() {
   return { start, cancel }
 }
 
+export function collapsedView(view, frame, selection) {
+  const closed = new Set([frame.key])
+  for (const level of view.canvas.levels) {
+    if (closed.has(level.scope)) closed.add(level.key)
+  }
+  const remaining = view.canvas.levels.filter((level) => !closed.has(level.key))
+  const expanded = remaining.map((level) => level.id)
+  if (!closed.has(view.scope)) {
+    return { scope: view.scope, selection, expanded }
+  }
+
+  // Возвращаемся на C1 только после закрытия последней самостоятельной системы.
+  const closingSystem = view.systemId && frame.scope === '@context'
+  if (closingSystem && remaining.length) {
+    return { scope: remaining.at(-1).key, selection: '', expanded }
+  }
+  return { scope: frame.scope, selection: view.systemId || frame.id, expanded }
+}
+
 export function writingTarget(view, row) {
   if (!row || !row.scope || row.kind === 'deleted' || view.liveVersion !== row.version) return
   return row.added || row.kind === 'focus'
@@ -69,14 +88,25 @@ export function neighborhood(view, selection) {
       if (index.has(id)) weights.set(id, (weights.get(id) || 0) + link.count)
     }
   }
+  const separate = view.nodes.some((n) => n.contextSystem)
+  const actor = separate && view.nodes.find((n) => n.kind === 'person')
   const current =
     index.get(selection) ||
+    actor ||
     view.nodes.find((n) => n.kind === 'system') ||
     view.nodes.reduce(
       (best, n) => (!best || (weights.get(n.id) || 0) > (weights.get(best.id) || 0) ? n : best),
       null,
     )
-  const links = view.links.filter((e) => e.from === current?.id || e.to === current?.id)
+  const includeBoundary = view.level === 'C2' || (view.systemId && view.level === 'C3')
+  const plannedEntries = (view.canvas?.links || []).filter(
+    (e) => includeBoundary && e.planned && index.has(e.from) !== index.has(e.to),
+  )
+  const refined = new Set(view.canvas?.refined)
+  const internal = view.links.filter((link) => !refined.has(link.id))
+  const links = [...internal, ...plannedEntries].filter(
+    (e) => e.from === current?.id || e.to === current?.id,
+  )
   function peers(direction) {
     const rows = Map.groupBy(
       links.filter((e) => e[direction] !== current?.id),
@@ -141,6 +171,7 @@ export const relationName = (e) =>
   })[e.type] || e.action
 
 function caption(node) {
+  if (node.contextSystem) return 'Система · C2'
   if (node.planned) return node.caption || 'В плане'
   if (node.kind === 'class') return (node.tech || 'Класс') + ' · ' + node.methods
   if (node.kind === 'system') return 'Открыть C2'
@@ -255,6 +286,23 @@ function placement(nodes, edges, hub) {
       .forEach((n, j) => locations.set(n.id, { x: i * 308, y: slots[j] }))
   })
   return { nodes: nodes.map((n) => ({ ...n, ...locations.get(n.id) })), edges, compact: true }
+}
+
+export function layoutStage(nodes, links) {
+  const blocks = nodes.map((node) => diagramNode(node))
+  // Сервер уже выбрал соседей этапа. Повторный отбор скрыл бы часть связей.
+  const layout = placement(blocks, routes(links))
+  const columns = Map.groupBy(layout.nodes, (node) => node.x)
+  const peers = [...columns.values()].sort((a, b) => b.length - a.length)[0]
+  const horizontal = peers?.length >= 4
+  const spacing = horizontal ? 128 : 164
+  if (peers?.length > 1) {
+    const rows = peers.map((node) => node.y).sort((a, b) => a - b)
+    const gaps = rows.slice(1).map((y, index) => y - rows[index])
+    const scale = spacing / Math.min(...gaps)
+    for (const node of layout.nodes) node.y *= scale
+  }
+  return { ...layout, horizontal }
 }
 
 function neighborsView(graph, localOnly = false) {
@@ -398,9 +446,10 @@ export function buildSequence(view, selection = '', all = false, narrow = false)
       nodes: nested.nodes.map((n) => diagramNode(n, view.analysis)),
       edges: compactRoutes(nested.links, view.analysis),
     }
+    const endpoints = new Map([...model.nodes, ...model.frames].map((n) => [n.id, n]))
     for (const e of model.edges) {
-      const a = model.nodes.find((n) => n.id === e.source),
-        b = model.nodes.find((n) => n.id === e.target)
+      const a = endpoints.get(e.source)
+      const b = endpoints.get(e.target)
       e.caption =
         e.label.length <= 6 &&
         Math.abs(a.x - b.x) > a.w + 65 &&
@@ -465,6 +514,7 @@ export function sectionRoutes(edges, layout, { filter = false, focus, audit } = 
 export function frameAt(plan, position) {
   const ids = new Set(plan.steps.slice(0, position + 1).flatMap((s) => s.added))
   const nodes = plan.model.nodes.filter((n) => ids.has(n.id))
+  for (const frame of plan.model.frames || []) ids.add(frame.id)
   const edges = plan.model.edges.filter((e) => ids.has(e.source) && ids.has(e.target))
   const step = plan.steps[position]
   const current = edges.find((e) => step?.lines.includes(edgeKey(e)))
@@ -493,6 +543,21 @@ export function levelSummary(view, plan) {
   const system = view.level === 'C1' && model.nodes.find((n) => n.kind === 'system')
   const names = (ids) =>
     new Intl.ListFormat('ru').format(model.nodes.filter((n) => ids.has(n.id)).map((n) => n.name))
+  if (view.level === 'C1' && graph.current?.kind === 'person') {
+    const destinations = new Set(
+      model.edges.filter((e) => e.source === graph.current.id).map((e) => e.target),
+    )
+    const systems = model.nodes.filter((n) => n.contextSystem && destinations.has(n.id))
+    if (systems.length > 1) {
+      const list = new Intl.ListFormat('ru').format(systems.map((n) => '«' + n.name + '»'))
+      const role = graph.current.name
+      return role + ' может пользоваться каждой системой отдельно. Доступны ' + list + '.'
+    }
+  }
+  const plannedLevel = view.level === 'C2' || (view.systemId && view.level === 'C3')
+  if (view.planOnly && plannedLevel && model.connections?.length > view.links.length) {
+    return `Связей на холсте · ${model.connections.length}. Внутри ${view.level} · ${view.links.length}.`
+  }
   if (system) {
     const peers = new Set(model.edges.filter((e) => e.source === system.id).map((e) => e.target))
     if (model.edges.some((e) => e.source === system.id && e.items[0].planned))

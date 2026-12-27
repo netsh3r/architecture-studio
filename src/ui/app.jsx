@@ -54,6 +54,7 @@ import { reconcile } from '../shared/reconcile.mjs'
 import { arrange, edgeKey, makeNode, callEdges, operationEvidence } from '../shared/graph.mjs'
 import { pretty } from '../shared/scaffold.mjs'
 import { ProjectFiles, ProjectPane, useWorkspace } from './Workspace.jsx'
+import { StageWorkspace } from './generation/StageWorkspace.jsx'
 import { ProjectDebug } from './flow/ProjectDebug.jsx'
 import { SheetDialog } from './SheetDialog.jsx'
 import { designId } from './ProjectPicker.jsx'
@@ -146,7 +147,9 @@ function WorkingSheet({ reader, bus, canLocate, locate, children }) {
 }
 
 function App() {
-  const { s, edit, flush, reload } = useStudio()
+  const [modal, show] = useState('')
+  const [editingFields, setEditingFields] = useState(false)
+  const { s, edit, flush, reload } = useStudio(!!modal || editingFields)
   const [calls, setCalls] = useState(false)
   const [proposal, propose] = useState(restorePreview)
   const [tab, setTab] = useState('map')
@@ -156,7 +159,6 @@ function App() {
   const [sel, select] = useState('')
   const [insideId, enter] = useState('')
   const [trail, setTrail] = useState([])
-  const [modal, show] = useState('')
   const [side, drawer] = useState(false)
   const [from, start] = useState('')
 
@@ -165,7 +167,7 @@ function App() {
   const hierarchy = useHierarchy(
     sourceMap && !!s.model,
     raw.version,
-    s.version,
+    s.version + ':' + (s.snapshotRevision || ''),
     raw.acceptedVersion,
   )
   const live = { ...raw, functions: audit.functions }
@@ -180,7 +182,8 @@ function App() {
   const recordedCode = { ...live, functions: observed.functions, reader }
   const c4 = useC4(observed.model, recordedCode)
   const lab = useLab(!projectId && tab === 'flow', run, live)
-  const browser = useWorkspace(s.model, live)
+  const browser = useWorkspace(s.model, live, s.version)
+  const coding = sourceMap && browser.staged
   const go = (id) => {
     c4.open(id)
     switchTo('c4')
@@ -519,7 +522,10 @@ function App() {
           />
         </div>
         {sourceMap ? (
-          <LevelNavigation data={hierarchy} />
+          <LevelNavigation
+            data={hierarchy}
+            onNavigate={coding ? () => browser.stages.display(true) : undefined}
+          />
         ) : (
           <nav>
             {tabs.map(([t, label, Icon]) => (
@@ -580,6 +586,18 @@ function App() {
             />
           )}
         </div>
+        {sourceMap && !coding && (
+          <button
+            className="startCoding"
+            disabled={s.dirty}
+            onClick={() => {
+              browser.showFile('', 'steps')
+              drawer(false)
+            }}
+          >
+            <FolderCode /> Генерация кода
+          </button>
+        )}
         {projectId && (map || tab === 'c4') && !proposal && (
           <button className="backToSource" onClick={returnToSource}>
             <Workflow /> К схеме по коду
@@ -591,7 +609,9 @@ function App() {
             Классы и данные
           </button>
         )}
-        {sourceMap ? (
+        {coding ? (
+          <ProjectFiles browser={browser} close={() => drawer(false)} />
+        ) : sourceMap ? (
           <MapSide data={hierarchy} close={() => drawer(false)}>
             <button onClick={() => switchTo('json')}>
               <Braces />
@@ -617,6 +637,7 @@ function App() {
         ) : item && map && !proposal ? (
           <Inspector
             key={sel + '-' + s.epoch}
+            onDraft={setEditingFields}
             item={item}
             evidence={evidence}
             m={m}
@@ -711,20 +732,22 @@ function App() {
         }}
       >
         {sourceMap ? (
-          <MapCanvas
-            data={{
-              ...hierarchy,
-              root: s.root,
-              scanError: raw.scanError,
-              checkedAt: raw.checkedAt,
-              editorFocus: raw.focus,
-            }}
-            edit={() => {
-              backToMap()
-              setEditing(true)
-            }}
-            report={report}
-          />
+          <StageWorkspace browser={browser}>
+            <MapCanvas
+              data={{
+                ...hierarchy,
+                root: s.root,
+                scanError: raw.scanError,
+                checkedAt: raw.checkedAt,
+                editorFocus: raw.focus,
+              }}
+              edit={() => {
+                backToMap()
+                setEditing(true)
+              }}
+              report={report}
+            />
+          </StageWorkspace>
         ) : tab === 'flow' ? (
           <Lab lab={lab} m={m} r={run} live={live} report={report} go={go} />
         ) : details ? (
@@ -855,6 +878,7 @@ function App() {
           </Playback>
         ) : project ? (
           <ProjectPane
+            onMap={() => switchTo('map')}
             browser={browser}
             live={live}
             pickProject={pickProject}

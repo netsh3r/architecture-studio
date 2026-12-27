@@ -3,9 +3,14 @@ import { Download, ExternalLink, FileCode, FolderOpen } from 'lucide-react'
 import { projectId, request } from './store.jsx'
 import { componentFile, formats, generateFiles } from '../shared/templates.mjs'
 import { archive } from './Source.jsx'
+import { useStages } from './generation/useStages.jsx'
+import { StageList, StagePanel } from './generation/Stages.jsx'
+import '../styles/stages.css'
 
-export function useWorkspace(model, live) {
+export function useWorkspace(model, live, version) {
   const [generating, generate] = useState(!projectId)
+  const staged = generating === 'steps'
+  const stages = useStages(staged && version)
   const [file, select] = useState('')
   const [choice, choose] = useState('')
   const [filter, filterBy] = useState('')
@@ -17,7 +22,7 @@ export function useWorkspace(model, live) {
   const detected = languages.map(([name]) => (name === 'TSX' ? 'TypeScript' : name))
   const language = choice || detected.find((name) => Object.hasOwn(formats, name)) || 'JavaScript'
   const output = useMemo(
-    () => (generating && model ? generateFiles(model, language) : null),
+    () => (generating === true && model ? generateFiles(model, language) : null),
     [generating, model, language],
   )
   const paths = output
@@ -48,6 +53,8 @@ export function useWorkspace(model, live) {
     query,
     search,
     generating,
+    staged,
+    stages,
     output,
     select,
     showFile,
@@ -57,6 +64,7 @@ export function useWorkspace(model, live) {
 }
 
 export function ProjectFiles({ browser, close }) {
+  if (browser.staged) return <StageList state={browser.stages} close={close} />
   return (
     <section className="projectFiles">
       <h2>Файлы · {browser.files.length}</h2>
@@ -137,7 +145,7 @@ export function useMethodSource(fn, version) {
 const syntax =
   /("[^"\n]*"|'[^'\n]*'|\b(?:import|from|export|const|let|var|def|func|fn|async|await|function|return|class|static|public|private|readonly|case|if|else|for|new|in|type|val|fun|pub|struct|void|using)\b)/g
 
-export function CodePreview({ text, lineNumber, explain, offset = 0, edited, focus }) {
+export function CodePreview({ text, lineNumber, explain, offset = 0, edited, focus, lineStyle }) {
   if (!explain && text.length > 100000) return text
   function current(number) {
     if (focus) return number >= focus.line && number <= focus.end
@@ -153,6 +161,7 @@ export function CodePreview({ text, lineNumber, explain, offset = 0, edited, foc
       {explain ? (
         <button
           aria-label={'Разобрать строку ' + (offset + index + 1)}
+          aria-current={lineNumber === offset + index + 1 || undefined}
           onClick={() => explain(offset + index + 1)}
         >
           {offset + index + 1}
@@ -160,7 +169,7 @@ export function CodePreview({ text, lineNumber, explain, offset = 0, edited, foc
       ) : (
         <b aria-hidden>{index + 1}</b>
       )}
-      <span>
+      <span style={lineStyle?.(line)}>
         {line.split(syntax).map((part, position) => {
           if (position % 2 === 0) return part
           const style = /^['"]/.test(part) ? 'literal' : 'keyword'
@@ -203,10 +212,32 @@ function CreateComponent({ browser, report }) {
   )
 }
 
-export function ProjectPane({ browser, live, pickProject, report, copy }) {
+export function ProjectPane({ browser, live, pickProject, report, copy, onMap }) {
   const { active, output, generating, showFile } = browser
   const source = useSourceFile(generating ? null : active, live.version)
   const entry = browser.entries.find((item) => item.file === active)
+  const tabs = (
+    <>
+      <button aria-pressed={!generating} onClick={() => showFile('', false)}>
+        Исходники
+      </button>
+      <button
+        aria-pressed={browser.staged}
+        onClick={() => {
+          showFile('', 'steps')
+          onMap()
+        }}
+      >
+        Генерация
+      </button>
+      <button aria-pressed={generating === true} onClick={() => showFile('', true)}>
+        Шаблоны
+      </button>
+    </>
+  )
+  if (browser.staged) {
+    return <StagePanel browser={browser} tabs={tabs} Preview={CodePreview} />
+  }
   const text = generating ? output[active] : source
   const openEditor = () =>
     request('/open', active ? { file: active } : { folder: true }).catch((error) =>
@@ -219,16 +250,7 @@ export function ProjectPane({ browser, live, pickProject, report, copy }) {
         <button aria-label="Открыть проект" onClick={pickProject}>
           <FolderOpen />
         </button>
-        {projectId && (
-          <>
-            <button aria-pressed={!generating} onClick={() => showFile('', false)}>
-              Исходники
-            </button>
-            <button aria-pressed={generating} onClick={() => showFile('', true)}>
-              Генерация
-            </button>
-          </>
-        )}
+        {projectId && tabs}
         {generating && (
           <select
             aria-label="Язык каркаса"

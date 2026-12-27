@@ -3,6 +3,7 @@ import { getSmoothStepPath } from '@xyflow/react'
 // Размеры задаются в координатах холста до масштабирования.
 const halfWidth = 106
 const halfHeight = 44
+export const outerLane = 32
 
 function ports(center, side, shift) {
   const vertical = side === 'top' || side === 'bottom'
@@ -130,7 +131,7 @@ function sectionObstacles(frames, from, to) {
   const contains = (f, n) =>
     n.x >= f.x && n.x <= f.x + f.width && n.y >= f.y && n.y <= f.y + f.height
   return frames
-    .filter((f) => f.depth > 0 && !contains(f, from) && !contains(f, to))
+    .filter((f) => !contains(f, from) && !contains(f, to))
     .map((f) => ({
       x: f.x + f.width / 2,
       y: f.y + f.height / 2,
@@ -154,7 +155,7 @@ function alongBorder(points, frames) {
 }
 
 // Две независимые связи могут пересекаться, но не должны идти друг по другу.
-function sharesTrack(points, tracks) {
+function sharesTrack(points, tracks, minimum = 0) {
   return points.some((b, i) => {
     if (!i) return false
     const a = points[i - 1]
@@ -163,12 +164,11 @@ function sharesTrack(points, tracks) {
       line.some((d, j) => {
         if (!j) return false
         const c = line[j - 1]
-        return (
-          c[across] === d[across] &&
-          Math.abs(a[across] - c[across]) < 10 &&
-          Math.min(a[along], b[along]) < Math.max(c[along], d[along]) &&
-          Math.max(a[along], b[along]) > Math.min(c[along], d[along])
-        )
+        const parallel = c[across] === d[across]
+        if (!parallel || Math.abs(a[across] - c[across]) >= 10) return false
+        const start = Math.max(Math.min(a[along], b[along]), Math.min(c[along], d[along]))
+        const end = Math.min(Math.max(a[along], b[along]), Math.max(c[along], d[along]))
+        return end - start > minimum
       }),
     )
   })
@@ -245,9 +245,14 @@ export function routeNested(from, to, boxes, frames, tracks = []) {
       (source !== start ? 16 : 0) +
       (target !== end ? 16 : 0) +
       (alongBorder(points, frames) ? 180 : 0)
-    if (score >= cost || blocked(points, obstacles) || blocked(points.slice(1, -1), [from, to]))
-      return
-    if (sharesTrack(points, tracks)) score += 200
+    if (score >= cost || blocked(points, obstacles)) return
+    // У цели свободен только последний отрезок, у источника — первый.
+    if (blocked(points.slice(0, -1), [to])) return
+    if (blocked(points.slice(1), [from])) return
+    if (sharesTrack(points, tracks)) {
+      score += 200
+      if (sharesTrack(points, tracks, 36)) score += 200
+    }
     if (score >= cost) return
     best = points
     cost = score
@@ -257,11 +262,17 @@ export function routeNested(from, to, boxes, frames, tracks = []) {
   for (const f of frames) {
     xs.add(f.x - 12).add(f.x + f.width + 12)
     // У независимых связей вдоль одной секции должны быть разные проходы.
-    xs.add(f.x - 32).add(f.x + f.width + 32)
+    xs.add(f.x - outerLane).add(f.x + f.width + outerLane)
   }
   for (const n of [from, to, ...obstacles]) {
     xs.add(n.x - n.w - 20).add(n.x + n.w + 20)
     ys.add(n.y - n.h - 20).add(n.y + n.h + 20)
+  }
+  // Между соседними блоками оставляем боковые проходы, если середина уже занята.
+  if (tracks.length) {
+    for (const node of [from, to]) {
+      xs.add(node.x - node.w - 12).add(node.x + node.w + 12)
+    }
   }
   for (const s of sides)
     for (const t of sides) {
@@ -335,7 +346,8 @@ function roundedPath(best) {
       after = best[i + 1]
     const length = Math.hypot(p.x - before.x, p.y - before.y)
     if (length > longest) {
-      mid = [(p.x + before.x) / 2, (p.y + before.y) / 2]
+      // После координат подписи передаём доступную ширину её прямого участка.
+      mid = [(p.x + before.x) / 2, (p.y + before.y) / 2, Math.abs(p.x - before.x)]
       longest = length
     }
     if (!after) {
@@ -582,6 +594,19 @@ function connectBus(group, boxes, frames, routes, tracks, offset) {
   }
 }
 
+function routingOrder(edges, boxes, frames) {
+  const components = frames.some((frame) => frame.key?.startsWith('@components:'))
+  if (!components) return edges
+  // Соседние компоненты занимают прямые проходы раньше дальних вызовов.
+  function distance(edge) {
+    const from = boxes.get(edge.source)
+    const to = boxes.get(edge.target)
+    if (!from || !to) return Infinity
+    return Math.hypot(from.x - to.x, from.y - to.y)
+  }
+  return edges.toSorted((a, b) => distance(a) - distance(b))
+}
+
 export function nestedRoutes(edges, boxes, frames) {
   const routes = new Map()
   const tracks = []
@@ -618,10 +643,19 @@ export function nestedRoutes(edges, boxes, frames) {
     connectBus(group, boxes, frames, routes, tracks, shift ? -20 : 0)
   }
   const nodes = [...boxes.values()]
-  for (const edge of edges) {
+  // Рамка может быть концом связи, но не должна закрывать собственные внутренние пути.
+  function endpoint(id) {
+    if (boxes.has(id)) return boxes.get(id)
+    const frame = frames.find((f) => f.id === id)
+    if (!frame) return
+    const w = frame.width / 2
+    const h = frame.height / 2
+    return { id, x: frame.x + w, y: frame.y + h, w, h }
+  }
+  for (const edge of routingOrder(edges, boxes, frames)) {
     if (routes.has(edge)) continue
-    const a = boxes.get(edge.source),
-      b = boxes.get(edge.target)
+    const a = endpoint(edge.source)
+    const b = endpoint(edge.target)
     if (a && b) routes.set(edge, { arm: routeNested(a, b, nodes, frames, tracks) })
   }
   return routes

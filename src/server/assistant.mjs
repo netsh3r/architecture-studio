@@ -7,7 +7,7 @@ import { studioPath } from './paths.mjs'
 import { retainScenarios, scenarioSchema, schema, validate } from '../shared/model.mjs'
 import { analysisModel, attachSources, mergeAnalysis, verifyScenarioSources } from './analysis.mjs'
 import { attachHttpFailures } from './analysis-http.mjs'
-const codex =
+export const codex =
   process.env.CODEX_BIN ||
   (process.platform === 'darwin'
     ? '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'

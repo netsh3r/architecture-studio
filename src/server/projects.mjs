@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile, stat, realpath } from 'node:fs/promises'
-import { readFileSync, renameSync, watch, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, watch, writeFileSync } from 'node:fs'
 import {
   recordChanges,
   changeNote,
@@ -11,13 +11,22 @@ import {
 import { join, isAbsolute, basename, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { studioPath } from './paths.mjs'
+import { architectureChanged } from './architecture-events.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { scan, digest } from './repository.mjs'
 import { compareArchitecture, fingerprints, reviewedView } from './review.mjs'
-import { legacyKeys, manualPlan, plannedClass } from './plan-layer.mjs'
+import {
+  componentPlan,
+  componentScope,
+  legacyKeys,
+  manualPlan,
+  plannedClass,
+  systemBoundaryId,
+} from './plan-layer.mjs'
 import {
   buildHierarchy,
+  contextSystem,
   hierarchyView,
   needsCatalog,
   resetViews,
@@ -90,7 +99,10 @@ export async function refresh(p, force = false, progress) {
       if (p.index !== index) {
         p.hierarchy = null
         recordChanges(p, index)
-        prepareModel(p.file, index, !!readAccepted(p))
+        // Результат генерации попадает в индекс, но не подменяет исходную схему следующих этапов.
+        const generated = index.files.some((entry) => entry.file.startsWith('kontur-generated/'))
+        const staged = generated && existsSync(join(dirname(p.file), 'code-steps.json'))
+        prepareModel(p.file, index, staged || !!readAccepted(p))
         if (p.watch && sourceChanged(p.index, index)) schedule(p)
         p.runs = []
         p.observed = new Map()
@@ -120,6 +132,7 @@ function replaceSnapshot(file, text) {
   const temporary = file + '.analysis-' + process.pid
   writeFileSync(temporary, text, { mode: 0o600 })
   renameSync(temporary, file)
+  architectureChanged(file)
 }
 
 function cachedText(path) {
@@ -437,6 +450,7 @@ function readAccepted(p) {
         Array.isArray(map.analyses)
       ) {
         p.accepted = map
+        p.snapshotRevision = digest(saved)
       } else throw Error('Неизвестная версия индекса')
     } catch {
       replaceSnapshot(join(dirname(path), 'damaged-architecture-index.json'), saved)
@@ -445,8 +459,15 @@ function readAccepted(p) {
   return p.accepted
 }
 
+function writeAccepted(p, map) {
+  const text = JSON.stringify(map)
+  replaceSnapshot(hierarchyFile(p), text)
+  p.snapshotRevision = digest(text)
+  architectureChanged(p.file)
+}
+
 function saveAccepted(p, map) {
-  replaceSnapshot(hierarchyFile(p), JSON.stringify(map))
+  writeAccepted(p, map)
   if (p.accepted?.signature !== map.signature) p.originals?.clear()
   p.accepted = map
   p.diff = null
@@ -498,9 +519,34 @@ function loadHierarchy(p, index) {
   return map
 }
 
+function componentPresentation(map, body, scope) {
+  const context = map.plan?.details.find((plan) => plan.scope === '@canvas:@context')
+  const requested = new Set(context?.showComponents)
+  const systems = [...requested].map((id) => '@plan:' + id)
+  const ready = systems.filter((id) => contextSystem(map, componentScope(id)))
+  const key = ready.join(',')
+  const current = { scope, expanded: body.expanded, key }
+  const syncing = body.action === 'restore' || body.action === 'sync'
+  const active = ready.find((id) => scope === id || scope === componentScope(id))
+  const eligible = !scope || scope === '@context' || active
+
+  // После первого показа решения о сворачивании остаются за пользователем.
+  if (!key || key === body.presented) return current
+  if (!syncing || !eligible || body.snapshot === 'preview') return current
+
+  const expanded = new Set(body.expanded)
+  for (const id of ready) {
+    expanded.add(systemBoundaryId(id))
+    expanded.add(id)
+  }
+  return { scope: componentScope(active || ready[0]), expanded: [...expanded], key }
+}
+
 function snapshotView(p, body, scope, working) {
   const base = p.accepted
-  const before = syncView(base, scope, body.trail, body.expanded)
+  const presentation = componentPresentation(base, body, scope)
+  scope = presentation.scope
+  const before = syncView(base, scope, body.trail, presentation.expanded)
   const preview = body.snapshot === 'preview' && !!p.diff
   const after = preview ? syncView(working, scope, body.trail, body.expanded) : before
   // При удалении открытой области остаёмся в ней до явного подтверждения.
@@ -512,6 +558,7 @@ function snapshotView(p, body, scope, working) {
     : after
   return {
     ...reviewedView(left, right, p.diff, preview),
+    presented: presentation.key,
     path: hierarchyFile(p),
     liveVersion: p.index?.version,
     acceptedVersion: base.signature,
@@ -545,7 +592,9 @@ async function acceptChanges(p, body, index, signal) {
 }
 
 function syncView(map, scope, trail = [], expanded = []) {
-  if (plannedClass(map, scope)) return hierarchyView(map, scope)
+  if (plannedClass(map, scope) || contextSystem(map, scope)) {
+    return hierarchyView(map, scope, expanded)
+  }
   const valid = new Set([
     '@context',
     '',
@@ -586,6 +635,15 @@ function destinations(map, level) {
     for (const n of map.units)
       if (n.tableCount && !n.support)
         rows.push({ id: n.id, name: n.name, count: n.tableCount, tables: true })
+    if (map.context && map.plan) {
+      const systems = hierarchyView(map, '@context').nodes
+      for (const system of systems) {
+        if (!system.contextSystem) continue
+        const plan = componentPlan(map, system.id)
+        if (!plan) continue
+        rows.push({ id: componentScope(system.id), name: system.name, count: plan.nodes.length })
+      }
+    }
     return rows
   }
   const areas = areasFor(map)
@@ -950,7 +1008,7 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
       at: new Date().toISOString(),
     }
     const analyses = [...map.analyses.filter((item) => item.scope !== scope), analysis]
-    if (map === p.accepted) replaceSnapshot(path, JSON.stringify({ ...map, analyses }))
+    if (map === p.accepted) writeAccepted(p, { ...map, analyses })
     map.analyses = analyses
     if (analysis.tableAreas) {
       resetViews(map)

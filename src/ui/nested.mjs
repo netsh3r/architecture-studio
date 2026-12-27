@@ -124,12 +124,32 @@ function overview(nodes, port, depth, links, external, stores, through) {
   return { chosen, hub }
 }
 
+// Общие сервисы ставим между их клиентами, локальные базы рядом со своим клиентом.
+function clientColumns(items, links) {
+  const clients = items.filter((n) => n.kind === 'mobile' || n.kind === 'client')
+  if (clients.length < 2 || !clients.every((n) => n.planned)) return
+
+  const order = new Map(clients.map((n, i) => [n.id, i]))
+  const sources = new Map()
+  for (const { from, to } of links) {
+    if (!order.has(from)) continue
+    sources.set(to, [...(sources.get(to) || []), order.get(from)])
+  }
+  const others = items.filter((n) => !order.has(n.id))
+  const rank = (n) => sources.get(n.id).reduce((a, b) => a + b, 0) / sources.get(n.id).length
+  const direct = others.filter((n) => sources.has(n.id)).sort((a, b) => rank(a) - rank(b))
+  const rest = others.filter((n) => !sources.has(n.id))
+  return [clients, direct, rest].filter((column) => column.length)
+}
+
 function columnsFor(items, port, i, links, focus, attachments) {
   const first = [],
     middle = [],
     last = []
   const starts = new Set(port.starts.map((n) => n.id))
   if (!i) {
+    const clients = clientColumns(items, links)
+    if (clients) return clients
     const client = items.find(
       (n) => n.actor || starts.has(n.id) || n.kind === 'client' || n.kind === 'mobile',
     )
@@ -299,36 +319,156 @@ function catalogRows(items, gap, reserved) {
   return rows
 }
 
-// На C1 оставляем место под ту же рамку C2. Приложения появятся только по клику.
+// На узком холсте разворачиваем те же колонки в строки и на C1, и на C2.
+function stackClients(frame, nodes, links) {
+  const inside = nodes.filter((n) => n.depth === 0)
+  const columns = clientColumns(inside, links)
+  if (!columns) return
+  const people = nodes.filter((n) => n.depth < 0 && n.kind === 'person')
+  const services = nodes.filter((n) => n.depth < 0 && n.kind !== 'person')
+  const step = contextCard.w + 32
+  const width = 2 * step
+
+  function rows(items, top) {
+    for (let i = 0; i < items.length; i += 2) {
+      const pair = items.slice(i, i + 2)
+      const start = (width - (pair.length - 1) * step) / 2
+      pair.forEach((item, j) => {
+        item.x = start + j * step - item.w / 2
+        item.y = top
+      })
+      top += Math.max(...pair.map((n) => n.h)) + 42
+    }
+    return top
+  }
+
+  rows(people, -Math.ceil(people.length / 2) * (contextCard.h + 42))
+  let top = rows(columns[0], frame.header)
+  for (const column of columns.slice(1)) {
+    if (column.length <= 2) {
+      top = rows(column, top)
+      continue
+    }
+    top = rows(column.filter(resource), top)
+    top = rows(
+      column.filter((n) => !resource(n)),
+      top,
+    )
+  }
+  frame.stacked = true
+  frame.w = width
+  frame.width = width
+  frame.h = top - 18
+  frame.height = frame.h
+  rows(services, frame.h + 42)
+}
+
+const clientSystem = (n) => ['mobile', 'client', 'native'].includes(n.kind)
+
+function componentColumns(items, port) {
+  const ordered = [...items]
+  const inputs = new Set(port.inputs.map((link) => link.to))
+  const first = ordered.findIndex((item) => inputs.has(item.id))
+  if (first >= 0) {
+    const [entryPoint] = ordered.splice(first, 1)
+    ordered.splice(1, 0, entryPoint)
+  }
+  const columns = [[], [], []]
+  ordered.forEach((item, index) => columns[index % columns.length].push(item))
+  return columns
+}
+
+// Раскрытая система занимает место своего блока среди остальных участников C1.
+function placeSystems(frames, outside, tiny, place) {
+  const systems = [...frames, ...outside.filter((n) => n.contextSystem)]
+  const people = outside.filter((n) => n.kind === 'person')
+  const clients = systems.filter(clientSystem)
+  clients.sort((a, b) => Number(b.kind === 'mobile') - Number(a.kind === 'mobile'))
+  const servers = systems.filter((n) => !clientSystem(n))
+  const others = outside.filter((n) => n.kind !== 'person' && !n.contextSystem)
+
+  if (tiny) {
+    for (const frame of frames) frame.stacked = true
+    let top = 0
+    for (const group of [people, clients, servers, others]) {
+      for (let i = 0; i < group.length; i += 2) {
+        const row = group.slice(i, i + 2)
+        const width = row.reduce((sum, n) => sum + n.w + 32, -32)
+        let left = -width / 2
+        for (const node of row) {
+          place(node, left, top)
+          left += node.w + 32
+        }
+        top += Math.max(...row.map((n) => n.h)) + 42
+      }
+    }
+    return
+  }
+
+  const openClient = frames.some(clientSystem)
+  const inputs = openClient ? people : [...clients, ...people]
+  const center = openClient ? clients : servers
+  const outputs = openClient ? [...servers, ...others] : others
+  let left = 0
+  for (const column of [inputs, center, outputs].filter((group) => group.length)) {
+    const width = Math.max(...column.map((n) => n.w))
+    const height = column.reduce((sum, n) => sum + n.h + 52, -52)
+    let top = -height / 2
+    for (const node of column) {
+      place(node, left + (width - node.w) / 2, top)
+      top += node.h + 52
+    }
+    left += width + 76
+  }
+}
+
+// На C1 сохраняем центры приложений внутри будущей рамки C2.
 export function contextLayout(view, nodes, edges, narrow) {
   const system = nodes.find((n) => n.kind === 'system')
-  if (
-    !view.outline ||
-    !system ||
-    nodes.some((n) => !['system', 'person', 'external'].includes(n.kind))
-  )
-    return
+  const separate = nodes.some((n) => n.contextSystem)
+  if (!view.outline || Boolean(system) === separate) return
+  const surroundings = nodes.filter((n) => n !== system && !n.contextSystem)
   const person = nodes.find((n) => n.kind === 'person')
   const { nodes: inside, links } = view.outline
-  const canvas = { person, levels: [{ ...system, level: 'C2', nodes: inside }], links }
+  const root = system || { id: '@system', name: view.trail[0].name }
+  const canvas = { surroundings, levels: [{ ...root, level: 'C2', nodes: inside }], links }
   const plan = nestedLayout({ canvas }, [], '', false, narrow)
   const reserve = plan.frames[0]
+  const clientCard = narrow === true ? { ...contextCard, w: 184 } : contextCard
   const positions = new Map(
-    plan.nodes.filter((n) => n.depth < 0).map((n) => [n.id, { x: n.x, y: n.y }]),
+    plan.nodes.map((n) => {
+      const client = n.kind === 'mobile' || n.kind === 'client'
+      const card = client && n.depth === 0 ? clientCard : contextCard
+      const position = {
+        ...card,
+        x: n.x + (n.w - card.w) / 2,
+        y: n.y + (n.h - card.h) / 2,
+      }
+      return [n.id, position]
+    }),
   )
-  positions.set(system.id, {
-    x: (reserve.w - contextCard.w) / 2,
-    y: positions.get(person?.id)?.y ?? (reserve.h - contextCard.h) / 2,
-  })
+  if (system) {
+    positions.set(system.id, {
+      x: (reserve.w - contextCard.w) / 2,
+      y: positions.get(person?.id)?.y ?? (reserve.h - contextCard.h) / 2,
+    })
+  }
   if (nodes.some((n) => !positions.has(n.id))) return
   return {
-    nodes: nodes.map((n) => ({ ...n, ...positions.get(n.id), ...contextCard, depth: -1 })),
+    nodes: nodes.map((n) => ({ ...n, ...contextCard, ...positions.get(n.id), depth: -1 })),
     edges,
     reserve,
     compact: true,
     horizontal: true,
     narrow,
   }
+}
+
+function layoutMetrics(narrow, plannedComponents) {
+  if (plannedComponents) return { w: 156, h: 82, gap: 48, dy: 36, pad: 24 }
+  if (narrow === 'small') return { w: 156, h: 94, gap: 43, dy: 42, pad: 24 }
+  if (narrow) return { w: 156, h: 84, gap: 62, dy: 46, pad: 24 }
+  return { w: 184, h: 88, gap: 94, dy: 52, pad: 32 }
 }
 
 export function nestedLayout(view, internal, selection, all, narrow) {
@@ -340,21 +480,28 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     scope: l.scope ?? (i > 1 ? canvas.levels[i - 1].id : i === 1 ? '' : '@context'),
     current: l.current ?? i === canvas.levels.length - 1,
   }))
-  const byParent = Map.groupBy(levels.slice(1), (l) => l.scope)
+  // Самостоятельные системы C1 раскрываются рядом, у обычного дерева корень один.
+  const roots = levels.filter((level) => level.scope === '@context')
+  const byParent = Map.groupBy(levels, (level) => level.scope)
   const tiny = narrow === 'small'
-  const w = narrow ? 156 : 184,
-    h = tiny ? 94 : narrow ? 84 : 88
-  const gap = tiny ? 43 : narrow ? 62 : 94,
-    dy = tiny ? 42 : narrow ? 46 : 52,
-    pad = narrow ? 24 : 32
-  const people = canvas.person ? [canvas.person] : []
-  const stores = levels[0].nodes.filter(resource)
+  const plannedComponents = view.systemId && levels.some((level) => level.level === 'C3')
+  const { w, h, gap, dy, pad } = layoutMetrics(narrow, plannedComponents)
+  const surroundings = canvas.surroundings ?? (canvas.person ? [canvas.person] : [])
+  const people = surroundings.filter((n) => n.kind === 'person')
+  const rootNodes = roots.flatMap((root) => root.nodes)
+  const stores = rootNodes.filter(resource)
   const outsideSystem = (n) => n.kind === 'external' && !n.deviceLocal
-  const external = levels[0].nodes.filter(outsideSystem)
-  levels[0].nodes = levels[0].nodes.filter((n) => !outsideSystem(n))
-  const links = [...canvas.links, ...internal]
+  const services = surroundings.filter((n) => n.kind !== 'person')
+  const byService = new Map(services.map((n) => [n.id, n]))
+  for (const n of rootNodes.filter(outsideSystem)) {
+    if (!byService.has(n.id)) byService.set(n.id, n)
+  }
+  const external = [...byService.values()]
+  for (const root of roots) root.nodes = root.nodes.filter((n) => !outsideSystem(n))
+  const refined = new Set(canvas.refined)
+  const links = [...canvas.links, ...internal].filter((link) => !refined.has(link.id))
   const attachments = new Map()
-  for (const n of levels[0].nodes.filter((n) => n.kind === 'native' || resource(n))) {
+  for (const n of rootNodes.filter((n) => n.kind === 'native' || resource(n))) {
     for (const l of canvas.links) {
       const destination = l.to.startsWith('@body:') ? l.to.slice(6) : l.to
       if (destination === n.id) attachments.set(l.from, resource(n) ? 'below' : 'native')
@@ -377,7 +524,11 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     const ids = new Set(layer.nodes.map((n) => n.id))
     const topology = layer.topology || links
     const port = boundary(ids, topology)
+    if (view.systemId && !depth) port.starts = [{ id: key }]
     const { chosen, hub } = overview(layer.nodes, port, depth, topology, external, stores, through)
+    if (view.systemId && layer.level === 'C3') {
+      for (const id of ids) chosen.add(id)
+    }
     if (depth === 1 && !resource(layer)) {
       // После раскрытия базы сохраняем хотя бы одного клиента для каждой области.
       const clients = links.filter((e) => ids.has(e.from) && e.to.startsWith('area:'))
@@ -402,7 +553,10 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     )
     const title = layer.kind === 'database' ? layer.name.split(' · ')[0] : layer.name
     const shortHeader = tiny ? 76 : 70
-    const header = title.length > 17 ? 92 : shortHeader
+    const compactSystem = tiny && view.systemId && clientSystem(layer)
+    const header = compactSystem || (!plannedComponents && title.length > 17) ? 92 : shortHeader
+    const entryLane = plannedComponents && layer.level === 'C3' ? 24 : 0
+    const bodyTop = header + entryLane
     const grouped = layer.nodes.some((n) => n.kind === 'area')
     const catalog = ['database', 'area', 'cache'].includes(layer.kind)
     const connection = catalog && layer.nodes[0]?.body
@@ -411,13 +565,18 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     const gutter = anchor ? anchor.w + gap : 0
     const peers = catalogItems.filter((n) => n !== anchor)
     const rows = catalogRows(peers, gap, anchor ? 1 : 0)
-    const columns = catalog ? [] : columnsFor(items, port, depth, topology, hub, attachments)
+    const stackResources = plannedComponents && !depth && opened.length
+    const compare = plannedComponents && depth === 1 && !tiny && items.length >= 7
+    let columns = []
+    if (stackResources) columns = [items]
+    else if (compare) columns = componentColumns(items, port)
+    else if (!catalog) columns = columnsFor(items, port, depth, topology, hub, attachments)
     if (catalog) rest.length = 0
     const height = (col) => col.reduce((sum, n) => sum + n.h + dy, 0) - dy
     const widths = columns.map((col) => Math.max(...col.map((n) => n.w)))
     const innerHeight = Math.max(0, ...columns.map(height))
     const contentWidth = widths.reduce((sum, v) => sum + v + gap, -gap)
-    const titleWidth = Math.min(440, layer.name.length * 11 + 160)
+    const titleWidth = Math.min(compactSystem ? 264 : 440, layer.name.length * 11 + 160)
     const innerWidth = Math.max(
       w,
       contentWidth,
@@ -431,7 +590,7 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     const children = []
     let x = pad
     for (const [j, col] of columns.entries()) {
-      let y = header + (innerHeight - height(col)) / 2
+      let y = bodyTop + (innerHeight - height(col)) / 2
       if (!depth && columns.length < 4 && col.every(resource))
         y = header + innerHeight - height(col)
       if (columns.length === 1) x += (innerWidth - contentWidth) / 2
@@ -444,7 +603,7 @@ export function nestedLayout(view, internal, selection, all, narrow) {
       }
       x += widths[j] + gap
     }
-    let bottom = header + innerHeight
+    let bottom = bodyTop + innerHeight
     const gridWidth = Math.max(0, ...rows.filter((r) => !r.header).map((r) => r.width))
     for (const { row, width, header: inset } of rows) {
       const rowWidth = inset || row[0].body ? width : gridWidth
@@ -507,8 +666,13 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     const path = sectionPath ? sectionPath + ' › ' + item.name : item.name
     for (const child of children) place(child, x + child.x, y + child.y, path)
   }
-  const system = branch(levels[0], 0)
-  place(system, 0, 0)
+  const systems = roots.map((root) => branch(root, 0))
+  const [system] = systems
+  const outside = (n) => ({ ...leaf(n, null, -1), ...contextCard })
+  if (view.systemId) {
+    const stackSystems = tiny || plannedComponents
+    placeSystems(systems, [...people, ...external].map(outside), stackSystems, place)
+  } else place(system, 0, 0)
   const ids = new Map(nodes.map((n) => [n.id, n]))
   // Если в колонке одно хранилище под раскрытой рамкой, ставим его
   // под реальным клиентом, чтобы соединить их короткой вертикалью.
@@ -517,19 +681,26 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     const frame = source && frames.find((f) => f.depth === 1 && f.x < n.x && f.x + f.w > n.x + n.w)
     if (frame && source.x >= frame.x && source.x + source.w <= frame.x + frame.w) n.x = source.x
   }
-  const target = ids.get(links.find((e) => e.type === 'ENTRY')?.to)
-  const outside = (n) => ({ ...leaf(n, null, -1), ...contextCard })
-  const entryY = target ? target.y + target.h / 2 : system.h / 2
-  for (const p of people) place(outside(p), -contextCard.w - gap, entryY - contextCard.h / 2)
-  const source = ids.get(
-    links.find((l) => external.some((n) => n.id === l.to) && ids.has(l.from))?.from,
-  )
-  const center = levels.length === 1 || !source ? entryY : source.y + source.h / 2
-  const step = contextCard.h + dy
-  const start = Math.max(0, center - contextCard.h / 2 - ((external.length - 1) * step) / 2)
-  external.forEach((n, i) => place(outside(n), system.w + gap, start + i * step))
+  if (!view.systemId) {
+    const target = ids.get(links.find((e) => e.type === 'ENTRY')?.to)
+    const entryY = target ? target.y + target.h / 2 : system.h / 2
+    const step = contextCard.h + dy
+    const peopleTop = entryY - contextCard.h / 2 - ((people.length - 1) * step) / 2
+    people.forEach((p, i) => place(outside(p), -contextCard.w - gap, peopleTop + i * step))
+    const source = ids.get(
+      links.find((l) => external.some((n) => n.id === l.to) && ids.has(l.from))?.from,
+    )
+    const center = levels.length === 1 || !source ? entryY : source.y + source.h / 2
+    const start = Math.max(0, center - contextCard.h / 2 - ((external.length - 1) * step) / 2)
+    external.forEach((n, i) => place(outside(n), system.w + gap, start + i * step))
+    if (tiny && frames.length === 1) stackClients(frames[0], nodes, links)
+  }
   for (const n of nodes) ids.set(n.id, n)
   const live = new Set(nodes.filter((n) => !n.overflow).map((n) => n.id))
+  for (const frame of frames) {
+    ids.set(frame.id, frame)
+    live.add(frame.id)
+  }
   const shown = links.filter(
     (l) =>
       (live.has(l.from) && live.has(l.to)) ||
@@ -630,6 +801,8 @@ export function catalogViewport(frame, host, selected, anchor) {
 // Для рамки больше окна оставляем видимыми заголовок и начало первой колонки.
 export function branchViewport(previous, next, viewport, host, auto = false, selection) {
   if (!previous?.frames || !next?.frames || !host?.clientWidth || !host.clientHeight) return
+  // При сравнении вписываем все системы, пока пользователь сам не поменял масштаб.
+  if (auto && next.frames.filter((frame) => frame.depth === 0).length > 1) return
   let after = next.activeFrame
   let before = previous.nodes.find((n) => n.id === after?.id)
   if (after?.catalog && previous.activeFrame?.id === after.id) {

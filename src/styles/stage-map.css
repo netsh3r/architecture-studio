@@ -1,0 +1,184 @@
+.codeStudio {
+  display: grid;
+  height: 100%;
+  grid-template-columns: minmax(0, 1fr) clamp(400px, 38vw, 680px);
+  grid-template-rows: minmax(0, 1fr);
+}
+.stageMap {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.stageViewport {
+  position: relative;
+  overflow: hidden;
+}
+.stageViewport > .levelGraph {
+  height: 100%;
+}
+.codeStudio .steps {
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--paper);
+}
+.codeStudio .stepScroll {
+  padding: clamp(14px, 1.6vw, 26px);
+}
+.stageModes,
+.codeStudio .steps > .bar {
+  display: flex;
+  align-items: center;
+  height: 56px;
+  padding: 6px 12px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+.codeStudio .steps > .bar {
+  justify-content: space-between;
+}
+.codeStudio .bar strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stageModes button {
+  min-height: 42px;
+}
+.stageModes [aria-pressed='true'] {
+  background: var(--hover);
+  color: var(--accent);
+}
+.stageModes span {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 13px;
+}
+.codeStudio [data-generating] :is(.block, .layerFrame) {
+  --stage-ink: var(--accent);
+  outline: 2px solid var(--stage-ink);
+  outline-offset: 3px;
+}
+.codeStudio :is([data-generating='writing'], [data-generating='checking']) .block {
+  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+}
+.codeStudio [data-generating='failed'] :is(.block, .layerFrame) {
+  --stage-ink: var(--red);
+}
+
+.stepScroll:has(.stepWriting) :is(.stepJump, .stepScope, h2 + p) {
+  display: none;
+}
+.stepScroll:has(.stepWriting) .stepBody {
+  padding-top: 0;
+  margin-top: 6px;
+  border-top: 0;
+}
+.stepFiles > button {
+  width: 100%;
+  text-align: left;
+  flex-wrap: wrap;
+}
+.stepFiles > p,
+.stageResult p {
+  margin-top: 8px;
+}
+.codeLines {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.stepFiles .codeLines pre {
+  position: relative;
+  overflow: auto;
+  max-height: min(36dvh, 420px);
+  padding: 8px 6px;
+  line-height: max(24px, 1.7em);
+  overflow-anchor: none;
+}
+.codeLines pre [data-line] {
+  grid-template-columns: max(44px, 6ch) minmax(0, 1fr);
+  padding-right: 10px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.codeLines [data-line] > span {
+  /* Сдвигаем только визуальный перенос, сохраняя исходные пробелы в коде. */
+  padding-left: var(--continuation);
+  text-indent: calc(-1 * var(--continuation));
+}
+.steps .codeLines pre button {
+  align-self: start;
+  align-items: flex-start;
+  justify-content: flex-end;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 1.75ch 0 0;
+  background: transparent;
+  user-select: none;
+  font: inherit;
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .codeLines [data-line]:not([data-current]):hover {
+    background: color-mix(in srgb, var(--ink) 4%, var(--bg));
+  }
+}
+.codeLines [data-current] {
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+}
+.steps .codeLines [data-current] button {
+  color: var(--accent);
+  font-weight: 600;
+}
+.codeLines [data-line]:has(> button:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.codeLines [data-line]:has(> button:focus-visible) > button {
+  outline: none;
+}
+.codeLines pre .keyword {
+  color: color-mix(in srgb, #8055ba 68%, var(--ink));
+}
+.codeLines pre ::selection {
+  background: var(--accent);
+  color: var(--paper);
+}
+.lineExplanation {
+  padding: 6px 12px 14px;
+  border-top: 1px solid var(--line);
+}
+.lineExplanation .row {
+  justify-content: space-between;
+  min-height: 44px;
+}
+.stageResult h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  .codeStudio {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 38% minmax(0, 1fr);
+  }
+  .codeStudio[data-whole] {
+    grid-template-rows: 56% minmax(0, 1fr);
+  }
+  .stageViewport .levelGraph .graph > .zoom {
+    bottom: 6px;
+  }
+  .stepFiles .codeLines pre {
+    max-height: 26dvh;
+  }
+  .codeStudio .steps {
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
+  .stageModes,
+  .codeStudio .steps > .bar {
+    height: 46px;
+    padding: 1px 8px;
+  }
+}
