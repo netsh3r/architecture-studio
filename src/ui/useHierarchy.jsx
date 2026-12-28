@@ -22,6 +22,22 @@ function restoreView() {
 export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
   const { build: architecture, remember } = useAI()
   const [view, setView] = useState()
+  const [viewMode, switchView] = useState(
+    () => (projectId && location.hash.split('&view=')[1]) || 'architecture',
+  )
+  const journeys = viewMode !== 'architecture'
+  function setViewMode(mode) {
+    if (mode !== 'architecture') {
+      close()
+      change({ playing: false })
+    }
+    switchView(mode)
+    window.history.replaceState(
+      null,
+      '',
+      '#project=' + projectId + (mode === 'architecture' ? '' : '&view=' + mode),
+    )
+  }
   const [dialog, show] = useState()
   const [error, fail] = useState('')
   const [busy, wait] = useState('')
@@ -171,6 +187,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
           }
         if (action === 'restore' || action === 'connect') firstSession.current = !result.restored
         if (
+          !journeys &&
           firstSession.current &&
           !focus &&
           !result.review &&
@@ -388,6 +405,9 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
   }
   return {
     view,
+    journeys,
+    viewMode,
+    setViewMode,
     graph,
     state,
     change,

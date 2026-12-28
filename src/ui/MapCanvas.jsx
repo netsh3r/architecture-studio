@@ -56,6 +56,7 @@ import { Discussion } from './Discussion.jsx'
 import { MapSource, Divider } from './MapSource.jsx'
 import '../styles/map.css'
 import '../styles/code-map.css'
+import { BusinessJourneys } from './BusinessJourneys.jsx'
 
 // В проекте из описания направления известны только для блока целиком.
 function DesignContext({ data }) {
@@ -153,7 +154,6 @@ function OpenBlock({ data, plan }) {
 
 function BuildPanel({ data, plan, frame, position, running, choose, showCode }) {
   const { view, change, inspect } = data
-  const [showScenarios, setShowScenarios] = useState(false)
   const last = plan.steps.length - 1
   const full = position === last
   const ref = frame.current?.items[0]?.refs[0]?.source
@@ -241,21 +241,9 @@ function BuildPanel({ data, plan, frame, position, running, choose, showCode }) 
           {!view.tableCount && <Outline data={data} />}
           {!view.design && (
             <div className="scenarioPreview">
-              <button
-                type="button"
-                aria-expanded={showScenarios}
-                aria-controls="scenario-description"
-                onClick={() => setShowScenarios(!showScenarios)}
-              >
-                Сценарии с ИИ
-                <small>В разработке</small>
-                {showScenarios ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
+              <button type="button" onClick={() => data.setViewMode('journeys')}>
+                Бизнес-сценарии <ChevronRight aria-hidden />
               </button>
-              <p id="scenario-description" hidden={!showScenarios}>
-                Можно будет выбрать найденный в коде сценарий или задать вопрос, например «Как
-                меняется статус проекта?». Контур подсветит на схеме путь от нажатия кнопки до
-                сохранения статуса. Справа появятся пояснения к шагам и ссылки на файлы и методы.
-              </p>
             </div>
           )}
         </>
@@ -509,7 +497,8 @@ export function MapLevel({ data, edit, report }) {
     }
   }
   useEffect(() => {
-    if (!tracking || !open || busy || dialog || lastFollowed.current === latest.id) return
+    if (data.journeys || !tracking || !open || busy || dialog || lastFollowed.current === latest.id)
+      return
     lastFollowed.current = latest.id
     if (
       cursor &&
@@ -520,7 +509,7 @@ export function MapLevel({ data, edit, report }) {
     )
       return
     data.locate(target.scope, target.selection, latest.version)
-  }, [tracking, open, busy, dialog, latest?.id, view.liveVersion])
+  }, [data.journeys, tracking, open, busy, dialog, latest?.id, view.liveVersion])
   const stage = React.useRef()
   // В низком окне даём списку место при раскрытии. Ручной размер сохраняет приоритет.
   const expandList =
@@ -727,6 +716,8 @@ export function MapLevel({ data, edit, report }) {
       data-level={view.level}
       data-catalog-selected={selectedCatalog || undefined}
       aria-label="Схема"
+      inert={!!data.journeys}
+      style={{ visibility: data.journeys ? 'hidden' : undefined }}
     >
       <div className="mapBar">
         {previous && (
@@ -1075,7 +1066,14 @@ export function MapCanvas({ data, edit, report }) {
     )
   return (
     <>
-      {view && <MapLevel data={data} report={report} edit={edit} />}
+      {view && (
+        <MapLevel
+          data={data.journeys && dialog ? { ...data, dialog: null } : data}
+          report={report}
+          edit={edit}
+        />
+      )}
+      {view && <BusinessJourneys data={data} />}
       {(!view || busy === 'analyze' || busy === 'refresh') && (
         <div className="mapLoading">
           <div>

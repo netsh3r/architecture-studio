@@ -1,0 +1,836 @@
+.mapViews {
+  display: flex;
+  padding: 3px;
+  gap: 2px;
+  margin-right: 14px;
+  border-radius: 10px;
+  background: var(--hover);
+}
+.mapViews button {
+  white-space: nowrap;
+  min-height: 32px;
+}
+.mapViews button[aria-pressed='true'] {
+  background: var(--paper);
+  color: var(--accent);
+  box-shadow: var(--shadow);
+}
+@media (max-width: 1350px) {
+  .canvasApp .levelNavigation button span {
+    display: none;
+  }
+  .canvasApp .levelNavigation {
+    gap: 2px;
+  }
+  .canvasApp .brand {
+    width: auto;
+    margin-right: 16px;
+  }
+}
+@media (max-width: 1100px) {
+  .canvasApp header .status {
+    display: none;
+  }
+  .canvasApp .brand {
+    margin-right: 6px;
+  }
+  .canvasApp header .aiOpen span {
+    display: none;
+  }
+}
+@media (max-width: 870px) {
+  .canvasApp .brand strong,
+  .canvasApp .brand > svg {
+    display: none;
+  }
+  .mapViews {
+    margin-right: 5px;
+  }
+  .mapViews button {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 740px) {
+  .mapViews:has(+ nav) span {
+    display: none;
+  }
+  .canvasApp header .levelNavigation button {
+    min-width: 32px;
+    padding-inline: 4px;
+  }
+  .canvasApp header .levelNavigation {
+    gap: 0;
+  }
+  .canvasApp .brand {
+    margin-right: 0;
+  }
+  .canvasApp header button {
+    min-width: 34px;
+    padding-inline: 5px;
+  }
+  .canvasApp .mapViews button {
+    min-height: 36px;
+  }
+}
+@media (max-width: 460px) {
+  .mapViews button:first-child span {
+    display: none;
+  }
+}
+@media (max-width: 365px) {
+  .mapViews span {
+    display: none;
+  }
+  .canvasApp header .levelNavigation button {
+    min-width: 27px;
+    padding-inline: 2px;
+  }
+  .canvasApp header button {
+    min-width: 30px;
+  }
+  .canvasApp .brand {
+    width: auto;
+  }
+}
+@media (max-width: 400px) {
+  .canvasApp:has(header .levelNavigation) {
+    grid-template-rows: 90px minmax(0, 1fr);
+  }
+  .canvasApp header:has(.levelNavigation) {
+    flex-wrap: wrap;
+  }
+  .canvasApp header .levelNavigation {
+    order: 1;
+    flex: 1 0 100%;
+    height: 38px;
+  }
+  .canvasApp header .levelNavigation button {
+    flex: 1;
+    min-height: 36px;
+  }
+  .canvasApp:has(header .levelNavigation) :is(.veil, aside.visible) {
+    top: 90px;
+  }
+}
+.journeyView,
+.journeyDialog,
+.journeyAsk {
+  --tint: color-mix(in srgb, var(--accent) 8%, var(--paper));
+  overflow-wrap: anywhere;
+}
+.journeyView:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  background: var(--paper);
+}
+.journeyBar,
+.journeyNote,
+.pathEyebrow,
+.pathActor,
+.pathNumbers,
+.pathNumbers span,
+.pathChoices,
+.pathEnd strong,
+.pathOutcome {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.journeyBar,
+.journeyNote {
+  padding: 12px 20px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+.journeyBar h2 {
+  font-size: 18px;
+  margin-right: 12px;
+}
+.journeyBar small {
+  margin-left: 4px;
+  font-weight: 500;
+}
+.journeySearch {
+  position: relative;
+  flex: 0 1 275px;
+  min-width: 180px;
+}
+.journeySearch svg {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  color: var(--muted);
+}
+.journeySearch input {
+  width: 100%;
+  padding: 7px 8px 7px 34px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.journeyBack {
+  color: var(--accent);
+  padding-inline: 0 12px;
+}
+.journeyNote {
+  color: var(--muted);
+  background: var(--tint);
+  padding-block: 7px;
+}
+.journeyNote button {
+  margin-left: auto;
+}
+.journeyNote[role='alert'],
+.journeyForm [role='alert'] {
+  color: var(--red);
+}
+.journeyContent {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+  background:
+    radial-gradient(var(--dot) 0.85px, transparent 1px) 0 0 / 20px 20px,
+    var(--bg);
+}
+.journeyEmpty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 12px;
+  margin: auto;
+  max-width: 410px;
+  padding-inline: 20px;
+  text-align: center;
+}
+.journeyEmpty svg.lucide {
+  width: 36px;
+  height: 36px;
+  color: var(--accent);
+}
+.journeyEmpty p {
+  font-size: 15px;
+  color: var(--muted);
+}
+.pathBoard {
+  position: absolute;
+  inset: 0;
+}
+.pathZoom {
+  position: absolute;
+  bottom: 7px;
+  left: 16px;
+  z-index: 3;
+}
+.pathZoom button:nth-child(2) {
+  font-variant-numeric: tabular-nums;
+  min-width: 53px;
+}
+.pathBlock {
+  width: 100%;
+  height: 100%;
+  background: var(--paper);
+  color: var(--ink);
+  padding: 19px 20px 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--control);
+  box-shadow: var(--shadow);
+}
+.pathBlock:hover:enabled,
+.pathBlock:focus-visible {
+  background: var(--paper);
+  border-color: var(--accent);
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--accent) 13%, transparent);
+}
+.pathEyebrow {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.pathEyebrow svg.lucide {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2;
+}
+.pathBlock strong,
+.pathSummary,
+.pathActor {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.pathBlock strong {
+  font-size: 20px;
+  line-height: 1.2;
+  letter-spacing: -0.32px;
+}
+.pathSummary {
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 400;
+  color: var(--muted);
+  -webkit-line-clamp: 4;
+}
+.pathActor {
+  margin-top: auto;
+  -webkit-line-clamp: 1;
+  font-size: 13px;
+}
+.pathActor svg {
+  vertical-align: -3px;
+  margin-right: 6px;
+  color: var(--muted);
+}
+.pathNumbers {
+  border-top: 1px solid var(--line);
+  height: 45px;
+  flex: none;
+  font-size: 13px;
+  gap: 12px;
+  color: var(--muted);
+}
+.pathNumbers span {
+  gap: 4px;
+  white-space: nowrap;
+}
+.pathNumbers > svg {
+  color: var(--accent);
+}
+.pathNumbers .lucide:not(:last-child) {
+  width: 15px;
+  height: 15px;
+}
+.pathDetailView {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: auto;
+}
+.pathTitle {
+  background: var(--paper);
+  padding: 16px 26px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.pathTitle h2 {
+  font-size: 24px;
+  letter-spacing: -0.5px;
+  line-height: 1.24;
+  margin: 6px 0;
+}
+.pathTitle p {
+  color: var(--muted);
+  max-width: 100ch;
+  font-size: 15px;
+}
+.pathChoices {
+  margin-top: 14px;
+  gap: 9px;
+  color: var(--muted);
+}
+.pathChoices select {
+  padding: 6px 9px;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.pathColumns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  flex: 1;
+  min-height: 230px;
+}
+.pathRail,
+.pathInfo {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.pathRail {
+  padding: 16px 20px 26px;
+  scroll-padding: 10px;
+}
+.pathStop {
+  position: relative;
+  padding-bottom: 10px;
+}
+.pathStop::before {
+  position: absolute;
+  content: '';
+  top: 32px;
+  left: 30px;
+  bottom: -32px;
+  width: 2px;
+  background: var(--control);
+}
+.pathStep,
+.pathComponent {
+  position: relative;
+  padding: 11px 14px;
+  width: 100%;
+  text-align: left;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--paper);
+  font-size: 15px;
+}
+.pathStep b {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  background: var(--hover);
+  color: var(--muted);
+  border-radius: 50%;
+  font-size: 14px;
+  font-weight: 500;
+  flex: none;
+}
+.pathStep span,
+.pathComponent span {
+  flex: 1;
+  min-width: 0;
+}
+.pathStep small,
+.pathComponent small {
+  display: block;
+  font-weight: 400;
+  margin-top: 2px;
+}
+.pathStep > svg,
+.pathComponent > svg {
+  color: var(--muted);
+}
+.pathStep[aria-current],
+.pathStep[aria-current]:hover:enabled {
+  background: var(--tint);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.pathStep[aria-current] b {
+  background: var(--accent);
+  color: var(--paper);
+}
+.pathFork,
+.pathForkGroup {
+  margin: 4px 0 0 53px;
+  color: var(--accent);
+  text-align: left;
+  font-size: 13px;
+}
+.pathForkGroup .pathFork {
+  margin: 1px 0 1px 12px;
+}
+.pathForkGroup summary {
+  gap: 7px;
+  min-height: 35px;
+}
+.pathOutcome {
+  position: relative;
+  border-radius: 11px;
+  align-items: start;
+  padding: 15px 18px;
+  background: var(--tint);
+  border: 1px solid var(--line);
+}
+.pathOutcome svg {
+  margin-top: 2px;
+  color: var(--accent);
+}
+.pathInfo {
+  background: var(--paper);
+  border-left: 1px solid var(--line);
+  padding: 20px 26px;
+}
+.pathInfo > .row {
+  color: var(--muted);
+  font-size: 14px;
+}
+.pathInfo .row button {
+  border: 1px solid var(--line);
+}
+.pathInfo h2 {
+  font-size: 21px;
+  line-height: 1.26;
+  margin-top: 10px;
+  letter-spacing: -0.25px;
+}
+.pathDetail {
+  font-size: 16px;
+  line-height: 1.52;
+  margin: 10px 0;
+}
+.pathWarning {
+  color: var(--muted);
+  font-weight: 500;
+}
+:is(.pathInline, .pathInfo) h3 {
+  margin: 22px 0 8px;
+  font-size: 15px;
+}
+.pathComponent {
+  background: var(--bg);
+  margin-bottom: 7px;
+  padding: 9px 12px;
+}
+.pathComponent small {
+  margin: 0 0 2px;
+}
+:is(.pathInline, .pathInfo) .archRef {
+  color: var(--accent);
+  font:
+    13px/1.45 'IBM Plex Mono',
+    monospace;
+  padding: 5px 4px;
+}
+.pathEnd {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.pathEnd p,
+.pathOutcome p {
+  margin-top: 5px;
+  color: var(--muted);
+}
+.pathInline {
+  display: none;
+}
+.journeyAsk {
+  width: min(560px, 94vw);
+}
+.journeyDialog {
+  width: min(750px, 94vw);
+}
+:is(.journeyAsk, .journeyDialog) .dialogBody {
+  grid-template-columns: minmax(0, 1fr);
+}
+.journeyForm,
+.journeyForm fieldset,
+.journeyPair,
+.journeyEditStep,
+.journeyForm label:not(.row) {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.journeyForm fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.journeyForm label:not(.row) {
+  gap: 4px;
+  font-weight: 500;
+}
+.journeyForm :is(select, textarea, input) {
+  max-width: 100%;
+  font-weight: 400;
+}
+.journeyForm select {
+  flex: 1;
+}
+.journeyForm input[type='number'] {
+  width: 85px;
+}
+.journeyForm input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+}
+.journeyPair {
+  grid-template-columns: 1.4fr 1fr;
+}
+.journeyTabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.journeyTabs button,
+.journeyForm .row > button:not(.primary) {
+  border: 1px solid var(--line);
+}
+.journeyTabs button[aria-current] {
+  color: var(--paper);
+  background: var(--accent);
+}
+.journeyEditStep {
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 12px;
+}
+.journeyEditStep .row {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.journeyActions {
+  justify-content: flex-end;
+  position: sticky;
+  bottom: 0;
+  padding: 10px 0;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+}
+@container (max-width:890px) {
+  .journeyBar {
+    gap: 6px;
+    padding: 10px 12px;
+  }
+  .journeyBar h2 {
+    margin: 0;
+    font-size: 16px;
+  }
+  .journeySearch {
+    order: 2;
+    flex: 1 1 100%;
+  }
+  .journeyBar button {
+    font-size: 13px;
+    padding-inline: 7px;
+  }
+  .pathRail {
+    padding: 10px 12px;
+  }
+  .pathInfo,
+  .pathTitle {
+    padding: 14px 16px;
+  }
+}
+@container (max-width:710px) {
+  .journeyBar h2 {
+    width: 100%;
+  }
+  .journeyBar h2 ~ i {
+    display: none;
+  }
+  .journeyBar {
+    justify-content: space-between;
+  }
+  .journeyBar button {
+    gap: 4px;
+  }
+  .pathChoices {
+    flex-wrap: wrap;
+  }
+  .pathChoices select {
+    width: 100%;
+  }
+  .pathTitle h2 {
+    font-size: 20px;
+  }
+  .pathColumns {
+    display: block;
+    min-height: auto;
+  }
+  .pathInfo {
+    display: none;
+  }
+  .pathRail {
+    overflow: visible;
+  }
+  .pathInline {
+    display: block;
+    position: relative;
+    margin: 6px 0 0 14px;
+    padding: 8px 14px 12px;
+    border-radius: 10px;
+    background: var(--paper);
+  }
+  .pathStep[aria-current] {
+    scroll-margin-top: 10px;
+  }
+  .pathZoom {
+    bottom: 8px;
+    left: 10px;
+  }
+}
+@media (max-width: 650px) {
+  .journeyPair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .journeyDialog .dialogBody {
+    padding: 12px;
+  }
+  .journeyForm .row {
+    flex-wrap: wrap;
+  }
+  .journeyForm select {
+    min-width: 100px;
+  }
+  .journeyForm .row select {
+    flex-basis: 100%;
+  }
+  .journeyEditStep .row > span {
+    width: 75%;
+  }
+}
+
+.journeyFilters + .fileSide {
+  display: none;
+}
+.journeyFilters {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 2px 1px 14px;
+  margin-top: 8px;
+}
+.journeyFilters h2 {
+  font-size: 14px;
+  margin: 0 8px 4px;
+}
+.journeyFilters button {
+  min-height: 40px;
+  justify-content: space-between;
+  text-align: left;
+  font-weight: 400;
+  line-height: 1.36;
+  padding-block: 9px;
+  flex: none;
+  overflow-wrap: anywhere;
+}
+.journeyFilters button small {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.journeyFilters button[aria-pressed='true'],
+.journeyFilters button[aria-pressed='true'] small {
+  background: var(--hover);
+  color: var(--accent);
+  font-weight: 500;
+}
+.journeyFilters button[aria-pressed='true']:hover {
+  color: var(--ink);
+}
+.mapLevel[inert],
+.pathBoard[inert] {
+  opacity: 0;
+  pointer-events: none;
+}
+.pathTitle .pathEyebrow {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+@container (max-width:710px) {
+  .pathTitle .pathEyebrow span:nth-child(3) {
+    display: none;
+  }
+  .pathTitle .pathEyebrow span:last-child {
+    flex: 1 1 100%;
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .journeyBar:has(.journeyBack) button {
+    padding-inline: 4px;
+  }
+  .journeyBar:has(.journeyBack) button:not(.primary) {
+    min-width: 30px;
+  }
+  .journeyBar:has(.journeyBack)
+    button:not(.primary):not(.journeyBack):has(.lucide-pencil-line)
+    svg {
+    display: none;
+  }
+}
+
+.pathBoard[data-compact] .pathBlock {
+  padding: 14px 15px 0;
+  gap: 7px;
+  border-radius: 12px;
+}
+.pathBoard[data-compact] .pathActor,
+.pathBoard[data-compact] .pathNumbers > svg {
+  display: none;
+}
+.pathBoard[data-compact] .pathBlock strong {
+  font-size: 17px;
+  line-height: 1.17;
+}
+.pathBoard[data-compact] .pathSummary {
+  font-size: 14px;
+  line-height: 1.35;
+  -webkit-line-clamp: 3;
+}
+.pathBoard[data-compact] .pathNumbers {
+  gap: 9px;
+  height: 34px;
+  margin-top: auto;
+}
+.pathBoard[data-compact] .pathEyebrow svg.lucide {
+  width: 17px;
+  height: 17px;
+}
+.pathBoard[data-short] .pathBlock {
+  padding: 11px 13px 0;
+  gap: 5px;
+}
+.pathBoard[data-short] .pathSummary {
+  -webkit-line-clamp: 2;
+}
+.pathBoard[data-short] .pathNumbers {
+  height: 29px;
+}
+
+.pathArea {
+  height: calc(100% - 54px);
+}
+.pathArea > .react-flow {
+  overflow: visible !important;
+}
+.pathArea .react-flow__renderer {
+  overflow: hidden;
+}
+.pathArea .react-flow__attribution {
+  transform: translateY(48px);
+}
+.pathBoard[data-dense] .pathBlock {
+  padding: 8px 11px 0;
+  gap: 3px;
+}
+.pathBoard[data-dense] .pathBlock strong {
+  font-size: 16px;
+  line-height: 1.15;
+}
+.pathBoard[data-dense] .pathSummary {
+  font-size: 13px;
+  line-height: 1.35;
+}
+.pathBoard[data-dense] .pathNumbers {
+  height: 26px;
+}
+.pathBoard[data-compact] .pathNumbers {
+  gap: 6px;
+}
+@container (max-width:360px) {
+  .pathBlock {
+    padding-inline: 14px;
+  }
+  .pathNumbers {
+    gap: 6px;
+  }
+  .pathNumbers > svg {
+    display: none;
+  }
+  .journeyBar button {
+    padding-inline: 4px;
+  }
+}
