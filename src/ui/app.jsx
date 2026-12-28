@@ -158,6 +158,7 @@ function App() {
   const [trail, setTrail] = useState([])
   const [modal, show] = useState('')
   const [side, drawer] = useState(false)
+  const [journeyPanel, mountPanel] = useState(null)
   const [from, start] = useState('')
 
   const raw = useLive(s.model, sourceMap && !debug)
@@ -591,6 +592,7 @@ function App() {
             Классы и данные
           </button>
         )}
+        {sourceMap && hierarchy.journeys && <div ref={mountPanel} className="journeyFilters" />}
         {sourceMap ? (
           <MapSide data={hierarchy} close={() => drawer(false)}>
             <button onClick={() => switchTo('json')}>
@@ -714,6 +716,10 @@ function App() {
           <MapCanvas
             data={{
               ...hierarchy,
+              journeyPanel,
+              closeJourneyPanel: () => {
+                if (innerWidth <= 1000) drawer(false)
+              },
               root: s.root,
               scanError: raw.scanError,
               checkedAt: raw.checkedAt,

@@ -9,6 +9,9 @@ import {
   ExternalLink,
   FileCode,
   FolderTree,
+  Network,
+  Workflow,
+  Route,
   Search,
   Info,
   Sparkles,
@@ -58,20 +61,55 @@ export function LevelNavigation({ data }) {
     inspect('destinations', { level })
   }
   return (
-    <nav className="levelNavigation" aria-label="Уровни схемы">
-      {levels.map(([level, name]) => (
+    <>
+      <div className="mapViews" role="group" aria-label="Вид холста">
         <button
-          key={level}
-          disabled={!view || !!busy}
-          aria-label={level + ' ' + name}
-          title={level + ' · ' + name}
-          aria-current={view?.level === level ? 'step' : undefined}
-          onClick={() => select(level)}
+          title="Архитектура"
+          aria-label="Архитектура"
+          aria-pressed={!data.journeys}
+          onClick={() => data.setViewMode('architecture')}
         >
-          {level} <span>{name}</span>
+          <Network />
+          <span>Архитектура</span>
         </button>
-      ))}
-    </nav>
+        <button
+          title="CJM · Пользовательские пути"
+          aria-label="CJM"
+          aria-pressed={data.viewMode === 'journeys'}
+          disabled={!view || !!busy}
+          onClick={() => data.setViewMode('journeys')}
+        >
+          <Route />
+          <span>CJM</span>
+        </button>
+        <button
+          title="BPMN · Бизнес-процессы"
+          aria-label="BPMN"
+          aria-pressed={data.viewMode === 'bpmn'}
+          disabled={!view || !!busy}
+          onClick={() => data.setViewMode('bpmn')}
+        >
+          <Workflow />
+          <span>BPMN</span>
+        </button>
+      </div>
+      {!data.journeys && (
+        <nav className="levelNavigation" aria-label="Уровни схемы">
+          {levels.map(([level, name]) => (
+            <button
+              key={level}
+              disabled={!view || !!busy}
+              aria-label={level + ' ' + name}
+              title={level + ' · ' + name}
+              aria-current={view?.level === level ? 'step' : undefined}
+              onClick={() => select(level)}
+            >
+              {level} <span>{name}</span>
+            </button>
+          ))}
+        </nav>
+      )}
+    </>
   )
 }
 
@@ -893,6 +931,37 @@ export function MapDialog({ data }) {
   const { dialog, view, close, inspect, reload } = data
   const [ai, enable] = useState(view.builder === 'architect')
   const [depth, setDepth] = useState(data.depth)
+  if (data.journeys && dialog.action === 'code') {
+    const { content, message } = dialog
+    return (
+      <SheetDialog
+        title={content ? content.file + ':' + content.line : 'Исходный код'}
+        className="archDialog"
+        close={close}
+      >
+        {message ? (
+          <p role="alert">{message}</p>
+        ) : content ? (
+          <>
+            <div className="inspectBody">
+              <CodeExcerpt content={content} />
+            </div>
+            <button
+              className="primary"
+              onClick={() => {
+                data.setViewMode('architecture')
+                data.visit('file:' + content.file)
+              }}
+            >
+              Открыть файл на схеме
+            </button>
+          </>
+        ) : (
+          <p role="status">Загружаю…</p>
+        )}
+      </SheetDialog>
+    )
+  }
   if (dialog.action === 'refresh')
     return (
       <SheetDialog title="Проверить проект" className="archDialog scanProgressDialog" close={close}>
