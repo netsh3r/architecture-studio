@@ -929,7 +929,7 @@ export function Inspect({ data, report }) {
 
 export function MapDialog({ data }) {
   const { dialog, view, close, inspect, reload } = data
-  const [ai, enable] = useState(view.builder === 'architect')
+  const [ai, enable] = useState(dialog.ai ?? view.builder === 'architect')
   const [depth, setDepth] = useState(data.depth)
   if (data.journeys && dialog.action === 'code') {
     const { content, message } = dialog
@@ -974,7 +974,7 @@ export function MapDialog({ data }) {
           previous={view.architect}
         />
         <button className="primary" onClick={() => reload(ai, depth)}>
-          {ai ? 'Построить с ИИ-архитектором' : 'Построить программно'}
+          {ai ? 'Построить с ИИ-архитектором' : 'Построить без ИИ'}
         </button>
       </SheetDialog>
     )

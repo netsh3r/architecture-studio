@@ -96,7 +96,7 @@ export function ProjectPicker({ start, close, report }) {
   const recent = JSON.parse(localStorage.getItem(recentKey) || '[]')
   const projects = [...recent.filter((item) => item.id !== projectId), ...savedDesigns()]
 
-  async function openFolder(folder) {
+  async function openFolder(folder, fromHistory = false) {
     setError('')
     let scan
     try {
@@ -118,8 +118,12 @@ export function ProjectPicker({ start, close, report }) {
       if (controller.signal.aborted) return
       const others = recent.filter((item) => item.id !== project.id)
       localStorage.setItem(recentKey, JSON.stringify([project, ...others.slice(0, 5)]))
-      localStorage.setItem('kontur.depth.' + project.id, String(depth))
-      saveConnection(sessionStorage, project.id, explain ? build : null)
+      // При повторном открытии показываем принятую схему вместе с её режимом.
+      // Не запускаем фоновую сборку из-за начального положения переключателя.
+      if (!project.restored || (!fromHistory && explain)) {
+        localStorage.setItem('kontur.depth.' + project.id, String(depth))
+        saveConnection(sessionStorage, project.id, !fromHistory && explain ? build : null)
+      }
       if (project.id === projectId) location.reload()
       else location.hash = 'project=' + project.id
     } catch (reason) {
@@ -179,12 +183,13 @@ export function ProjectPicker({ start, close, report }) {
       {projects.length > 0 && (
         <div className="pickerProjects">
           <h3>Мои проекты</h3>
+          <small>Откроется сохранённая схема. Пересобрать её можно в самом проекте.</small>
           {projects.map(({ id, name, root }) => (
             <button
               key={id}
               title={root || name}
               onClick={() => {
-                if (root) openFolder(root)
+                if (root) openFolder(root, true)
                 else location.hash = 'design=' + id
               }}
             >
@@ -235,14 +240,14 @@ export function AnalysisOption({ value, change, depth, choose, previous }) {
                 checked={value === ai}
                 onChange={() => change(ai)}
               />
-              {ai ? 'С ИИ-архитектором' : 'Программно'}
+              {ai ? 'С ИИ-архитектором' : 'Локально без ИИ'}
             </label>
           ))}
         </div>
         <small aria-live="polite">
           {value
             ? 'Codex получит пути, фрагменты кода и связи для сборки C1–C4. При выборе блока или строк он автоматически получит контекст для пояснения.'
-            : 'Контур построит схему на этом компьютере. Данные проекта останутся у вас.'}
+            : 'Контур ищет связи по коду на этом компьютере. Модель не вызывается. Часть интеграций может остаться за пределами схемы.'}
         </small>
       </fieldset>
       {value && (

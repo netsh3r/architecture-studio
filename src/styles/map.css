@@ -876,12 +876,14 @@
   display: block;
   overflow-wrap: anywhere;
 }
-.archInsight > button[aria-expanded] {
+.archInsight > button[aria-expanded],
+.archInsight > .architectChoice {
   width: 100%;
   min-height: 44px;
   justify-content: space-between;
   text-align: left;
   color: var(--accent);
+  white-space: normal;
 }
 .archInsight details {
   margin: 8px 0;

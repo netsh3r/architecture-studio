@@ -1006,7 +1006,15 @@ export function MapLevel({ data, edit, report }) {
 function ArchitectReport({ data }) {
   const [open, toggle] = useState(false)
   const result = data.view.architect
-  if (!result) return <small>Схема построена программно</small>
+  if (!result)
+    return (
+      <section className="archInsight">
+        <small>Локальный разбор без ИИ</small>
+        <button className="architectChoice" onClick={() => data.inspect('refresh', { ai: true })}>
+          Проверить с ИИ-архитектором <ChevronRight aria-hidden />
+        </button>
+      </section>
+    )
   const reads = result.queries.filter((q) => q.tool === 'read' && q.file && q.count)
   const finalModel = buildModel(result)
   const fileCount = new Set(reads.map((row) => row.file)).size

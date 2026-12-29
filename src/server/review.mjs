@@ -145,6 +145,9 @@ export function compareArchitecture(base, next, model) {
   const rows = []
   const affected = new Set()
   const aliases = new Map()
+  // При сверке с локальным индексом у тех же файлов нет групп ИИ.
+  // Смена группировки сама по себе не является изменением исходника.
+  const differentBuilders = !!base.architect !== !!next.architect
   const legacy = !base.checks && base.version !== next.version
   for (const path of new Set([...after.keys(), ...before.keys()])) {
     const old = before.get(path),
@@ -156,8 +159,7 @@ export function compareArchitecture(base, next, model) {
       b &&
       old.check?.hash &&
       old.check.hash === current.check?.hash &&
-      a.unit === b.unit &&
-      a.part === b.part
+      (differentBuilders || (a.unit === b.unit && a.part === b.part))
     )
       continue
     const file = b || a
@@ -175,8 +177,7 @@ export function compareArchitecture(base, next, model) {
     let structure =
       !a ||
       !b ||
-      a.unit !== b.unit ||
-      a.part !== b.part ||
+      (!differentBuilders && (a.unit !== b.unit || a.part !== b.part)) ||
       left.length !== right.length ||
       JSON.stringify(a.types.map((t) => t.name)) !== JSON.stringify(b.types.map((t) => t.name))
     for (const [i, key] of right.entries()) {
@@ -217,6 +218,7 @@ export function compareArchitecture(base, next, model) {
   const review = {
     token,
     legacy,
+    ...(base.architect && !next.architect && { localPreview: true }),
     blocks,
     links,
     files: rows,

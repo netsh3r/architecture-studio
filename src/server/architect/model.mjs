@@ -106,7 +106,7 @@ function assignParts(map, selected, { decision, session }) {
   return issues
 }
 
-function attachDecisions(map, { decision, session }) {
+function attachDecisions(map, selected, { decision, session }) {
   const seen = new Set()
   for (const number of decision.http) {
     const candidate = session.routes[number]
@@ -120,10 +120,14 @@ function attachDecisions(map, { decision, session }) {
   const files = new Map(map.files.map((f) => [f.file, f]))
   for (const item of decision.links) {
     const source = session.seen.get(item.from)
-    const target = session.seen.get(item.to)
+    const resource = item.to.startsWith('unit:') && selected.get(Number(item.to.slice(5)))
+    if (resource && !['external', 'database', 'queue', 'cache'].includes(resource.kind)) {
+      throw Error('Для связи процессов нужны две строки кода.')
+    }
+    const target = resource ? resource.source : session.seen.get(item.to)
     if (!source || !target) throw Error('ИИ указал связь за пределами прочитанных строк.')
     const from = caller(files.get(source.file), source.line)
-    const to = caller(files.get(target.file), target.line)
+    const to = resource ? resource.id : caller(files.get(target.file), target.line)
     if (from === to || map.links.some((l) => l.from === from && l.to === to)) continue
     map.links.push({
       from,
@@ -160,7 +164,7 @@ export function assemble(map, design, result) {
     const { session, decision } = result
     const selected = selectUnits(map, design, result)
     const issues = assignParts(map, selected, result)
-    attachDecisions(map, result)
+    attachDecisions(map, selected, result)
     map.actor = person || {
       inferred: true,
       name: decision.actor,

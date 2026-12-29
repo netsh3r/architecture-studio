@@ -57,7 +57,17 @@ function roleFor({ file, text, language }, extension) {
   if (testFile.test(file)) return 'tests'
   if (extension || /require\(['"]vscode['"]\)/.test(sample)) return 'extension'
   if (/(^|\/)terminal\//i.test(file)) return 'terminal'
+  if (/(^|\/)src\/bin\/(?:[^/]+\/main|[^/]+)\.rs$/.test(file) && /\bfn\s+main\s*\(/.test(sample))
+    return 'worker'
   if (/\.swift$/i.test(file)) return 'swift'
+  const script = ['JavaScript', 'TypeScript', 'TSX'].includes(language)
+  // SDK общий для клиентов и серверов. Граница процесса определяется в точке запуска.
+  if (
+    script &&
+    /['"]@modelcontextprotocol\/sdk\/server[/'"]/.test(sample) &&
+    /\bnew\s+(?:McpServer|StdioServerTransport|StreamableHTTPServerTransport)\s*\(/.test(sample)
+  )
+    return 'mcp'
   const node =
     /['"](?:node:|(?:https?|child_process|net|fs)['"])/.test(sample) ||
     /\bprocess\.(?:argv|env|stdin|stdout)\b/.test(sample)
@@ -78,8 +88,8 @@ function roleFor({ file, text, language }, extension) {
   if (/(^|\/)shared\//i.test(file)) return
   if (serverSignals.some((pattern) => pattern.test(sample))) return 'api'
   const markup = /\.(jsx|tsx|vue|svelte|html|css)$/i.test(file)
-  const script = ['JavaScript', 'TypeScript', 'TSX'].includes(language)
   if (markup || (script && (browser.test(sample) || frontend.test(sample)))) return 'web'
+  if (script && /(^|\/)(server|backend)\//i.test(file)) return 'api'
   if (script && /\bfetch\s*\(/.test(sample) && !node) return 'web'
   if (language === 'Rust' && /\b(?:axum|actix_web|Router::new)\b/.test(sample)) return 'api'
   if (/(^|\/)(frontend|client|web|www|ui)([./]|$)/i.test(file)) return 'web'
@@ -162,7 +172,6 @@ function packageRoles(entries) {
     }
     if (name === 'package.json') {
       if (/"react-scripts"\s*:/.test(text)) packages.set(root, { root, role: 'web' })
-      if (/"@modelcontextprotocol\/sdk"\s*:/.test(text)) packages.set(root, { root, role: 'mcp' })
     }
     if (!name.endsWith('.csproj') || !/Sdk="Microsoft\.NET\.Sdk\.Web"/i.test(text)) continue
     packages.set(root, { root, role: 'api' })
@@ -201,7 +210,9 @@ export function discover(entries, selected, moduleId) {
     .map((item) => item.root)
   const workers = new Set()
   const swiftRoots = new Set()
+  const swiftTargets = new Set()
   for (const entry of selected) {
+    if (basename(entry.file) === 'main.swift') swiftTargets.add(dirname(entry.file))
     if (entry.language === 'Swift' && /\bimport UIKit\b/.test(entry.text)) {
       swiftRoots.add(scopeFor(entry.file, roots))
     }
@@ -224,32 +235,56 @@ export function discover(entries, selected, moduleId) {
     })
     const owner = packages.get(platform ?? root)
     let role = roleFor(entry, extensions.has(root))
-    if (owner && !['tests', 'scripts', 'worker'].includes(role)) {
+    if (
+      owner &&
+      !['tests', 'scripts', 'worker', 'bridge', 'mcp'].includes(role) &&
+      (owner.role !== 'web' || !role || role === 'web')
+    ) {
       root = owner.root
       role = owner.role
     }
     if (/nginx.*\.conf(?:\.template)?$/i.test(file) && /\bproxy_pass\s/.test(text)) role = 'proxy'
     if (role === 'swift' && swiftRoots.has(root)) role = 'mobile'
+    if (role === 'swift' && swiftTargets.size > 1) {
+      root = scopeFor(file, swiftTargets, true) || root
+    }
     if (workers.has(file) && role !== 'tests') role = 'worker'
     if (!role && launches.has(file)) role = 'scripts'
-    const key = root + '/' + role
-    const launch = launches.has(file) || /\b(?:createServer|FastAPI|Flask)\s*\(/.test(text)
+    const launch =
+      role === 'mcp' || launches.has(file) || /\b(?:createServer|FastAPI|Flask)\s*\(/.test(text)
     const imports = localImports(entry, entries)
     const consumers = new Map()
-    files.set(file, { file, root, role, key, launch, imports, consumers })
+    files.set(file, { file, root, role, launch, imports, consumers })
     if (!roles.has(root)) roles.set(root, new Set())
     roles.get(root).add(role)
   }
 
+  // У модулей внутри server/ путь даёт лишь предварительную роль. Если есть
+  // отдельная точка запуска, владельца её зависимостей определяют импорты.
+  const adapters = new Set()
+  for (const item of files.values()) {
+    if (item.role === 'bridge' || item.role === 'mcp') adapters.add(item.root)
+  }
   const imported = new Set()
   for (const item of files.values()) {
     if (item.role === 'tests') continue
     for (const edge of item.imports) imported.add(edge.target)
   }
+  for (const item of files.values()) {
+    if (item.role !== 'api' || item.launch || !adapters.has(item.root) || !imported.has(item.file))
+      continue
+    if (
+      /\.[cm]?[jt]s$/i.test(item.file) &&
+      !serverSignals.some((pattern) => pattern.test(entries.get(item.file).text))
+    ) {
+      item.role = undefined
+    }
+  }
+  for (const item of files.values()) item.key = item.root + '/' + item.role
   const byRole = Map.groupBy(files.values(), (item) => item.key)
   for (const group of byRole.values()) {
     const starts = group.filter(({ role, launch, file }) => {
-      if (!['api', 'bridge', 'scripts', 'worker'].includes(role)) return false
+      if (!['api', 'bridge', 'mcp', 'scripts', 'worker'].includes(role)) return false
       return workers.has(file) || launches.has(file) || (launch && !imported.has(file))
     })
     if (starts.length < 2) continue
@@ -261,9 +296,15 @@ export function discover(entries, selected, moduleId) {
   const owners = new Map()
   for (const item of files.values()) {
     const { file, root, consumers } = item
+    // Служебный запуск не превращает модуль приложения в общую библиотеку.
+    if (consumers.size > 1) {
+      const scripts = [...consumers.keys()].filter((key) => rootsByKey.get(key)?.role === 'scripts')
+      if (scripts.length < consumers.size) for (const key of scripts) consumers.delete(key)
+    }
     const parent = rootsByKey.get(consumers.keys().next().value)
     let role = item.role || parent?.role
     if (consumers.size > 1) role = 'shared'
+    if (!role && /(^|\/)shared\//i.test(file)) role = 'shared'
     role ??= defaultRole(roles.get(root))
     let key = root + '/' + role
     if (consumers.size === 1) key = parent.key
