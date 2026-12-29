@@ -294,7 +294,17 @@ function Review({ data, leave }) {
               методов могла остаться незамеченной.
             </p>
           )}
-          {edited ? (
+          {view.review.localPreview ? (
+            <>
+              <p>
+                Список показывает изменения файлов. Локальная проверка не повторяет группировку ИИ и
+                может пропустить внешние связи.
+              </p>
+              <button disabled={!!busy} onClick={() => data.inspect('refresh', { ai: true })}>
+                Проверить с ИИ-архитектором
+              </button>
+            </>
+          ) : edited ? (
             <p>
               {structural > 0 && (
                 <>
@@ -397,7 +407,11 @@ function Review({ data, leave }) {
       <div className="reviewActions">
         {preview && !outdated ? (
           <button className="primary" disabled={!!busy} onClick={accept}>
-            {busy === 'accept' ? 'Сверяю файлы…' : 'Актуализировать'}
+            {busy === 'accept'
+              ? 'Сверяю файлы…'
+              : view.review.localPreview
+                ? 'Заменить локальной схемой'
+                : 'Актуализировать'}
           </button>
         ) : (
           <button className="primary" disabled={!!busy} onClick={() => review()}>

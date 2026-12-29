@@ -160,12 +160,7 @@ function caption(node) {
 
 function diagramNode(n, analysis) {
   const name = shortName(n.name)
-  const short =
-    n.kind === 'database'
-      ? name.split(' · ')[0]
-      : n.kind === 'file'
-        ? name.split('/').slice(-2).join('/')
-        : name
+  const short = n.kind === 'file' ? name.split('/').slice(-2).join('/') : name
   const block = analysis?.blocks.find((b) => b.id === n.id)
   return {
     ...n,
@@ -383,14 +378,17 @@ export function buildSequence(view, selection = '', all = false, narrow = false)
   const graph = neighborhood(view, selection)
   const local = new Set(view.nodes.map((n) => n.id))
   const internal = view.links.filter((e) => local.has(e.from) && local.has(e.to))
-  const dense = view.nodes.length > 9 || internal.length > overviewLimit
+  // На C1 видны все внешние системы. Сокращённое окружение отдельного блока
+  // обрезало границу системы до трёх входов и выходов.
+  const context = view.level === 'C1' && !!view.outline
+  const dense = !context && (view.nodes.length > 9 || internal.length > overviewLimit)
   const focused =
     !all &&
     graph.current &&
     (dense ||
       (view.level === 'C4' && view.methods && graph.links.length > 0 && !internal.length) ||
       (!internal.length && view.links.length && view.level === 'C4'))
-  const expanded = all && view.nodes.length > 12
+  const expanded = !context && all && view.nodes.length > 12
   const around = focused || expanded
   if (view.canvas) {
     const nested = nestedLayout(view, internal, selection, all, narrow)
@@ -507,9 +505,16 @@ export function levelSummary(view, plan) {
         system.name +
         '» включают планируемые интеграции. Пунктир отмечает предположения и планы.'
       )
+    if (view.architect?.summary) {
+      const sentences = new Intl.Segmenter('ru', { granularity: 'sentence' })
+      const first = [...sentences.segment(view.architect.summary)][0]?.segment.trim()
+      if (first) return first
+    }
     if (peers.size)
       return '«' + system.name + '» обращается к внешним сервисам ' + names(peers) + '.'
-    return 'В проекте «' + system.name + '» не найдено обращений к внешним сервисам.'
+    return view.builder === 'architect'
+      ? 'ИИ не подтвердил внешние вызовы по изученным фрагментам кода.'
+      : 'Локальный разбор не выявил внешних вызовов. ИИ может проверить их по точкам запуска и коду клиентов.'
   }
   const active = model.activeFrame
   if (active && view.level === 'C3' && active.inputs.length) {

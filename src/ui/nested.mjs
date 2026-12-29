@@ -422,7 +422,7 @@ export function nestedLayout(view, internal, selection, all, narrow) {
     const rest = layer.nodes.filter(
       (n) => !chosen.has(n.id) && !byId.has(n.id) && (full || revealed.has(n.id)),
     )
-    const title = layer.kind === 'database' ? layer.name.split(' · ')[0] : layer.name
+    const title = layer.name
     const shortHeader = tiny ? 76 : 70
     const header = title.length > 17 ? 92 : shortHeader
     const grouped = layer.nodes.some((n) => n.kind === 'area')

@@ -8,7 +8,7 @@ const endpoint =
   /(?:\b(?:app|router|server|api|http|mux|r)\.(get|put|post|patch|delete|route|HandleFunc|MapGet|MapPost)|@(Get|Post|Put|Delete|Patch)(?:Mapping)?|\[Http(Get|Post|Put|Delete))\s*\(\s*['"]([^'"]+)/i
 const outgoing =
   /\b(fetch|axios(?:\.\w+)?|requests?\.\w+|http\.(?:get|post)|client\.(?:get|post))\s*\(\s*['"\x60]([^'"\x60]+)/i
-const rawRoute = /\b(?:req|request)\.(?:url|path)\s*(?:===?|\.startsWith\()\s*['"]([^'"]+)/
+const rawRoute = /(?<!!\s*)\b(?:req|request)\.(?:url|path)\s*(?:===?|\.startsWith\()\s*['"]([^'"]+)/
 
 export function pathKey(path) {
   const clean = path.split(/[?#]/)[0].replace(/\/+$/, '') || '/'
@@ -150,6 +150,18 @@ function indexRoutes(entries, files, tests, { mounts: mounted, local }) {
         const prefixes = new Set(
           [...owner.source.matchAll(/\.route\(\s*"(\/[^/"{}]+)\//g)].map((m) => m[1]),
         )
+        // Роутер может целиком делегировать разбор пути функции fallback.
+        // Берём только префиксы, проверяемые в обработчике или его прямом вызове.
+        const dispatchers = [fn]
+        for (const [, name] of fn.source.matchAll(/\b(\w+)\s*\([^()]*\)\.await/g)) {
+          const dispatch = axumHandler(fn.file, name, files)
+          if (dispatch) dispatchers.push(dispatch)
+        }
+        for (const dispatch of dispatchers) {
+          const checks =
+            /\bpath(?:\(\))?\s*(?:==\s*|\.(?:starts_with|strip_prefix)\(\s*)"(\/[^/"{}]+)\//g
+          for (const [, prefix] of dispatch.source.matchAll(checks)) prefixes.add(prefix)
+        }
         for (const prefix of prefixes) {
           const targets = fallback.get(prefix) || []
           targets.push({ file, line: fn.line, fn, routeLine: index + 1, fallback: true })
@@ -230,7 +242,7 @@ function connectHttp(state, fn, line, address, method, via) {
     address = url.pathname
   }
   const key = pathKey(address)
-  const prefix = key.match(/^\/[^/]+(?=\/)/)?.[0]
+  const prefix = address.match(/^\/[^/]+(?=\/)/)?.[0]
   const routes =
     state.routes.get(key) ??
     (!absolute && state.web.has(fn.unit) ? (state.fallback.get(prefix) ?? []) : [])

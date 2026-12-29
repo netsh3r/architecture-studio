@@ -726,3 +726,102 @@ if (budgetRoot) {
     t.diagnostic('Основная схема Budget · 10 блоков, 9 связей с источниками')
   })
 }
+
+test('MCP SDK клиента не захватывает смешанный проект и независимые точки запуска', async (t) => {
+  const folder = await sample(t, {
+    'package.json': ['{"dependencies":{"@modelcontextprotocol/sdk":"1.0.0"}}'],
+    'ARCHITECTURE.md': ['# Рабочее место', 'password: must-not-leak'],
+    'src/main.js': ["import {createApp} from 'vue'", 'createApp({})', "fetch('/api/' + path)"],
+    'src/Editor.vue': ['<template>План</template>'],
+    'macos/Desk/main.swift': ['import AppKit', 'app.run()'],
+    'macos/Desk/Window.swift': ['import AppKit'],
+    'macos/Agent/main.swift': ['import AppKit', 'app.run()'],
+    'backend/Cargo.toml': ['[package]', 'name = "api"'],
+    'backend/src/main.rs': ['fn main() {}'],
+    'backend/src/lib.rs': [
+      'fn router() -> axum::Router {',
+      ' axum::Router::new().fallback(handle)',
+      '}',
+      'async fn handle(req: Request) { dispatch(req).await }',
+      'async fn dispatch(req: Request) {',
+      ' if path.starts_with("/api/") { relay("/bridge/state"); }',
+      '}',
+    ],
+    'backend/src/bin/tracker.rs': ['fn main() {}'],
+    'server/bridge.mjs': [
+      "import { createServer } from 'node:http'",
+      "import { query } from './meetings.mjs'",
+      'const http = createServer(handler)',
+      'function handler(request) {',
+      " if (!request.path.startsWith('/api/')) throw Error()",
+      " if (request.url === '/bridge/state') return query()",
+      '}',
+    ],
+    'server/meetings.mjs': [
+      "import {Client} from '@modelcontextprotocol/sdk/client/index.js'",
+      'const client = new Client()',
+      'export function query(){ return client.connect(transport) }',
+      "const password = fetch('must-not-leak')",
+    ],
+    'scripts/dev.js': ["import { query } from '../server/meetings.mjs'", 'query()'],
+    'test/a.test.js': ['createServer()'],
+  })
+  const index = await scan(folder)
+  const map = buildHierarchy(index)
+  const owner = (file) => map.files.find((f) => f.file === file).unit
+  const web = owner('src/main.js')
+  const rust = owner('backend/src/main.rs')
+  const bridge = owner('server/bridge.mjs')
+  assert.equal(owner('src/Editor.vue'), web)
+  assert.equal(owner('server/meetings.mjs'), bridge)
+  assert.equal(owner('macos/Desk/Window.swift'), owner('macos/Desk/main.swift'))
+  const processes = [
+    web,
+    rust,
+    bridge,
+    owner('macos/Desk/main.swift'),
+    owner('macos/Agent/main.swift'),
+    owner('backend/src/bin/tracker.rs'),
+  ]
+  assert.equal(new Set(processes).size, 6)
+  assert.ok(!map.units.some((n) => n.role === 'mcp'))
+  assert.ok(!map.overview.nodes.some((n) => n.id === owner('test/a.test.js')))
+  assert.ok(map.context.nodes.some((n) => n.kind === 'person'))
+  assert.deepEqual(
+    map.overview.links.filter((l) => l.from === web && l.type === 'HTTP_REQUEST').map((l) => l.to),
+    [rust],
+  )
+  const session = research(index, map)
+  assert.ok(session.starts.some((r) => r.file === 'server/bridge.mjs' && r.line === 3))
+  assert.ok(session.starts.some((r) => r.file === 'backend/src/bin/tracker.rs'))
+  assert.match(JSON.stringify(session.catalog.hints), /Рабочее место/)
+  assert.doesNotMatch(JSON.stringify(session.catalog), /must-not-leak/)
+  assert.ok(session.catalog.boundaries.some(([, code]) => code.includes('client.connect')))
+  assert.equal(
+    session.catalog.boundaries.filter(([, code]) => code.includes('/bridge/state')).length,
+    2,
+  )
+  assert.ok([...session.seen.values()].every((s) => s.file !== 'ARCHITECTURE.md'))
+})
+
+test('Выделяет сервер MCP по созданию сервера, оставляя клиент самостоятельным', async (t) => {
+  const folder = await sample(t, {
+    'package.json': ['{"dependencies":{"@modelcontextprotocol/sdk":"1.0.0","react-scripts":"5"}}'],
+    'src/index.jsx': ['createRoot(node)'],
+    'server/main.ts': [
+      "import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'",
+      'const server = new McpServer({ name: "tasks" })',
+    ],
+    'server/index.ts': [
+      "import {Client} from '@modelcontextprotocol/sdk/client/index.js'",
+      'const client = new Client()',
+      'createServer()',
+    ],
+  })
+  const map = buildHierarchy(await scan(folder))
+  const roles = new Map(map.units.map((n) => [n.id, n.role]))
+  const role = (path) => roles.get(map.files.find((f) => f.file === path).unit)
+  assert.equal(role('src/index.jsx'), 'web')
+  assert.equal(role('server/main.ts'), 'mcp')
+  assert.equal(role('server/index.ts'), 'api')
+})

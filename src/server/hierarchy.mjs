@@ -103,7 +103,7 @@ export function buildHierarchy(index) {
       role === 'tests' ||
       role === 'scripts' ||
       auxiliary.test(f.file) ||
-      /(^|\/)(?:[^/]*Dockerfile[^/]*|[^/]+\.service|Package\.swift|(?:requirements[^/]*\.txt)|scripts\/[^/]+\.swift|build\.rs|ci\/.*)$/i.test(
+      /(^|\/)(?:[^/]*Dockerfile[^/]*|[^/]+\.service|Package\.swift|(?:requirements[^/]*\.txt)|scripts\/[^/]+\.swift|build\.rs|vite\.config\.[cm]?[jt]s|[^/]*entitlements\.plist|ci\/.*)$/i.test(
         f.file,
       )
     const file = {
