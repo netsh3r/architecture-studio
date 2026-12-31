@@ -39,6 +39,7 @@ import { investigate } from './architect/index.mjs'
 import { explainSelection, sourceRange } from './architect/explain.mjs'
 import { assemble } from './architect/model.mjs'
 import { discuss } from './discussion.mjs'
+import { readJourneys, changeJourneys, suggestJourneys, journeyComponents } from './journeys.mjs'
 import { simulate } from './trial.mjs'
 import { withObservations } from './facts.mjs'
 import { reviewModel } from './levels.mjs'
@@ -760,6 +761,61 @@ async function selectionAnswer(p, index, map, body, signal, run) {
   return result
 }
 
+const journeyActions = new Set(['journeys', 'journey-suggest', 'journey-save', 'journey-delete'])
+
+async function handleJourneys(p, index, map, body, signal, run, progress) {
+  const file = join(dirname(p.file), 'business-journeys.json')
+  const raw = cachedText(file) || ''
+  const items = readJourneys(raw)
+  const revision = digest(raw)
+  const result = {
+    revision,
+    items,
+    signature: map.signature,
+    version: index.version,
+    components: journeyComponents(map),
+    outdated: map.version !== index.version,
+  }
+  if (body.action === 'journeys') return result
+  if (body.revision !== revision)
+    throw Error('Сценарии уже изменены. Обновите список перед сохранением.')
+  if (
+    body.action !== 'journey-delete' &&
+    (body.signature !== map.signature ||
+      map.version !== index.version ||
+      body.version !== index.version)
+  )
+    throw Error('Обновите схему по коду, чтобы использовать актуальные компоненты.')
+  if (body.action === 'journey-suggest') {
+    const proposal = await suggestJourneys({
+      index,
+      map,
+      items,
+      body,
+      settings: modelSettings(body),
+      signal,
+      run,
+      progress,
+    })
+    const latest = await refresh(p, true)
+    signal?.throwIfAborted()
+    if (
+      latest.version !== index.version ||
+      cachedText(p.file) !== p.architecture ||
+      (body.snapshot === 'accepted' ? p.accepted : p.hierarchy)?.signature !== map.signature ||
+      (cachedText(file) || '') !== raw
+    )
+      throw Error('За время анализа код, компоненты или сценарии изменились. Повторите запрос.')
+    return proposal
+  }
+  // Чтение ревизии и атомарная запись синхронны, два окна не затирают правки друг друга.
+  const next = changeJourneys(items, body, map, index)
+  const text = JSON.stringify(next)
+  signal?.throwIfAborted()
+  replaceSnapshot(file, text)
+  return { ...result, items: next, revision: digest(text) }
+}
+
 export async function hierarchyRequest(p, body, signal, run, progress) {
   const { action, signature } = body
   if (action === 'explain-selection' && body.generate !== true && !p.explanations?.size) return {}
@@ -782,7 +838,17 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
     return action === 'inventory' ? inventory(p.accepted) : destinations(p.accepted, body.level)
   const index = await refresh(
     p,
-    ['refresh', 'packet', 'analyze', 'export', 'accept', 'discuss', 'apply-plan'].includes(action),
+    [
+      'refresh',
+      'packet',
+      'analyze',
+      'export',
+      'accept',
+      'discuss',
+      'apply-plan',
+      'journey-suggest',
+      'journey-save',
+    ].includes(action),
     upgrading || (body.connecting && p.index) ? undefined : progress,
   )
   signal?.throwIfAborted()
@@ -853,6 +919,7 @@ export async function hierarchyRequest(p, body, signal, run, progress) {
   if (action === 'explain-change')
     return explainChange(p, body.id, signal, run, modelSettings(body))
   if (action === 'explain-selection') return selectionAnswer(p, index, map, body, signal, run)
+  if (journeyActions.has(action)) return handleJourneys(p, index, map, body, signal, run, progress)
   if (action === 'export') return map
   if (action === 'inventory') return inventory(map)
   if (action === 'destinations') return destinations(map, body.level)

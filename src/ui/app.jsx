@@ -54,7 +54,6 @@ import { reconcile } from '../shared/reconcile.mjs'
 import { arrange, edgeKey, makeNode, callEdges, operationEvidence } from '../shared/graph.mjs'
 import { pretty } from '../shared/scaffold.mjs'
 import { ProjectFiles, ProjectPane, useWorkspace } from './Workspace.jsx'
-import { StageWorkspace } from './generation/StageWorkspace.jsx'
 import { ProjectDebug } from './flow/ProjectDebug.jsx'
 import { SheetDialog } from './SheetDialog.jsx'
 import { designId } from './ProjectPicker.jsx'
@@ -160,6 +159,7 @@ function App() {
   const [insideId, enter] = useState('')
   const [trail, setTrail] = useState([])
   const [side, drawer] = useState(false)
+  const [journeyPanel, mountPanel] = useState(null)
   const [from, start] = useState('')
 
   const raw = useLive(s.model, sourceMap && !debug)
@@ -183,7 +183,7 @@ function App() {
   const c4 = useC4(observed.model, recordedCode)
   const lab = useLab(!projectId && tab === 'flow', run, live)
   const browser = useWorkspace(s.model, live, s.version)
-  const coding = sourceMap && browser.staged
+  const coding = sourceMap && browser.staged && !hierarchy.journeys
   const go = (id) => {
     c4.open(id)
     switchTo('c4')
@@ -591,6 +591,7 @@ function App() {
             className="startCoding"
             disabled={s.dirty}
             onClick={() => {
+              if (hierarchy.journeys) hierarchy.setViewMode('architecture')
               browser.showFile('', 'steps')
               drawer(false)
             }}
@@ -609,6 +610,7 @@ function App() {
             Классы и данные
           </button>
         )}
+        {sourceMap && hierarchy.journeys && <div ref={mountPanel} className="journeyFilters" />}
         {coding ? (
           <ProjectFiles browser={browser} close={() => drawer(false)} />
         ) : sourceMap ? (
@@ -732,22 +734,30 @@ function App() {
         }}
       >
         {sourceMap ? (
-          <StageWorkspace browser={browser}>
-            <MapCanvas
-              data={{
-                ...hierarchy,
-                root: s.root,
-                scanError: raw.scanError,
-                checkedAt: raw.checkedAt,
-                editorFocus: raw.focus,
-              }}
-              edit={() => {
-                backToMap()
-                setEditing(true)
-              }}
-              report={report}
-            />
-          </StageWorkspace>
+          <MapCanvas
+            browser={browser}
+            data={{
+              ...hierarchy,
+              visit: (scope, selected) => {
+                // Компонент из сценария может находиться за пределами текущего этапа.
+                if (hierarchy.journeys && browser.staged) browser.stages.display(true)
+                return hierarchy.visit(scope, selected)
+              },
+              journeyPanel,
+              closeJourneyPanel: () => {
+                if (innerWidth <= 1000) drawer(false)
+              },
+              root: s.root,
+              scanError: raw.scanError,
+              checkedAt: raw.checkedAt,
+              editorFocus: raw.focus,
+            }}
+            edit={() => {
+              backToMap()
+              setEditing(true)
+            }}
+            report={report}
+          />
         ) : tab === 'flow' ? (
           <Lab lab={lab} m={m} r={run} live={live} report={report} go={go} />
         ) : details ? (

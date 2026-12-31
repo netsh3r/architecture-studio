@@ -175,7 +175,7 @@ export async function runCodex(format, prompt, signal, options, session = null) 
       const child = spawn(codex, args, {
         cwd,
         signal,
-        timeout: 150000,
+        timeout: options.journeyReport ? 480000 : 150000,
         stdio: ['pipe', session ? 'pipe' : 'ignore', observeRuntime ? 'pipe' : 'ignore'],
       })
       if (observeRuntime) readCodexHeader(child.stderr, options.onRuntime)

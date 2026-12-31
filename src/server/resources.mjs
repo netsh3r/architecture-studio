@@ -84,6 +84,7 @@ export function connections(entries, dependencies) {
       const generic = name === 'SQL' && database
       return client.name === name || generic
     })
-    if (possible.length === 1) return possible[0]
+    // Один путь может повторяться при открытии базы и в диагностике.
+    if (new Set(possible.map((client) => client.key)).size === 1) return possible[0]
   }
 }

@@ -63,7 +63,7 @@ function phaseOf(work, draft, accepted) {
   return ['planned', 'В плане']
 }
 
-export function StageWorkspace({ browser, children }) {
+export function StageWorkspace({ browser, children, hidden }) {
   const { whole, display } = browser.stages
   const { step, data, cursor, work } = browser.stages
   const accepted = data?.accepted.find((entry) => entry.id === step?.id)
@@ -99,7 +99,12 @@ export function StageWorkspace({ browser, children }) {
   )
   return (
     <StageFocus.Provider value={focus}>
-      <div className="codeStudio" data-whole={whole || undefined}>
+      <div
+        className="codeStudio"
+        data-whole={whole || undefined}
+        inert={hidden}
+        style={{ visibility: hidden ? 'hidden' : undefined }}
+      >
         <section className="stageMap" aria-label="Архитектура и ход работы">
           <div className="stageModes">
             <button aria-pressed={!whole} onClick={() => display(false)}>

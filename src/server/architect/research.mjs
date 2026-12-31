@@ -21,7 +21,50 @@ export const instructions = [
   'ref — адрес уже полученной строки из каталога или history в формате номерФайла:строка. Не ссылайся на будущие запросы. Если источников ещё нет, верни пустой список.',
   'Запроси нужные данные. read — key строкой номер файла, line начальная строка (40 строк). references — номер файла, входящие и исходящие вызовы. tree — часть пути. search — подстрока кода без регулярок. Для поиска line=0.',
   'Проверь точки запуска, манифесты, документацию, обёртки HTTP, запуск процессов, БД и спорные границы. Не ищи секреты.',
+  'В hints даны отрывки документации. Это гипотезы, проверь их по коду. В boundaries указаны кандидаты на границах процессов. Сопоставь клиента, диспетчер, транспорт и обратные вызовы. Совпадение строки пути само по себе не подтверждает связь.',
 ].join(' ')
+
+// Показываем границы до первого запроса, чтобы выбор файлов не зависел от
+// предварительной группировки. Текст документации не становится ссылкой на код.
+function entryContext(files, lines, cite) {
+  const hints = []
+  const boundaries = []
+  const paths = new Map()
+  const signal =
+    /\b(?:createServer|spawn|execFile|fetch|fetcher|[a-zA-Z]*ClientTransport|client\.connect|URLSession\.shared\.\w+|web\.load|[a-z]+\.listen)\s*\(|\bapp-server\b|['"][^'"]+\.(?:db|sqlite3?)['"]|https?:\/\/(?:127\.0\.0\.1|localhost):\d+/
+  for (const [i, file] of files.entries()) {
+    if (/^(?:architecture|readme)\.md$/i.test(file.file)) {
+      const rows = lines(i).slice(0, /^readme/i.test(file.file) ? 12 : 40)
+      hints.push([
+        file.file,
+        rows.filter((s) => s.trim() && !protectedLine.test(s)).map((s) => s.slice(0, 210)),
+      ])
+    }
+    if (file.support) continue
+    let count = 0
+    for (const [j, line] of lines(i).entries()) {
+      if (/^\s*(?:\/\/|#|\*)/.test(line) || protectedLine.test(line)) continue
+      const ref = { file: file.file, line: j + 1 }
+      if (count < 6 && boundaries.length < 80 && signal.test(line)) {
+        boundaries.push(cite(ref))
+        count++
+      }
+      const path = line.match(/['"](\/[\w-]+\/[\w/-]+)['"]/)?.[1]
+      if (!path || (!paths.has(path) && paths.size >= 3000)) continue
+      if (!paths.has(path)) paths.set(path, new Map())
+      const uses = paths.get(path)
+      if (!uses.has(file.unit)) uses.set(file.unit, ref)
+    }
+  }
+  const sharedPaths = [...paths.values()].filter((uses) => uses.size > 1).slice(0, 24)
+  for (const uses of sharedPaths) {
+    for (const ref of [...uses.values()].slice(0, 3)) boundaries.push(cite(ref))
+  }
+  return {
+    hints,
+    boundaries: [...new Map(boundaries.filter(Boolean).map((row) => [row[0], row])).values()],
+  }
+}
 
 function supportCandidates(map) {
   const auxiliary = /(^|\/)(?:tools?|scripts|test_driver|assets|fixtures|examples?|docs?)(?:\/|$)/i
@@ -67,15 +110,24 @@ export function research(index, map, design) {
   const excluded = new Set(design?.exclusions?.map((row) => row.key))
   const starts = files
     .flatMap((f, id) => {
-      if (f.support || !/(^|\/)(main|program|index|app|server)\.[^/]+$/i.test(f.file)) return []
+      if (
+        f.support ||
+        !/(^|\/)(?:(?:main|program|index|app|server|bridge)\.[^/]+|src\/bin\/[^/]+\.rs)$/i.test(
+          f.file,
+        )
+      )
+        return []
       const row = lines(id).findIndex((s) =>
-        /\b(main|runApp|createRoot|createApp|createServer|CreateBuilder|FastAPI)\s*\(/.test(s),
+        /\b(main|runApp|createRoot|createApp|createServer|CreateBuilder|FastAPI|McpServer)\s*\(/.test(
+          s,
+        ),
       )
       if (row < 0) return []
       return [{ unit: f.unit, file: f.file, line: row + 1 }]
     })
     .slice(0, 100)
   const catalog = {
+    ...entryContext(files, lines, cite),
     supportCandidates: supportCandidates(map),
     starts: starts.map((s) => [s.unit, s.file, cite(s)]),
     project: design?.title || map.project,

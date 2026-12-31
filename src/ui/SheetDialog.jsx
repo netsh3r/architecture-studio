@@ -12,8 +12,7 @@ export function SheetDialog({ title, heading, className, close, children }) {
   function dismiss(event) {
     event.preventDefault()
     event.stopPropagation()
-    ref.current.close()
-    close()
+    if (close() !== false) ref.current?.close()
   }
   return (
     <dialog ref={ref} className={className} aria-label={title} onCancel={dismiss}>

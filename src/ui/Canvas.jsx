@@ -163,7 +163,7 @@ function Block({ data: { n, tall, language, diagram } }) {
       <Mark id={n.id} />
       <div>
         <strong>
-          {diagram && /[_/]|[a-z][A-Z]/.test(n.name)
+          {diagram && !/\s/.test(n.name) && /[_/]|[a-z][A-Z]/.test(n.name)
             ? n.name.split(/(?<=[_/])|(?<=[a-z])(?=[A-Z])/).map((part, i) => (
                 <React.Fragment key={i}>
                   {i > 0 && <wbr />}
@@ -257,7 +257,7 @@ const nodeTypes = {
           }}
         >
           <b>{{ file: 'Файл', class: 'Класс' }[frame.kind] || frame.level}</b>{' '}
-          <span>{frame.kind === 'database' ? frame.name.split(' · ')[0] : frame.name}</span>
+          <span>{frame.name}</span>
           {frame.level !== 'C2' && (
             <small>
               {sectionContents(frame)} · {frame.shown}

@@ -3,7 +3,7 @@ import { followArchitecture } from './architecture-sync.mjs'
 import { validate } from '../shared/model.mjs'
 import { reconcile } from '../shared/reconcile.mjs'
 import { rememberRemoval } from '../shared/exclusions.mjs'
-export const projectId = location.hash.match(/^#project=([a-f0-9]{20})$/)?.[1]
+export const projectId = location.hash.match(/^#project=([a-f0-9]{20})(?:&view=(?:journeys|bpmn))?$/)?.[1]
 window.addEventListener('hashchange', () => location.reload())
 export async function request(url, body, signal, progress) {
   const res = await fetch(url, {

@@ -193,7 +193,8 @@ createServer(async (req, res) => {
       body.progress &&
       (req.url === '/projects' ||
         (project &&
-          (req.url === '/refresh' || (req.url === '/hierarchy' && body.action === 'refresh'))))
+          (req.url === '/refresh' ||
+            (req.url === '/hierarchy' && ['refresh', 'journey-suggest'].includes(body.action)))))
     ) {
       return await streamBuild(res, project, req.url, body)
     }

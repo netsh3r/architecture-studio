@@ -245,6 +245,20 @@ test('Режим сборки изменяет холст C1–C4 и переж�
   await assert.rejects(request(ai, invalidReference), /непрочитанную строку/)
   const saved = JSON.parse(await readFile(context.path, 'utf8'))
   assert.equal(saved.signature, context.signature)
+
+  // При локальной сверке исчезнут группы ИИ, но изменился только сервер.
+  await writeFile(join(p.root, 'backend/main.py'), server + '\n# updated')
+  const check = await hierarchyRequest(
+    { root: p.root, file: p.file },
+    { action: 'refresh', snapshot: 'accepted' },
+  )
+  assert.equal(check.builder, 'architect')
+  assert.equal(check.review.localPreview, true)
+  assert.deepEqual(
+    check.review.files.map((row) => row.file),
+    ['backend/main.py'],
+  )
+  assert.equal(check.signature, context.signature)
 })
 
 test('C2 → C3 → файл → метод сохраняет обе строки HTTP и реальный импорт Python', async (t) => {
@@ -3077,4 +3091,107 @@ test('При сохранении смысловая правка видна р�
   const { change } = await request({ action: 'code', file, line: 1 })
   assert.match(change.meaning.text, /пробелы внутри строки/)
   assert.match(change.meaning.effect, /below.*исключается root.*resource.*kind.*types.*n.id/)
+})
+
+test('Привязывает вызов к подтверждённому внешнему сервису на C1 и C2, когда обе строки в одном клиенте', async (t) => {
+  const { p, request } = await project(t, {
+    'server/main.js': [
+      'const server = createServer(handler)',
+      'async function handler() {',
+      '  await client.connect(transport)',
+      '}',
+    ].join('\n'),
+  })
+  const body = { action: 'refresh', builder: 'architect', scope: '@context' }
+  function run(schema, prompt) {
+    const data = JSON.parse(prompt.split('\n').at(-1))
+    if (schema.properties.queries) {
+      return {
+        observations: [],
+        queries: data.history.length ? [] : [{ tool: 'read', key: '0', line: 1 }],
+      }
+    }
+    const [id] = data.units[0]
+    return {
+      summary: 'Доступ к задачам',
+      actor: '',
+      action: '',
+      entries: [],
+      units: [
+        { id, name: 'Адаптер', kind: 'service', ref: '0:1', purpose: 'Обращается к трекеру' },
+        { id: 100000, name: 'Трекер', kind: 'external', ref: '0:3', purpose: 'Хранит задачи' },
+      ],
+      supportParts: [],
+      components: [],
+      http: [],
+      issues: [],
+      links: [{ from: '0:3', to: 'unit:100000', action: 'Получает задачи' }],
+    }
+  }
+  const context = await request(body, run)
+  assert.equal(context.links.length, 1)
+  assert.equal(context.links[0].toName, 'Трекер')
+  const [edge] = p.accepted.overview.links
+  assert.deepEqual([edge.fromName, edge.toName], ['Адаптер', 'Трекер'])
+  assert.deepEqual(edge.refs[0].source, { file: 'server/main.js', line: 3 })
+  const signature = p.accepted.signature
+  for (const to of ['unit:123456', 'unit:0']) {
+    await assert.rejects(
+      request(body, (...args) => {
+        const answer = run(...args)
+        if (answer.links) answer.links[0].to = to
+        return answer
+      }),
+      /две строки|за пределами/,
+    )
+    assert.equal(p.accepted.signature, signature)
+  }
+})
+
+test('Два упоминания пути SQLite не смешивают её с хранилищем без адреса', async (t) => {
+  const { p } = await project(t, {
+    'backend/activity.js': [
+      "const path = join(root, 'activity.sqlite')",
+      "const label = join(root, 'activity.sqlite')",
+      "db.exec('INSERT INTO log VALUES (1)')",
+    ].join('\n'),
+    'backend/store.js': [
+      "import sqlite from 'node:sqlite'",
+      "db.exec('INSERT INTO orders VALUES (1)')",
+    ].join('\n'),
+  })
+  const stores = p.hierarchy.units.filter((n) => n.kind === 'database')
+  assert.equal(stores.length, 2)
+  assert.equal(stores.find((n) => !n.uncertain).source.file, 'backend/activity.js')
+  assert.equal(stores.find((n) => n.uncertain).source.file, 'backend/store.js')
+  const names = ['SQLite · Рабочие данные', 'SQLite · Активность']
+  const view = {
+    level: 'C2',
+    trail: [],
+    nodes: stores.map((node, i) => ({ ...node, name: names[i] })),
+    links: [],
+  }
+  assert.deepEqual(
+    buildSequence(view, '', true)
+      .model.nodes.map((n) => n.name)
+      .sort(),
+    names.sort(),
+  )
+})
+
+test('C1 сразу показывает всю границу системы даже при большом числе интеграций', async (t) => {
+  const services = Array.from({ length: 15 }, (_, i) => 'api' + i + '.example.org')
+  const { request } = await project(t, {
+    'web/main.js': services.map((name) => "fetch('https://" + name + "/items')").join('\n'),
+  })
+  const context = await request({ scope: '@context' })
+  for (const all of [false, true]) {
+    const { model, focused } = buildSequence(context, '', all)
+    const external = model.nodes.filter((node) => node.kind === 'external')
+    assert.equal(focused, false)
+    assert.deepEqual(external.map((n) => n.name).sort(), [...services].sort())
+    for (const node of external) {
+      assert.ok(model.edges.some((e) => e.source === '@system' && e.target === node.id))
+    }
+  }
 })
