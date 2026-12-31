@@ -1,7 +1,8 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { beginScan } from './Scan.jsx'
 import { AIButton, buildModel, useAI } from './ModelPicker.jsx'
-import { saveConnection } from './modelPreferences.mjs'
+import { saveConnection, takeConnection } from './modelPreferences.mjs'
+import { ProjectDate, ProjectSnapshot } from './ProjectSnapshot.jsx'
 import {
   ArrowLeft,
   ArrowRight,
@@ -16,7 +17,6 @@ import { projectId, request } from './store.jsx'
 
 import { designKey, newDesign } from './design.mjs'
 
-const recentKey = 'kontur.recent'
 export const designId = location.hash.match(/^#design=([0-9a-f-]{36})$/)?.[1]
 
 // При закрытии окна сохраняем только ввод и только до смены проекта или перезагрузки.
@@ -93,12 +93,22 @@ export function ProjectPicker({ start, close, report }) {
   const [path, setPath] = usePickerField('path')
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
-  const recent = JSON.parse(localStorage.getItem(recentKey) || '[]')
-  const projects = [...recent.filter((item) => item.id !== projectId), ...savedDesigns()]
+  const [selected, select] = useState()
+  const [library, update] = useState([])
+  const projects = [...library, ...savedDesigns()]
 
-  async function openFolder(folder, fromHistory = false) {
+  useEffect(() => {
+    const controller = new AbortController()
+    request('/projects', { action: 'list' }, controller.signal)
+      .then(update)
+      .catch(() => {
+        if (!controller.signal.aborted) setError('Не удалось загрузить список проектов.')
+      })
+    return () => controller.abort()
+  }, [])
+
+  async function inspectFolder(folder) {
     setError('')
-    let scan
     try {
       if (!folder) {
         setProgress('Выберите папку в Finder…')
@@ -106,43 +116,71 @@ export function ProjectPicker({ start, close, report }) {
         if (!folder) return
         setPath(folder)
       }
-      close()
-      scan = beginScan(start, 350)
-      const { controller, progress } = scan
-      const project = await request(
-        '/projects',
-        { folder, summaryOnly: true },
-        controller.signal,
-        progress,
-      )
-      if (controller.signal.aborted) return
-      const others = recent.filter((item) => item.id !== project.id)
-      localStorage.setItem(recentKey, JSON.stringify([project, ...others.slice(0, 5)]))
-      // При повторном открытии показываем принятую схему вместе с её режимом.
-      // Не запускаем фоновую сборку из-за начального положения переключателя.
-      if (!project.restored || (!fromHistory && explain)) {
-        localStorage.setItem('kontur.depth.' + project.id, String(depth))
-        saveConnection(sessionStorage, project.id, !fromHistory && explain ? build : null)
-      }
-      if (project.id === projectId) location.reload()
-      else location.hash = 'project=' + project.id
+      setProgress('Проверяю сохранённые схемы…')
+      const project = await request('/projects', { action: 'inspect', folder })
+      const previous = project.pending || project.analysis
+      setExplain(previous?.builder === 'architect')
+      setDepth(previous?.depth || 2)
+      select(project)
     } catch (reason) {
-      if (reason.name === 'AbortError') return
-      if (scan) {
-        start(null)
-        report(reason.message)
-      } else setError(reason.message)
+      setError(reason.message)
     } finally {
-      scan?.finish()
       setProgress('')
     }
+  }
+
+  async function openFolder(analyze) {
+    const { id, root } = selected
+    let scan
+    try {
+      close()
+      if (analyze) {
+        scan = beginScan(start, 350)
+        const project = await request(
+          '/projects',
+          { folder: root, summaryOnly: true },
+          scan.controller.signal,
+          scan.progress,
+        )
+        if (scan.controller.signal.aborted) return
+        if (project.id !== id) throw Error('Путь проекта изменился. Выберите папку заново.')
+        localStorage.setItem('kontur.depth.' + id, String(depth))
+        saveConnection(sessionStorage, id, explain ? build : null, project.restored)
+      } else {
+        takeConnection(sessionStorage, id)
+      }
+      const target = '#project=' + id
+      if (location.hash === target) location.reload()
+      else location.hash = target
+    } catch (reason) {
+      if (reason.name === 'AbortError') return
+      start(null)
+      report(reason.message)
+    } finally {
+      scan?.finish()
+    }
+  }
+
+  if (selected) {
+    return (
+      <fieldset className="projectPicker">
+        <ProjectSnapshot
+          project={selected}
+          levels={levels}
+          back={() => select(null)}
+          open={openFolder}
+        >
+          <AnalysisOption value={explain} change={setExplain} depth={depth} choose={setDepth} />
+        </ProjectSnapshot>
+      </fieldset>
+    )
   }
 
   return (
     <fieldset className="projectPicker" disabled={!!progress}>
       <div className="pickerActions">
         {!creating && (
-          <button className="primary" autoFocus onClick={() => openFolder()}>
+          <button className="primary" autoFocus onClick={() => inspectFolder()}>
             <FolderOpen />
             <span>
               Выбрать папку<span className="finderSuffix"> в Finder</span>
@@ -156,7 +194,7 @@ export function ProjectPicker({ start, close, report }) {
               className="pickerField"
               onSubmit={(event) => {
                 event.preventDefault()
-                openFolder(path.trim())
+                inspectFolder(path.trim())
               }}
             >
               <input
@@ -166,7 +204,7 @@ export function ProjectPicker({ start, close, report }) {
                 onChange={(event) => setPath(event.target.value)}
               />
               <button disabled={!path.trim()}>
-                Открыть <ArrowRight />
+                Выбрать <ArrowRight />
               </button>
             </form>
             {progress && <p role="status">{progress}</p>}
@@ -177,19 +215,15 @@ export function ProjectPicker({ start, close, report }) {
           </>
         )}
       </div>
-      {!creating && (
-        <AnalysisOption value={explain} change={setExplain} depth={depth} choose={setDepth} />
-      )}
       {projects.length > 0 && (
         <div className="pickerProjects">
           <h3>Мои проекты</h3>
-          <small>Откроется сохранённая схема. Пересобрать её можно в самом проекте.</small>
-          {projects.map(({ id, name, root }) => (
+          {projects.map(({ id, name, root, savedAt, analysis }) => (
             <button
               key={id}
               title={root || name}
               onClick={() => {
-                if (root) openFolder(root, true)
+                if (root) inspectFolder(root)
                 else location.hash = 'design=' + id
               }}
             >
@@ -197,6 +231,14 @@ export function ProjectPicker({ start, close, report }) {
               <span>
                 <span>{name}</span>
                 <small>{root || 'Проект без кода'}</small>
+                {analysis && (
+                  <small>
+                    {!analysis.at && 'Сохранено '}
+                    <ProjectDate value={analysis.at || savedAt} />
+                    {analysis.builder === 'architect' ? ' · Codex' : ' · Локально'}
+                    {analysis.depth && ' · C' + analysis.depth}
+                  </small>
+                )}
               </span>
               <ChevronRight />
             </button>

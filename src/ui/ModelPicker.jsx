@@ -16,11 +16,14 @@ const labels = {
   persistent: 'Постоянная',
 }
 
-export function modelDescription({ engine, effort }) {
+export function effortDescription(effort) {
   const label = labels[effort]
-  const depth = label ? label + ' (' + effort + ')' : effort
+  return label ? label + ' (' + effort + ')' : effort || 'автоматически'
+}
+
+export function modelDescription({ engine, effort }) {
   const model = engine || 'Модель по умолчанию'
-  return model + ' · Глубина рассуждения — ' + (depth || 'автоматически')
+  return model + ' · Глубина рассуждения — ' + effortDescription(effort)
 }
 
 export function buildModel(result) {
@@ -115,7 +118,7 @@ export function AIButton({ summary = false }) {
       type="button"
       className="aiOpen"
       title="Настройки ИИ"
-      aria-label="Настройки ИИ"
+      aria-label={summary ? undefined : 'Настройки ИИ'}
       aria-description={summary ? modelDescription(build) : undefined}
       aria-haspopup="dialog"
       onClick={open}

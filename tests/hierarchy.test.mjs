@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, writeFile, rm, realpath } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { hierarchyRequest, projectApi } from '../src/server/projects.mjs'
+import { analysisInfo } from '../src/server/project-library.mjs'
 import { buildHierarchy, hierarchyView, searchHierarchy } from '../src/server/hierarchy.mjs'
 import { groundedAnswer } from '../src/server/architecture-ai.mjs'
 import { rulesFor } from '../src/server/rules.mjs'
@@ -186,7 +187,7 @@ test('Режим сборки изменяет холст C1–C4 и переж�
       issues: [],
     }
   }
-  const ai = { ...build, builder: 'architect', scope: '@context', settings }
+  const ai = { ...build, builder: 'architect', scope: '@context', depth: 3, settings }
   const events = []
   const context = await hierarchyRequest(p, ai, undefined, run, (title, detail, event) => {
     if (event?.stage === 'architect' && event.runtime) events.push(event)
@@ -216,6 +217,12 @@ test('Режим сборки изменяет холст C1–C4 и переж�
   const reopened = { root: p.root, file: p.file }
   const restored = await hierarchyRequest(reopened, { action: 'restore', scope: '@context' })
   assert.equal(restored.builder, 'architect')
+  assert.equal(reopened.index, undefined)
+  assert.equal(restored.depth, 3)
+  const info = analysisInfo(reopened.accepted)
+  assert.equal(info.at, p.accepted.builtAt)
+  assert.ok(Number.isFinite(Date.parse(info.at)))
+  assert.deepEqual(info.runtime, settings)
   assert.deepEqual(
     restored.architect.runs,
     [1, 2, 3].map((phase) => ({ phase, ...settings })),
@@ -245,6 +252,8 @@ test('Режим сборки изменяет холст C1–C4 и переж�
   await assert.rejects(request(ai, invalidReference), /непрочитанную строку/)
   const saved = JSON.parse(await readFile(context.path, 'utf8'))
   assert.equal(saved.signature, context.signature)
+  assert.equal(saved.builtAt, info.at)
+  assert.equal(saved.depth, 3)
 
   // При локальной сверке исчезнут группы ИИ, но изменился только сервер.
   await writeFile(join(p.root, 'backend/main.py'), server + '\n# updated')

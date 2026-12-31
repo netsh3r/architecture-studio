@@ -103,6 +103,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
       expanded: expanded ?? (view ? view.canvas?.levels.map((l) => l.id) : saved.expanded),
       action: build ? 'refresh' : action,
       builder: build ? builder : undefined,
+      depth: build ? limit : undefined,
       settings: build && ai ? settings : undefined,
       connecting: action === 'connect',
       version,
@@ -218,6 +219,7 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
         // Восстановленный индекс мог быть записан раньше внешней правки плана.
         currentModel.current = action === 'restore' ? undefined : modelVersion
         if (result.architect?.settings) remember(result.architect.settings)
+        if (result.depth) setDepth(result.depth)
         setView(result)
         proposal?.done()
       },
@@ -250,9 +252,10 @@ export function useHierarchy(enabled, version, modelVersion, acceptedVersion) {
   useEffect(() => {
     if (!enabled) return
     if (!view) {
-      const { builder, settings } = takeConnection(sessionStorage, projectId)
+      const { builder, settings, refresh } = takeConnection(sessionStorage, projectId)
       const ai = builder === 'architect'
-      const action = builder ? 'connect' : 'restore'
+      let action = builder ? 'connect' : 'restore'
+      if (refresh) action = 'refresh'
       load(saved.scope, action, '', ai, 'accepted', { settings })
     }
     return () => {

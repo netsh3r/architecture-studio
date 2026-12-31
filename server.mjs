@@ -22,6 +22,7 @@ import {
   byId,
   openProject,
   pickFolder,
+  projectLibrary,
   projectApi,
   hierarchyRequest,
   projectEditor,
@@ -186,6 +187,10 @@ createServer(async (req, res) => {
       if (raw.length > 1500000) throw Error('Слишком большая модель')
     }
     const body = JSON.parse(raw)
+    if (req.url === '/projects' && body.action) {
+      if (body.action === 'list') return send(await projectLibrary())
+      if (body.action === 'inspect') return send(await projectLibrary(body.folder ?? ''))
+    }
     if (project && req.url === '/code-stage') {
       return await streamBuild(res, project, req.url, body)
     }

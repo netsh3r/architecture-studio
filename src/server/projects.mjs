@@ -11,6 +11,7 @@ import {
 import { join, isAbsolute, basename, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { studioPath } from './paths.mjs'
+import { listProjects, parseSnapshot, projectDetails, readPreview } from './project-library.mjs'
 import { architectureChanged } from './architecture-events.mjs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -203,7 +204,7 @@ function refreshPreview(file, index) {
   return validate(retainScenarios({ ...result, title: proposed.title }))
 }
 
-export async function openProject(folder, progress) {
+async function projectRoot(folder) {
   const path = String(folder || '')
     .trim()
     .replace(/^~\//, homedir() + '/')
@@ -216,6 +217,17 @@ export async function openProject(folder, progress) {
     /^\/(System|Library|Applications|private\/var|Users)$/.test(root)
   )
     throw Error('Выберите отдельную папку проекта')
+  return root
+}
+
+export async function projectLibrary(folder) {
+  if (folder === undefined) return listProjects(db)
+  const root = await projectRoot(folder)
+  return projectDetails(db, root)
+}
+
+export async function openProject(folder, progress) {
+  const root = await projectRoot(folder)
   const id = digest(root)
   const pending = opening.get(id)
   if (pending) return pending
@@ -442,17 +454,8 @@ function readAccepted(p) {
   p.accepted = null
   if (saved) {
     try {
-      const map = JSON.parse(saved)
-      if (
-        map.schemaVersion === 5 &&
-        Array.isArray(map.files) &&
-        map.context &&
-        map.overview &&
-        Array.isArray(map.analyses)
-      ) {
-        p.accepted = map
-        p.snapshotRevision = digest(saved)
-      } else throw Error('Неизвестная версия индекса')
+      p.accepted = parseSnapshot(saved)
+      p.snapshotRevision = digest(saved)
     } catch {
       replaceSnapshot(join(dirname(path), 'damaged-architecture-index.json'), saved)
     }
@@ -480,6 +483,12 @@ function designHash(model) {
   return digest(pretty(design))
 }
 
+function restorePreview(p, index, hash) {
+  if (!p.accepted || index.errors.length) return
+  const map = readPreview(dirname(p.file), p.snapshotRevision)
+  if (map?.version === index.version && map.designHash === hash) return map
+}
+
 function loadHierarchy(p, index) {
   const model = cachedText(p.file)
   const cached = !!p.hierarchy && p.hierarchyIndex === index.version
@@ -489,8 +498,11 @@ function loadHierarchy(p, index) {
     accepted = upgradeCatalog(index, accepted)
     saveAccepted(p, accepted)
   }
-  const sameBuild = accepted?.version === index.version && accepted.designHash === designHash(model)
-  let map = sameBuild ? accepted : buildHierarchy(index)
+  const hash = designHash(model)
+  const sameBuild = accepted?.version === index.version && accepted.designHash === hash
+  const pending = !sameBuild && restorePreview(p, index, hash)
+  let map = sameBuild ? accepted : pending
+  if (!map) map = buildHierarchy(index)
   const manual = validate(JSON.parse(model))
   const legacyPath = join(dirname(p.file), 'previous-model-keys.json')
   const previousKeys = cachedText(legacyPath)
@@ -502,7 +514,7 @@ function loadHierarchy(p, index) {
     return { ...target, plan }
   }
   map = withPlan(map)
-  if (!sameBuild) fingerprints(map, index)
+  if (!sameBuild && !pending) fingerprints(map, index)
   // Миграция прежнего индекса допустима только для той же ревизии исходников.
   if (!accepted || (!accepted.checks && accepted.version === index.version)) {
     if (accepted?.signature === map.signature) map.analyses = accepted.analyses
@@ -566,6 +578,7 @@ function snapshotView(p, body, scope, working) {
     workingSignature: working?.signature,
     architect: (preview ? working : base).architect,
     builder: (preview ? working : base).builder || 'local',
+    depth: (preview ? working : base).depth,
   }
 }
 
@@ -722,9 +735,18 @@ async function buildProject(p, body, index, working, signal, run, progress) {
       p.accepted !== accepted ||
       cachedText(p.file) !== model
     if (changed) throw Error('Проект изменился во время сборки. Запустите проверку заново.')
+    map.builtAt = new Date().toISOString()
+    if ([1, 2, 3, 4].includes(body.depth)) map.depth = body.depth
     const diff = p.diff && compareArchitecture(accepted, map, model)
-    if (!diff) saveAccepted(p, map)
-    else p.diff = diff
+    if (!diff) {
+      saveAccepted(p, map)
+    } else {
+      // До подтверждения храним новую сборку отдельно от принятой схемы.
+      const preview = { ...map, baseRevision: p.snapshotRevision }
+      const path = join(dirname(p.file), 'architecture-preview.json')
+      replaceSnapshot(path, JSON.stringify(preview))
+      p.diff = diff
+    }
     p.hierarchy = map
     return snapshotView(p, { ...body, snapshot: 'preview' }, body.scope ?? '', map)
   } finally {

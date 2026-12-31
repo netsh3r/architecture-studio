@@ -57,6 +57,9 @@ test('Открытие папки передаёт параметры прошл
   assert.deepEqual(takeConnection(storage, 'first'), {})
   saveConnection(storage, 'first', null)
   assert.equal(takeConnection(storage, 'first').builder, 'local')
+  saveConnection(storage, 'first', build, true)
+  assert.equal(takeConnection(storage, 'first').refresh, true)
+  assert.deepEqual(takeConnection(storage, 'first'), {})
 })
 
 test('Соседи C2 и мок-ответ базы не записываются в план C3', () => {

@@ -131,6 +131,59 @@ async function sampleProject(t, files) {
   return realpath(root)
 }
 
+test('Выбор папки читает готовую схему и восстанавливает сравнение после перезапуска', async (t) => {
+  const root = await sampleProject(t, { 'index.js': ['export const count = 1'] })
+  const store = await sampleProject(t, {})
+  const previous = process.env.STUDIO_PROJECTS
+  process.env.STUDIO_PROJECTS = store
+  t.after(() => {
+    if (previous === undefined) delete process.env.STUDIO_PROJECTS
+    else process.env.STUDIO_PROJECTS = previous
+  })
+
+  const api = await import('../src/server/projects.mjs?library')
+  const first = await api.projectLibrary(root)
+  assert.equal(first.directory, join(store, digest(root)))
+  assert.equal(first.analysis, undefined)
+  await assert.rejects(realpath(first.directory), { code: 'ENOENT' })
+
+  const { id } = await api.openProject(root)
+  const p = await api.byId(id)
+  const build = { action: 'refresh', snapshot: 'accepted', builder: 'local', depth: 3 }
+  const initial = await api.hierarchyRequest(p, build)
+  const { analysis } = await api.projectLibrary(root)
+  assert.equal(analysis.builder, 'local')
+  assert.equal(analysis.depth, 3)
+  assert.ok(Date.parse(analysis.at))
+  const folder = await api.projectLibrary(root + '/')
+  assert.deepEqual(folder.analysis, analysis)
+  assert.deepEqual((await api.projectLibrary())[0].analysis, analysis)
+
+  await writeFile(join(root, 'index.js'), 'export const count = 2')
+  const preview = await api.hierarchyRequest(p, { ...build, depth: 4 })
+  assert.ok(preview.preview)
+  const waiting = await api.projectLibrary(root)
+  assert.deepEqual(waiting.analysis, analysis)
+  assert.equal(waiting.pending.depth, 4)
+
+  const cold = await import('../src/server/projects.mjs?reopened')
+  const reopened = await cold.byId(id, true)
+  const saved = await cold.hierarchyRequest(reopened, { action: 'restore' })
+  assert.equal(saved.signature, initial.signature)
+  assert.equal(reopened.index, undefined)
+  const review = await cold.hierarchyRequest(reopened, { action: 'view', snapshot: 'preview' })
+  assert.equal(review.depth, 4)
+  assert.equal(review.review.token, preview.review.token)
+  await cold.hierarchyRequest(reopened, {
+    action: 'accept',
+    snapshot: 'accepted',
+    token: review.review.token,
+  })
+  const updated = await cold.projectLibrary(root)
+  assert.deepEqual(updated.analysis, waiting.pending)
+  assert.equal(updated.pending, undefined)
+})
+
 test('C4 разделяет классы с одноимёнными методами и показывает базу', async (t) => {
   const root = await sampleProject(t, {
     'orders.js': [

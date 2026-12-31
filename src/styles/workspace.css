@@ -101,7 +101,7 @@ dialog:has(.projectPicker) {
   font-size: 15px;
   font-weight: 600;
 }
-.projectPicker > :is(.analysisOptions, .pickerProjects) {
+.projectPicker > .pickerProjects {
   border-top: 1px solid var(--line);
   padding-top: 18px;
 }
@@ -131,6 +131,63 @@ dialog:has(.projectPicker) {
   justify-self: center;
   color: var(--accent);
   margin-bottom: -6px;
+}
+.projectSnapshot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.projectSnapshot h3 {
+  font-size: 19px;
+}
+.projectSnapshot > strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+}
+.snapshotFacts {
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  gap: 9px 16px;
+  margin: 0;
+  padding: 14px 0;
+  border-block: 1px solid var(--line);
+}
+.snapshotFacts dt {
+  color: var(--muted);
+}
+.snapshotFacts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.projectSnapshot summary {
+  padding-block: 12px;
+  cursor: pointer;
+  color: var(--accent);
+}
+.projectSnapshot code {
+  display: block;
+}
+.projectSnapshot summary:focus-visible {
+  outline: 2px solid var(--focus);
+}
+.snapshotActions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 10px;
+}
+.projectSnapshot button {
+  min-height: 44px;
+}
+.pickerBack {
+  justify-self: start;
+  margin: -10px 0 -6px -9px;
+  color: var(--muted);
+}
+.snapshotActions button:first-child {
+  border: 1px solid var(--control);
 }
 @media (max-width: 480px) {
   .dialogBody:has(> .projectPicker) {

@@ -48,9 +48,10 @@ export function changedModels(current, draft) {
   })
 }
 
-export function saveConnection(storage, projectId, build) {
+export function saveConnection(storage, projectId, build, refresh = false) {
   // В окне открытия может быть указана модель прошлой сборки, ещё не сохранённая для всех проектов.
   const task = build ? { builder: 'architect', settings: build } : { builder: 'local' }
+  if (refresh) task.refresh = true
   storage.setItem('kontur.analyze.' + projectId, JSON.stringify(task))
 }
 
@@ -61,5 +62,7 @@ export function takeConnection(storage, projectId) {
   storage.removeItem(key)
   if (legacy === 'architect' || legacy === 'local') return { builder: legacy }
   if (task?.builder !== 'local' && task?.builder !== 'architect') return {}
-  return { builder: task.builder, settings: profile(task.settings) }
+  const connection = { builder: task.builder, settings: profile(task.settings) }
+  if (task.refresh === true) connection.refresh = true
+  return connection
 }
